@@ -461,23 +461,19 @@ fn code_cell(budget: &Budget, code: &str, style: RunStyle) -> Cell {
     Cell { span: 1, shade: Some(CODE_BG), blocks: vec![Block::Para(Para { inlines, mark: style, ..Para::default() })] }
 }
 
-/// The file a picture link names, if it is on this computer: relative to `dir`, absolute, or
-/// a file: URL. Web links give `None`.
+/// The file a picture link names, if the link is relative to `dir`. A link that names a place
+/// by itself gives `None` and is never opened: a web or file: URL, another computer
+/// (`\\server\share`), a drive (`C:`) or the root. Opening a path on another computer signs in
+/// to it, which would hand this user's Windows credentials to whoever wrote the file.
 fn local_picture(dir: &Path, url: &str) -> Option<PathBuf> {
     let url = url.trim();
-    let path = if let Some(p) = url.strip_prefix("file:///") {
-        PathBuf::from(percent_decode(p))
-    } else if url.contains("://") || url.starts_with("data:") || url.starts_with("//") || url.is_empty() {
+    let p = percent_decode(url.split(['?', '#']).next().unwrap_or(url));
+    // Judged after decoding, and as Windows reads it: either slash separates, and any colon
+    // means a scheme, a drive or a named stream.
+    if p.is_empty() || p.starts_with(['/', '\\']) || p.contains(':') {
         return None;
-    } else {
-        let p = percent_decode(url.split(['?', '#']).next().unwrap_or(url));
-        let p = Path::new(&p);
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            dir.join(p)
-        }
-    };
+    }
+    let path = dir.join(p);
     path.is_file().then_some(path)
 }
 
