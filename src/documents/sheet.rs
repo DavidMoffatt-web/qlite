@@ -222,6 +222,33 @@ const FIRST_MERGE_BUDGET: u64 = 2 << 20;
 /// Viewer far past its RAM budget. Bigger ones get a File card.
 pub const MAX_WHOLE_READ: u64 = 5 << 20;
 
+/// Largest size the parts of a workbook that are read whole may unpack to: the shared strings,
+/// styles and workbook parts of an xlsx or xlsb, and the content of an ods. A few MB on disk
+/// can unpack to GBs; a workbook past this gets a File card. (Worksheets are read as a
+/// stream, so they have no such limit.)
+pub const MAX_UNPACKED: u64 = 64 << 20;
+
+/// Refuses a zip-packed workbook with a part that is read whole and unpacks past
+/// [`MAX_UNPACKED`]. Anything else, also a file that isn't a zip, is left for the reader.
+fn check_unpacked(path: &Path) -> Result<(), String> {
+    let Ok(file) = File::open(path) else { return Ok(()) };
+    let Ok(mut zip) = zip::ZipArchive::new(BufReader::new(file)) else { return Ok(()) };
+    let whole = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        !name.contains("/worksheets/") && (name.ends_with(".xml") || name.ends_with(".bin") || name.ends_with(".rels"))
+    };
+    let read_whole: Vec<usize> =
+        (0..zip.len()).filter(|&i| matches!(zip.name_for_index(i), Some(Ok(n)) if whole(&n))).collect();
+    for i in read_whole {
+        // The reader stops with an error at the size the directory gives, so a part can't
+        // unpack to more than it says here.
+        if zip.by_index_raw(i).is_ok_and(|part| part.size() > MAX_UNPACKED) {
+            return Err("This workbook is too large to preview".to_string());
+        }
+    }
+    Ok(())
+}
+
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let (sheets, cells) = load_first(path, None, ctx.max_rows, ctx.max_cols)?;
     Ok(Box::new(SheetDocument {
@@ -302,6 +329,7 @@ fn load(
             shown
         }
     }
+    check_unpacked(path)?;
     match kind(path) {
         Kind::Xlsx => {
             let mut wb: Xlsx<BufReader<File>> = open_workbook(path).map_err(|e: calamine::XlsxError| e.to_string())?;
@@ -386,6 +414,7 @@ fn load_whole_all(path: &Path, max_rows: usize, max_cols: usize) -> Result<Vec<(
     if size > MAX_WHOLE_READ {
         return Err("This workbook is too large to preview".to_string());
     }
+    check_unpacked(path)?;
     let mut wb = open_workbook_auto(path).map_err(|e| e.to_string())?;
     let meta = wb.sheets_metadata().to_vec();
     let shown: Vec<String> =

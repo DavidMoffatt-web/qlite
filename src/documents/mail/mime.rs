@@ -556,8 +556,8 @@ pub fn parse_date(s: &str) -> Option<CivilTime> {
     let offset_min = match zone.as_bytes().first() {
         Some(b'+') | Some(b'-') if zone.len() >= 5 => {
             let sign = if zone.starts_with('-') { -1 } else { 1 };
-            let h: i64 = zone[1..3].parse().ok()?;
-            let m: i64 = zone[3..5].parse().ok()?;
+            let h: i64 = zone.get(1..3)?.parse().ok()?;
+            let m: i64 = zone.get(3..5)?.parse().ok()?;
             sign * (h * 60 + m)
         }
         _ => match zone.to_ascii_uppercase().as_str() {
@@ -613,6 +613,13 @@ mod tests {
         assert_eq!((d.year, d.month, d.day, d.hour, d.minute), (2025, 3, 4, 8, 15));
         let d = parse_date("1 Jan 2024 00:30 -0230 (NST)").unwrap();
         assert_eq!((d.year, d.month, d.day, d.hour, d.minute), (2024, 1, 1, 3, 0));
+    }
+
+    #[test]
+    fn a_time_zone_that_is_not_plain_digits_is_no_date_rather_than_a_crash() {
+        // Two-byte letters where the digits belong: cutting the zone by bytes would split one.
+        assert!(parse_date("Mon, 30 Nov 2026 10:00:00 +0\u{e9}00").is_none());
+        assert!(parse_date("Mon, 30 Nov 2026 10:00:00 -\u{e9}\u{e9}\u{e9}").is_none());
     }
 
 }

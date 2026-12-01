@@ -496,6 +496,8 @@ fn odd_number_formats_and_values_show_rather_than_crash() {
     let mut doc = documents::open(&p, &OpenContext::default());
     let t = doc.view(&Viewport::new(800, 200), &FixedMeasure).texts().join(" ");
     assert!(t.contains("#NUM!") && t.contains('7'), "{t}");
+    // The smallest number a cell can hold: too small to scale by a power of ten in one step.
+    assert_shown(&[(5e-324, "0.00E+00", "4.94E-324"), (5e-324, "0.00", "0.00")]);
 }
 
 fn first_cell(doc: &mut Box<dyn qlite::documents::Document>) -> Vec<String> {
@@ -532,4 +534,27 @@ fn a_book_opens_an_xlsx_sheet_straight_away() {
     let t = first_cell(&mut second);
     assert!(t.contains(&"beta".to_string()) && !t.contains(&"alpha".to_string()), "{t:?}");
     assert!(book.sheet(5).is_err());
+}
+
+#[test]
+fn a_workbook_whose_strings_unpack_past_the_limit_gets_a_file_card() {
+    // A few MB on disk that would unpack to more than the Viewer should ever hold: the
+    // shared strings of an xlsx, and the content of an ods, are read whole.
+    let dir = TempDir::new("sheet-bomb");
+    let long = "A".repeat(documents::sheet::MAX_UNPACKED as usize + 1024);
+    let x = dir.join("strings.xlsx");
+    let sheet = support::RawSheet { name: "S", state: "", body: r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>"#.to_string() };
+    support::write_xlsx_raw_sst(&x, &[sheet], None, Some(&format!("<si><t>{long}</t></si>")));
+    let o = dir.join("content.ods");
+    let content = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2"><office:body><office:spreadsheet><table:table table:name="S"><table:table-row><table:table-cell office:value-type="string"><text:p>{long}</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"#
+    );
+    support::write_zip(&o, &[("mimetype", b"application/vnd.oasis.opendocument.spreadsheet"), ("content.xml", content.as_bytes())]);
+    for p in [x, o] {
+        assert!(std::fs::metadata(&p).unwrap().len() < documents::sheet::MAX_WHOLE_READ, "small on disk");
+        let mut doc = documents::open(&p, &OpenContext::default());
+        assert_eq!(doc.kind(), "file-card", "{}", p.display());
+        let t = owned(doc.view(&Viewport::new(600, 400), &FixedMeasure).texts());
+        assert!(t.iter().any(|s| s.contains("too large")), "{t:?}");
+    }
 }

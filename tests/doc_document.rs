@@ -64,11 +64,11 @@ fn fkp(runs: &[Run], papx: bool) -> Vec<u8> {
 /// Writes a .doc whose main text is `text` (Windows-1252), with the given runs, and a PNG
 /// picture at offset 0 of the Data stream.
 fn write_doc(path: &std::path::Path, text: &[u8], chars: &[Run], paras: &[Run]) {
-    write_doc_with(path, text, chars, paras, |_| {})
+    write_doc_with(path, text, chars, paras, |_, _| {})
 }
 
 /// [`write_doc`], with `tweak` applied to the WordDocument stream before it is written.
-fn write_doc_with(path: &std::path::Path, text: &[u8], chars: &[Run], paras: &[Run], tweak: impl Fn(&mut Vec<u8>)) {
+fn write_doc_with(path: &std::path::Path, text: &[u8], chars: &[Run], paras: &[Run], tweak: impl Fn(&mut Vec<u8>, &mut Vec<u8>)) {
     let mut word = vec![0u8; 3072];
     put16(&mut word, 0, 0xA5EC);
     put16(&mut word, 2, 0x00C1);
@@ -133,7 +133,7 @@ fn write_doc_with(path: &std::path::Path, text: &[u8], chars: &[Run], paras: &[R
     put16(&mut data, 34, 1000);
     data.extend(bse);
 
-    tweak(&mut word);
+    tweak(&mut word, &mut table);
     write_compound(path, &[("/WordDocument", &word), ("/1Table", &table), ("/Data", &data)]);
 }
 
@@ -212,9 +212,56 @@ fn a_run_page_claiming_too_many_runs_is_read_not_a_crash() {
     // Each FKP page's last byte is its run count; 255 runs cannot fit in 512 bytes.
     for page in [CHPX_PAGE, PAPX_PAGE] {
         let p = dir.join(&format!("crun{page}.doc"));
-        write_doc_with(&p, text, &[Run(text.len(), &[])], &[Run(text.len(), &[])], |w| w[page as usize * 512 + 511] = 255);
+        write_doc_with(&p, text, &[Run(text.len(), &[])], &[Run(text.len(), &[])], |w, _| w[page as usize * 512 + 511] = 255);
         let mut doc = documents::open(&p, &OpenContext::default());
         let t = doc.view(&Viewport::new(800, 600), &FixedMeasure).texts().join("");
         assert!(t.contains("Hello there"), "{t}");
+    }
+}
+
+/// Replaces the piece table with one whose character positions are `cps` (one piece between
+/// each pair, all pointing at the text), claiming `lcb` bytes (`None`: its true length).
+fn piece_table(word: &mut Vec<u8>, table: &mut Vec<u8>, cps: &[u32], lcb: Option<u32>) {
+    let at = table.len() as u32;
+    let n = cps.len().saturating_sub(1);
+    table.push(2u8);
+    table.extend_from_slice(&lcb.unwrap_or((cps.len() * 4 + n * 8) as u32).to_le_bytes());
+    for cp in cps {
+        table.extend_from_slice(&cp.to_le_bytes());
+    }
+    for _ in 0..n {
+        table.extend_from_slice(&[0, 0]);
+        table.extend_from_slice(&((TEXT_FC * 2) | 0x4000_0000).to_le_bytes());
+        table.extend_from_slice(&[0, 0]);
+    }
+    put32(word, 154 + 33 * 8, at);
+    put32(word, 154 + 33 * 8 + 4, table.len() as u32 - at);
+}
+
+#[test]
+fn pieces_that_go_back_over_the_same_text_are_read_once() {
+    let dir = TempDir::new("doc-pieces");
+    let text = b"Hello there\r";
+    let n = text.len() as u32;
+    let p = dir.join("again.doc");
+    // Positions that go up and back down: every other piece would repeat the whole text.
+    let cps = [0, n, 0, n, 0, n, 0, n];
+    write_doc_with(&p, text, &[Run(text.len(), &[])], &[Run(text.len(), &[])], |w, t| {
+        put32(w, 64 + 12, 1000); // the text is said to be longer than it is
+        piece_table(w, t, &cps, None)
+    });
+    let mut doc = documents::open(&p, &OpenContext::default());
+    let t = doc.view(&Viewport::new(800, 600), &FixedMeasure).texts().join("");
+    assert_eq!(t.matches("Hello there").count(), 1, "{t}");
+}
+
+#[test]
+fn a_piece_table_too_short_to_hold_anything_gets_a_file_card() {
+    let dir = TempDir::new("doc-lcb");
+    let text = b"Hello there\r";
+    for lcb in 0..4 {
+        let p = dir.join(&format!("lcb{lcb}.doc"));
+        write_doc_with(&p, text, &[Run(text.len(), &[])], &[Run(text.len(), &[])], |w, t| piece_table(w, t, &[0, 0], Some(lcb)));
+        assert_eq!(documents::open(&p, &OpenContext::default()).kind(), "file-card");
     }
 }

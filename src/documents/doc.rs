@@ -207,11 +207,16 @@ fn pieces(table: &[u8], fib: &Fib) -> Result<Vec<Piece>, String> {
     }
     let lcb = u32_at(clx, i + 1).ok_or_else(bad)? as usize;
     let plc = clx.get(i + 5..i + 5 + lcb).ok_or_else(bad)?;
-    let n = (lcb - 4) / 12;
+    let n = lcb.checked_sub(4).ok_or_else(bad)? / 12;
     let mut out = Vec::with_capacity(n);
     for k in 0..n {
         let cp = u32_at(plc, k * 4).ok_or_else(bad)?;
         let cp_end = u32_at(plc, (k + 1) * 4).ok_or_else(bad)?;
+        // Positions only go up. Where they don't, the table is damaged from there on: read
+        // as written, pieces going back over the same text would repeat it without end.
+        if cp_end < cp {
+            break;
+        }
         let pcd = (n + 1) * 4 + k * 8;
         let raw = u32_at(plc, pcd + 2).ok_or_else(bad)?;
         let compressed = raw & 0x4000_0000 != 0;
