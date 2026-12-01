@@ -35,7 +35,7 @@ fn assert_dark(what: &str, f: &Frame) {
             Item::Text { style, text, .. } => {
                 assert!(luma(style.color) > 0.45, "{what}: dark text {:?} on dark paper: {text:?}", style.color)
             }
-            Item::Bitmap { .. } => {}
+            Item::Bitmap { .. } | Item::Shape { .. } => {}
         }
     }
 }

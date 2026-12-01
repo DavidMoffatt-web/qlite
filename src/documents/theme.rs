@@ -183,7 +183,7 @@ pub fn ink_items(items: &mut [Item]) {
         match item {
             Item::Fill { color, .. } => *color = dark_of(*color),
             Item::Text { style, .. } => style.color = dark_of(style.color),
-            Item::Bitmap { .. } => {}
+            Item::Bitmap { .. } | Item::Shape { .. } => {}
         }
     }
 }
