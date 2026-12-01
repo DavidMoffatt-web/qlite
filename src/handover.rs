@@ -68,6 +68,12 @@ impl ViewerExit {
     }
 }
 
+/// Most memory one Viewer may commit (not a photo decoder it starts). No real preview comes
+/// near it; a file made to unpack without end stops here, the Viewer ends as a crash, and
+/// the next Space shows a "couldn't be previewed" card. Files mapped for reading (big text
+/// and CSV) don't count toward it.
+pub const VIEWER_MEMORY_CAP: usize = 1 << 30;
+
 // Pinned Previews.
 //
 // Pinning detaches the open Preview: its Viewer gives up [`VIEWER_MUTEX`], marks its window

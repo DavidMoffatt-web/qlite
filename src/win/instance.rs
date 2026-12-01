@@ -12,7 +12,7 @@ use qlite::handover::{HELPER_WINDOW_CLASS, PINNED_PROP, SHOW_PATH, VIEWER_READY_
 use windows::{
     core::PCWSTR,
     Win32::{
-        Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, WPARAM},
+        Foundation::{GetLastError, ERROR_ALREADY_EXISTS, ERROR_TIMEOUT, HANDLE, HWND, LPARAM, WPARAM},
         System::{
             DataExchange::COPYDATASTRUCT,
             Threading::{
@@ -141,9 +141,24 @@ pub fn send_path(hwnd: HWND, path: &Path) -> bool {
     send(hwnd, SHOW_PATH, Some(path))
 }
 
+/// How a window answered a message sent with [`send_answer`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Yes,
+    /// It answered no (a window pinned a moment ago takes no file), or is gone.
+    No,
+    /// It is not answering messages: hung, or busy for longer than the wait.
+    Silent,
+}
+
 /// Sends a tagged WM_COPYDATA (see `qlite::handover`), with a path or nothing. True if the
 /// window answered nonzero.
 pub fn send(hwnd: HWND, tag: usize, path: Option<&Path>) -> bool {
+    send_answer(hwnd, tag, path) == Answer::Yes
+}
+
+/// [`send`], telling a window that said no from one that said nothing.
+pub fn send_answer(hwnd: HWND, tag: usize, path: Option<&Path>) -> Answer {
     let data: Vec<u16> = path.map(|p| p.as_os_str().encode_wide().collect()).unwrap_or_default();
     let cds = COPYDATASTRUCT {
         dwData: tag,
@@ -161,7 +176,14 @@ pub fn send(hwnd: HWND, tag: usize, path: Option<&Path>) -> bool {
             3000,
             Some(&mut result),
         );
-        ok.0 != 0 && result != 0
+        if ok.0 != 0 {
+            if result != 0 { Answer::Yes } else { Answer::No }
+        } else if GetLastError() == ERROR_TIMEOUT {
+            // Also what a window already marked as hung gives, without waiting.
+            Answer::Silent
+        } else {
+            Answer::No
+        }
     }
 }
 

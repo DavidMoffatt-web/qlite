@@ -125,6 +125,7 @@ fn every_event_writes_its_exact_line() {
             Event::ViewerExit { viewer_pid: 7, code: None, how: ViewerExit::Killed },
             "\"event\":\"viewer_exit\",\"viewer_pid\":7,\"code\":-1,\"how\":\"Killed\"".into(),
         ),
+        (Event::ViewerStuck { viewer_pid: 7 }, "\"event\":\"viewer_stuck\",\"viewer_pid\":7".into()),
         (
             Event::ViewerSpawn { viewer_pid: 7, file: &file, failed: true, spawn_ms: 12.0 },
             "\"event\":\"viewer_spawn\",\"viewer_pid\":7,\"file\":\"C:\\\\docs\\\\Report.PDF\",\"failed\":true,\"spawn_ms\":12.0"
