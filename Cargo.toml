@@ -39,6 +39,7 @@ features = [
   "Win32_Globalization",
   "Win32_Graphics_Gdi",
   "Win32_Graphics_Imaging",
+  "Win32_Media_MediaFoundation",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_Security",

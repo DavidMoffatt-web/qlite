@@ -198,6 +198,7 @@ pub enum PhotoInput {
 }
 
 /// The photo as the decoder has it, for its opener.
+#[derive(Clone, Copy)]
 pub enum Photo<'a> {
     File(&'a Path),
     Bytes(&'a [u8]),
