@@ -1,0 +1,9 @@
+src/documents/drawing/presets.txt is converted (by tools/preset_shapes.py) from
+presetShapeDefinitions.xml, which is part of ECMA-376 Office Open XML File Formats, Part 1
+(https://ecma-international.org/publications-and-standards/standards/ecma-376/).
+
+Copyright (c) Ecma International.
+
+As defined in section 9.4 of the Ecma By-laws, Ecma standards are made available to all
+interested parties without restriction. Microsoft and Adobe have made patent declarations
+for ECMA-376 under which it may be implemented.

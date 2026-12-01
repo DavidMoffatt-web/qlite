@@ -6,7 +6,7 @@
 
 use std::fmt::Write;
 
-use qlite::documents::{self, Align, FixedMeasure, Item, OpenContext, Viewport};
+use qlite::documents::{self, Align, Brush, FixedMeasure, Item, OpenContext, Seg, Viewport};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -69,6 +69,52 @@ fn main() {
             }
             Item::Bitmap { rect: r, .. } => {
                 let _ = write!(s, r#"<rect x="{}" y="{}" width="{}" height="{}" fill="gray"/>"#, r.x, r.y, r.w, r.h);
+            }
+            Item::Shape { rect: r, shape } => {
+                let (ox, oy) = (r.x as f32, r.y as f32);
+                let mut d = String::new();
+                for seg in &shape.segs {
+                    let _ = match *seg {
+                        Seg::Move(x, y) => write!(d, "M{} {} ", ox + x, oy + y),
+                        Seg::Line(x, y) => write!(d, "L{} {} ", ox + x, oy + y),
+                        Seg::Cubic(c) => {
+                            write!(d, "C{} {} {} {} {} {} ", ox + c[0], oy + c[1], ox + c[2], oy + c[3], ox + c[4], oy + c[5])
+                        }
+                        Seg::Close => write!(d, "Z "),
+                    };
+                }
+                let fill = match &shape.fill {
+                    None => "none".to_string(),
+                    Some(Brush::Solid(c)) => hex(*c),
+                    Some(Brush::Linear { from, to, stops }) => {
+                        let _ = write!(
+                            s,
+                            r#"<linearGradient id="g{n}" gradientUnits="userSpaceOnUse" x1="{}" y1="{}" x2="{}" y2="{}">"#,
+                            ox + from.0,
+                            oy + from.1,
+                            ox + to.0,
+                            oy + to.1
+                        );
+                        for (p, c) in stops {
+                            let _ = write!(s, r#"<stop offset="{p}" stop-color="{}"/>"#, hex(*c));
+                        }
+                        s.push_str("</linearGradient>");
+                        format!("url(#g{n})")
+                    }
+                };
+                let stroke = match &shape.pen {
+                    Some(p) => {
+                        let dash = match p.dash {
+                            documents::Dash::Solid => "",
+                            documents::Dash::Dash => r#" stroke-dasharray="4 3""#,
+                            documents::Dash::Dot => r#" stroke-dasharray="1 2""#,
+                            documents::Dash::DashDot => r#" stroke-dasharray="4 2 1 2""#,
+                        };
+                        format!(r#" stroke="{}" stroke-width="{}"{dash}"#, hex(p.color), p.width)
+                    }
+                    None => String::new(),
+                };
+                let _ = write!(s, r#"<path d="{d}" fill="{fill}" fill-rule="evenodd"{stroke}/>"#);
             }
         }
     }

@@ -1,11 +1,11 @@
 //! Word 97-2003 documents (.doc, [MS-DOC]): the main text with its paragraphs, bold, italic,
 //! underline, sizes and colours (direct and from styles), alignment and indents, tables, and
-//! inline PNG, JPEG, BMP and TIFF pictures, laid out by [`flow`](super::flow) like a .docx.
+//! inline PNG, JPEG, BMP, TIFF, WMF and EMF pictures, laid out by [`flow`](super::flow) like a .docx.
 //!
 //! The text comes from the piece table, formatting from the paragraph and character property
 //! pages (FKPs) and the style sheet. Headers, footers, footnotes, comments and field codes are
 //! left out; a field shows its result. Floating shapes and text boxes are not drawn, and
-//! pictures in other formats (WMF, EMF) show as a labelled box. Pictures stay in the file and
+//! Mac PICT pictures show as a labelled box. Pictures stay in the file and
 //! are read only when they scroll into view.
 //!
 //! Word 6 and 95 files, and encrypted ones, get a File card.
@@ -48,6 +48,8 @@ pub struct PictureRef {
     pub len: u64,
     /// A device-independent bitmap without its file header (one is added when read).
     pub dib: bool,
+    /// A WMF or EMF behind an OfficeArt metafile header, usually compressed (unpacked when read).
+    pub meta: bool,
 }
 
 pub struct Parsed {
@@ -78,9 +80,50 @@ fn read_picture<F: Read + Seek>(cf: &mut CompoundFile<F>, pic: PictureRef) -> Op
     s.read_exact(&mut bytes).ok()?;
     if pic.dib {
         Some(with_bmp_header(bytes))
+    } else if pic.meta {
+        unpack_metafile(&bytes)
     } else {
         Some(bytes)
     }
+}
+
+/// The WMF or EMF inside an OfficeArt metafile BLIP's data ([MS-ODRAW] OfficeArtMetafileHeader:
+/// unpacked size, bounds, size in EMU, packed size, compression), inflated if packed. A WMF
+/// gets the placeable header its size needs, which Office leaves out.
+pub fn unpack_metafile(bytes: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let u32_at = |i: usize| Some(u32::from_le_bytes(bytes.get(i..i + 4)?.try_into().ok()?));
+    let size = u32_at(0)? as usize;
+    if size > 64 * 1024 * 1024 {
+        return None;
+    }
+    let (cx, cy) = (u32_at(20)? as i64, u32_at(24)? as i64);
+    let saved = u32_at(28)? as usize;
+    let body = bytes.get(34..34 + saved.min(bytes.len().saturating_sub(34)))?;
+    let data = match bytes.get(32)? {
+        0 => {
+            let mut out = Vec::with_capacity(size);
+            flate2::read::ZlibDecoder::new(body).take(size as u64).read_to_end(&mut out).ok()?;
+            out
+        }
+        _ => body.to_vec(),
+    };
+    if super::image::metafile_kind(&data).is_some_and(|k| k != super::image::Metafile::Wmf { placeable: false }) {
+        return Some(data);
+    }
+    // A bare WMF: say how big it is, in twips (1440 per inch) from EMU (914400 per inch).
+    let tw = |emu: i64| (emu / 635).clamp(1, i16::MAX as i64) as i16;
+    let mut out = Vec::with_capacity(data.len() + 22);
+    out.extend_from_slice(&[0xD7, 0xCD, 0xC6, 0x9A, 0, 0]);
+    for v in [0, 0, tw(cx), tw(cy)] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&1440u16.to_le_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    let sum = out.chunks(2).fold(0u16, |a, w| a ^ u16::from_le_bytes([w[0], w[1]]));
+    out.extend_from_slice(&sum.to_le_bytes());
+    out.extend_from_slice(&data);
+    Some(out)
 }
 
 /// A BMP file from a DIB (BITMAPINFOHEADER and pixels).
@@ -621,7 +664,7 @@ fn picture_at<R: Read + Seek>(data: &mut R, offset: u64) -> Option<(PictureRef, 
     None
 }
 
-/// A BLIP record at `pos`: PNG, JPEG, DIB and TIFF can be shown; WMF, EMF and PICT can't.
+/// A BLIP record at `pos`: PNG, JPEG, DIB, TIFF, WMF and EMF can be shown; PICT can't.
 fn blip_at<R: Read + Seek>(data: &mut R, pos: u64, w: i32, h: i32) -> Option<(PictureRef, i32, i32)> {
     data.seek(SeekFrom::Start(pos)).ok()?;
     let mut rh = [0u8; 8];
@@ -630,12 +673,14 @@ fn blip_at<R: Read + Seek>(data: &mut R, pos: u64, w: i32, h: i32) -> Option<(Pi
     let kind = u16_at(&rh, 2)?;
     let len = u32_at(&rh, 4)? as u64;
     let uids = 16 * (1 + (inst & 1) as u64);
-    let (skip, dib) = match kind {
-        0xF01D | 0xF02A | 0xF01E | 0xF029 => (uids + 1, false),
-        0xF01F => (uids + 1, true),
-        _ => return Some((PictureRef { offset: 0, len: 0, dib: false }, w, h)),
+    let (skip, dib, meta) = match kind {
+        0xF01D | 0xF02A | 0xF01E | 0xF029 => (uids + 1, false, false),
+        0xF01F => (uids + 1, true, false),
+        // EMF and WMF: the uids, then the metafile header and data read by `unpack_metafile`.
+        0xF01A | 0xF01B => (uids, false, true),
+        _ => return Some((PictureRef { offset: 0, len: 0, dib: false, meta: false }, w, h)),
     };
-    let r = PictureRef { offset: pos + 8 + skip, len: len.saturating_sub(skip), dib };
+    let r = PictureRef { offset: pos + 8 + skip, len: len.saturating_sub(skip), dib, meta };
     Some((r, w, h))
 }
 

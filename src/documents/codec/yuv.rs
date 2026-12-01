@@ -160,7 +160,7 @@ impl Shrink {
         for px in self.out.chunks_exact_mut(4) {
             px[3] = 255;
         }
-        Bitmap { width: w as i32, height: h as i32, bgrx: self.out }
+        Bitmap { alpha: false, width: w as i32, height: h as i32, bgrx: self.out }
     }
 }
 

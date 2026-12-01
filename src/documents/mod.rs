@@ -20,7 +20,7 @@ mod frame;
 mod tabs;
 mod view;
 
-pub use frame::{Align, Bitmap, Color, Family, FixedMeasure, Frame, Item, Measure, Rect, TextStyle, Wrapped};
+pub use frame::{Align, Bitmap, Brush, Color, Dash, Family, FixedMeasure, Frame, Item, Measure, Pen, Rect, Seg, TextStyle, Vector, Wrapped};
 pub use tabs::{view_with_tabs, TabStrip};
 pub use select::Selectable;
 pub use view::{Nav, Size, Steps, ViewMode, Viewport, MAX_ZOOM, MIN_ZOOM, ZOOM_STEP};
@@ -35,6 +35,7 @@ pub mod codec;
 pub mod contact;
 pub mod csv;
 pub mod doc;
+pub mod drawing;
 pub mod docx;
 pub mod file_card;
 pub mod flow;

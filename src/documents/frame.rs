@@ -125,6 +125,9 @@ impl TextStyle {
 /// Decoded pixels: 32-bit BGRx, top-down rows, `width * 4` bytes per row.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Bitmap {
+    /// The 4th byte of each pixel is premultiplied alpha (a see-through picture such as a WMF
+    /// or EMF drawing). Otherwise it is unused and the picture is opaque.
+    pub alpha: bool,
     pub width: i32,
     pub height: i32,
     pub bgrx: Vec<u8>,
@@ -139,6 +142,52 @@ pub enum Item {
     Text { rect: Rect, text: String, style: TextStyle },
     /// Pixels stretched to the rect. Shared so a cached render is not copied on every paint.
     Bitmap { rect: Rect, bitmap: Arc<Bitmap> },
+    /// An outline drawn with smooth edges: filled, stroked or both. Its points are relative to
+    /// the rect's top-left corner, so moving the item moves only the rect. The rect is the
+    /// shape's box; a stroke or a point may reach a little outside it.
+    Shape { rect: Rect, shape: Arc<Vector> },
+}
+
+/// A vector shape in pixels, relative to its item's rect.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Vector {
+    pub segs: Vec<Seg>,
+    pub fill: Option<Brush>,
+    pub pen: Option<Pen>,
+}
+
+/// One step of an outline. Each `Move` starts a new figure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seg {
+    Move(f32, f32),
+    Line(f32, f32),
+    /// Two control points, then the end point.
+    Cubic([f32; 6]),
+    Close,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Brush {
+    Solid(Color),
+    /// Colours along the line from `from` to `to`, at positions 0 to 1, first to last.
+    Linear { from: (f32, f32), to: (f32, f32), stops: Vec<(f32, Color)> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pen {
+    pub color: Color,
+    /// In pixels.
+    pub width: f32,
+    pub dash: Dash,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dash {
+    #[default]
+    Solid,
+    Dash,
+    Dot,
+    DashDot,
 }
 
 /// A document's answer for one viewport.

@@ -41,7 +41,7 @@ fn extreme_aspect_ratios_keep_at_least_one_pixel() {
 
 /// A bitmap whose pixels are labelled by their blue byte, row by row.
 fn labelled(width: i32, height: i32, labels: &[u8]) -> Bitmap {
-    Bitmap { width, height, bgrx: labels.iter().flat_map(|&l| [l, 0, 0, 0]).collect() }
+    Bitmap { alpha: false, width, height, bgrx: labels.iter().flat_map(|&l| [l, 0, 0, 0]).collect() }
 }
 
 fn labels(b: &Bitmap) -> Vec<u8> {
@@ -96,7 +96,7 @@ impl image::Source for FakeSource {
             return Err("No codec for this image".into());
         }
         let s = image::fit_within(self.size, max);
-        Ok(Bitmap { width: s.width, height: s.height, bgrx: vec![0; (s.width * s.height * 4) as usize] })
+        Ok(Bitmap { alpha: false, width: s.width, height: s.height, bgrx: vec![0; (s.width * s.height * 4) as usize] })
     }
 }
 
@@ -201,7 +201,7 @@ impl image::Source for FakePages {
     }
     fn render_page(&mut self, index: usize, _full: Size, src: Rect, _bg: Color) -> Result<Bitmap, String> {
         self.rendered.borrow_mut().push((index, src));
-        Ok(Bitmap { width: src.w, height: src.h, bgrx: vec![0; (src.w * src.h * 4) as usize] })
+        Ok(Bitmap { alpha: false, width: src.w, height: src.h, bgrx: vec![0; (src.w * src.h * 4) as usize] })
     }
 }
 
@@ -249,11 +249,11 @@ impl image::Source for TiledSource {
     }
     fn decode(&mut self, max: Size, _bg: Color) -> Result<Bitmap, String> {
         let s = image::fit_within(self.size, max);
-        Ok(Bitmap { width: s.width, height: s.height, bgrx: vec![0; (s.width * s.height * 4) as usize] })
+        Ok(Bitmap { alpha: false, width: s.width, height: s.height, bgrx: vec![0; (s.width * s.height * 4) as usize] })
     }
     fn render_page(&mut self, _index: usize, _full: Size, src: Rect, _bg: Color) -> Result<Bitmap, String> {
         self.rendered.borrow_mut().push(src);
-        Ok(Bitmap { width: src.w, height: src.h, bgrx: vec![0; (src.w * src.h * 4) as usize] })
+        Ok(Bitmap { alpha: false, width: src.w, height: src.h, bgrx: vec![0; (src.w * src.h * 4) as usize] })
     }
 }
 
