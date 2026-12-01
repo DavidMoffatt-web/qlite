@@ -319,6 +319,7 @@ impl Event<'_> {
             Event::Selection { selection, lookup_ms } => {
                 let (result, path) = match selection {
                     Selection::Nothing => ("nothing", None),
+                    Selection::Unknown => ("unknown", None),
                     Selection::One(p) => ("one", Some(p)),
                     Selection::Many => ("many", None),
                 };

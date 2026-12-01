@@ -48,6 +48,7 @@ fn space_with_several_or_no_items_selected_opens_nothing() {
     let mut h = Helper::new();
     assert_eq!(space(&mut h, Selection::Many), vec![]);
     assert_eq!(space(&mut h, Selection::Nothing), vec![]);
+    assert_eq!(space(&mut h, Selection::Unknown), vec![]);
 }
 
 #[test]
@@ -57,6 +58,8 @@ fn space_closes_the_open_preview_whatever_is_selected_now() {
     assert_eq!(space(&mut h, Selection::Many), vec![Action::Close]);
     space(&mut h, Selection::One(file("a.pdf")));
     assert_eq!(space(&mut h, Selection::Nothing), vec![Action::Close]);
+    space(&mut h, Selection::One(file("a.pdf")));
+    assert_eq!(space(&mut h, Selection::Unknown), vec![Action::Close]);
 }
 
 #[test]
@@ -400,13 +403,55 @@ fn a_click_follows_the_selection_like_an_arrow_while_a_preview_is_open() {
     assert_eq!(h.handle(Event::Key(Key::Click)), vec![Action::Wait(qlite::helper::SETTLE)]);
     assert_eq!(h.handle(Event::Settled), vec![Action::ReadSelection]);
     assert_eq!(h.handle(Event::Selected(Selection::One(file("b.pdf")))), vec![Action::Show(file("b.pdf"))]);
-    // A click on empty space, or one that selects several files, leaves the Preview alone.
-    h.handle(Event::Key(Key::Click));
-    h.handle(Event::Settled);
-    assert_eq!(h.handle(Event::Selected(Selection::Nothing)), vec![]);
+    // A click that selects several files, or whose selection couldn't be read (it opened the
+    // file in another app, say), leaves the Preview alone.
     h.handle(Event::Key(Key::Click));
     h.handle(Event::Settled);
     assert_eq!(h.handle(Event::Selected(Selection::Many)), vec![]);
+    h.handle(Event::Key(Key::Click));
+    h.handle(Event::Settled);
+    assert_eq!(h.handle(Event::Selected(Selection::Unknown)), vec![]);
+    assert!(h.follows_selection());
+}
+
+#[test]
+fn a_click_off_any_file_closes_the_preview() {
+    let mut h = Helper::new();
+    space(&mut h, Selection::One(file("a.pdf")));
+    // Empty space in the view or on the desktop, or an item with no file behind it.
+    assert_eq!(h.handle(Event::Key(Key::Click)), vec![Action::Wait(qlite::helper::SETTLE)]);
+    assert_eq!(h.handle(Event::Settled), vec![Action::ReadSelection]);
+    assert_eq!(h.handle(Event::Selected(Selection::Nothing)), vec![Action::Close]);
+    assert!(!h.follows_selection(), "closed: clicks are Explorer's again");
+    assert_eq!(h.handle(Event::Key(Key::Click)), vec![]);
+}
+
+#[test]
+fn an_arrow_after_a_click_decides_what_the_pause_means() {
+    // Arrowing never closes, even onto nothing; the last input before the pause ends counts.
+    let mut h = Helper::new();
+    space(&mut h, Selection::One(file("a.pdf")));
+    h.handle(Event::Key(Key::Click));
+    h.handle(Event::Key(Key::Arrow));
+    assert_eq!(h.handle(Event::Settled), vec![Action::ReadSelection]);
+    assert_eq!(h.handle(Event::Selected(Selection::Nothing)), vec![]);
+    h.handle(Event::Key(Key::Arrow));
+    h.handle(Event::Key(Key::Click));
+    h.handle(Event::Settled);
+    assert_eq!(h.handle(Event::Selected(Selection::Nothing)), vec![Action::Close]);
+}
+
+#[test]
+fn a_click_off_a_file_leaves_pinned_previews_open() {
+    let mut h = Helper::new();
+    space(&mut h, Selection::One(file("a.pdf")));
+    h.handle(Event::PreviewPinned);
+    space(&mut h, Selection::One(file("b.pdf")));
+    h.handle(Event::PinnedChecked(qlite::helper::PinCheck { raised: false, any_open: true }));
+    h.handle(Event::Key(Key::Click));
+    h.handle(Event::Settled);
+    // Only the live Preview closes; the pinned window isn't the Helper's to close.
+    assert_eq!(h.handle(Event::Selected(Selection::Nothing)), vec![Action::Close]);
 }
 
 #[test]
