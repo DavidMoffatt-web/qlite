@@ -103,6 +103,8 @@ pub const PINNED: usize = 0x716c_7070; // "qlpp"
 pub const UNPINNED: usize = 0x716c_7575; // "qluu"
 pub const PIN_REFUSED: usize = 0x716c_7072; // "qlpr"
 pub const RAISE_IF_SHOWING: usize = 0x716c_7266; // "qlrf"
+/// Helper -> every Preview: the theme choice changed; the data is its settings name.
+pub const THEME: usize = 0x716c_7468; // "qlth"
 
 /// Whether a Preview may be pinned, given how many other windows are pinned already.
 pub fn pin_allowed(others_pinned: usize) -> bool {

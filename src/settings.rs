@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::documents::{OpenContext, ViewMode};
+use crate::documents::{theme::Choice, OpenContext, ViewMode};
 
 /// File types that can be switched off, by format name (see `documents::formats`), plus
 /// `other` for everything that would get a File card.
@@ -56,6 +56,10 @@ max_rows = 5000
 max_cols = 60
 
 [view]
+# Colours: "system" (light or dark as Windows' apps are, switching when Windows does),
+# "light" or "dark". Theme in the tray menu changes this. PDFs, Word and PowerPoint pages
+# and pictures keep their own colours in dark mode.
+theme = "system"
 # How each kind of preview is sized: "fill" (as wide as the window) or "fit" (a whole page
 # or picture in view). The Fill / Fit button at the top right of a Preview (or F) changes
 # these.
@@ -95,11 +99,21 @@ pub struct Settings {
     pub debug: bool,
     /// Fill/Fit choices that differ from [`VIEWS`]' defaults, by view key.
     pub views: Vec<(&'static str, ViewMode)>,
+    /// Light, dark, or as Windows is.
+    pub theme: Choice,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { disabled: BTreeSet::new(), max_rows: 5_000, max_cols: 60, window: None, debug: false, views: Vec::new() }
+        Settings {
+            disabled: BTreeSet::new(),
+            max_rows: 5_000,
+            max_cols: 60,
+            window: None,
+            debug: false,
+            views: Vec::new(),
+            theme: Choice::System,
+        }
     }
 }
 
@@ -200,6 +214,10 @@ impl Settings {
                     Some(v) => s.debug = v,
                     None => bad(format!("debug.enabled should be true or false, found {value:?}; using false")),
                 },
+                ("view", "theme") => match Choice::from_name(value.trim_matches('"')) {
+                    Some(c) => s.theme = c,
+                    None => bad(format!("view.theme should be \"system\", \"light\" or \"dark\", found {value:?}; using system")),
+                },
                 ("view", name) if VIEWS.iter().any(|(k, _)| *k == name) => {
                     match ViewMode::from_name(value.trim_matches('"')) {
                         Some(mode) => s.set_view_mode(name, mode),
@@ -291,6 +309,21 @@ pub fn save_view(path: &Path, key: &str, mode: ViewMode) -> std::io::Result<()> 
         Err(e) => return Err(e),
     };
     std::fs::write(path, with_view(&text, key, mode))
+}
+
+/// Records the theme choice in the settings file, keeping everything else in it.
+pub fn save_theme(path: &Path, choice: Choice) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == ErrorKind::NotFound => DEFAULT_FILE.to_string(),
+        Err(e) => return Err(e),
+    };
+    std::fs::write(path, with_theme(&text, choice))
+}
+
+/// `text` with `[view]`'s `theme` set to `choice`, every other line kept as the user wrote it.
+pub fn with_theme(text: &str, choice: Choice) -> String {
+    with_values(text, "view", &[("theme", format!("\"{}\"", choice.name()))])
 }
 
 /// `text` with `[view]`'s `key` set to `mode`, every other line kept as the user wrote it.

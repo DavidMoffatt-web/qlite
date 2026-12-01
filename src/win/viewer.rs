@@ -20,11 +20,11 @@ use std::{
 use qlite::{
     bench::Run,
     cli::ViewerArgs,
-    documents::{self, select::Kind, Nav},
+    documents::{self, select::Kind, theme::Choice, Nav},
     preview::PaintKind,
     shown::{Pin, ShownFile},
     settings::WindowRect,
-    handover::{self, Unpin, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, SHOW_PATH, UNPINNED, VIEWER_MUTEX, VIEWER_WINDOW_CLASS},
+    handover::{self, Unpin, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, SHOW_PATH, THEME, UNPINNED, VIEWER_MUTEX, VIEWER_WINDOW_CLASS},
 };
 use windows::{
     core::{w, PCWSTR},
@@ -47,7 +47,8 @@ use windows::{
 use super::{
     debug, instance as win_instance, log_path,
     paint::Gdi,
-    placement, set_trace, start_time, trace,
+    placement,
+    theme as win_theme, set_trace, start_time, trace,
     watch::{Watch, WM_FILE_CHANGED},
 };
 use qlite::debug::Event;
@@ -65,6 +66,8 @@ struct Viewer {
     mutex: Option<HANDLE>,
     /// While pinned: the watch on the file, for reloading it when it is saved.
     watch: Option<Watch>,
+    /// Light, dark or as Windows is, from the settings file and then the tray menu.
+    theme: Choice,
 }
 
 /// The window menu's Pin item (a system command id: below 0xF000, low four bits clear).
@@ -111,6 +114,8 @@ pub fn run(args: ViewerArgs) {
 
     // Read fresh for every Preview, so edits to the file apply to the next one.
     let settings = super::load_settings().settings;
+    // Before the document opens: a picture blends its see-through pixels onto the surround.
+    documents::theme::set_dark(win_theme::resolve(settings.theme));
     let ctx = settings.open_context(args.pdfium.clone());
     let opening = Instant::now();
     // After a failed Viewer, a card says so rather than trying the file again.
@@ -132,6 +137,7 @@ pub fn run(args: ViewerArgs) {
             swapped_at: None,
             mutex,
             watch: None,
+            theme: settings.theme,
         })
     });
 
@@ -453,6 +459,8 @@ unsafe fn run_window(title: &str, saved: Option<WindowRect>) {
     ) else {
         return;
     };
+    // Title bar to match, before the window is first shown.
+    win_theme::title_bar(hwnd, documents::theme::is_dark());
     // Pictures decoded off the paint path repaint this window when they are ready.
     super::platform::set_wake_window(hwnd);
     // The window exists: a Helper waiting to hand over a file can do it now.
@@ -608,6 +616,21 @@ fn drag(hwnd: HWND, x: i32, y: i32) {
     }
 }
 
+/// Draws in the theme the Viewer's choice means now (Windows' app mode for "system"), title
+/// bar included. Repaints only if that changed.
+fn apply_theme(hwnd: HWND) {
+    let Some(choice) = STATE.with(|s| s.borrow().as_ref().map(|v| v.theme)) else { return };
+    let dark = win_theme::resolve(choice);
+    if dark == documents::theme::is_dark() {
+        return;
+    }
+    documents::theme::set_dark(dark);
+    win_theme::title_bar(hwnd, dark);
+    unsafe {
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+}
+
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
@@ -737,8 +760,25 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         }
                         LRESULT(mine as isize)
                     }
+                    Some((THEME, Some(name))) => {
+                        let choice = name.to_str().and_then(Choice::from_name);
+                        if let Some(choice) = choice {
+                            STATE.with(|s| {
+                                if let Some(v) = s.borrow_mut().as_mut() {
+                                    v.theme = choice;
+                                }
+                            });
+                            apply_theme(hwnd);
+                        }
+                        LRESULT(choice.is_some() as isize)
+                    }
                     _ => LRESULT(0),
                 }
+            }
+            // Windows switched between light and dark apps: follow it if set to.
+            WM_SETTINGCHANGE if win_theme::is_color_change(lparam) => {
+                apply_theme(hwnd);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_SYSCOMMAND if wparam.0 & 0xFFF0 == IDM_PIN => {
                 toggle_pin(hwnd);

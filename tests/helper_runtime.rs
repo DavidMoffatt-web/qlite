@@ -171,6 +171,7 @@ impl Tray for Fake {
     fn set_paused(&mut self, _: bool) {}
     fn set_startup(&mut self, _: Option<&str>) {}
     fn open_settings(&mut self) {}
+    fn set_theme(&mut self, _choice: qlite::documents::theme::Choice) {}
     fn exit(&mut self) {}
 }
 

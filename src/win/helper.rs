@@ -25,8 +25,9 @@ use std::{
 
 use qlite::file_dialog::{address, item_in_any, Address};
 use qlite::debug::{Event as DebugEvent, KeyFocus};
+use qlite::documents::theme::Choice;
 use qlite::handover::SHOW_PATH;
-use qlite::handover::{ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, UNPINNED, VIEWER_MUTEX};
+use qlite::handover::{ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, THEME, UNPINNED, VIEWER_MUTEX};
 use qlite::helper::runtime::{Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
 use qlite::helper::{hook_check, Event, Focus, HookCheck, Key, Modifiers, PinCheck, Selection, HELPER_MUTEX};
 use windows::{
@@ -103,7 +104,9 @@ pub fn run() {
         };
         let mut runtime = Runtime::new(ports);
         // Settings are read once at start (file types; a Viewer reads its own on open).
-        runtime.handle(Event::SettingsLoaded(super::load_settings()));
+        let loaded = super::load_settings();
+        tray::set_theme(loaded.settings.theme);
+        runtime.handle(Event::SettingsLoaded(loaded));
         if tray::quicklook_running() {
             runtime.handle(Event::QuickLookRunning);
         }
@@ -481,6 +484,17 @@ impl Tray for Win32 {
         // Read (and so created with defaults) at start; open whatever is there now.
         if let Some(path) = qlite::settings::default_path() {
             tray::open_in_notepad(&path);
+        }
+    }
+    fn set_theme(&mut self, choice: Choice) {
+        if let Some(path) = qlite::settings::default_path() {
+            let _ = qlite::settings::save_theme(&path, choice);
+        }
+        tray::set_theme(choice);
+        // The live Preview and every pinned one redraw now.
+        let name = std::path::Path::new(choice.name());
+        for hwnd in win_instance::viewer_window().into_iter().chain(win_instance::pinned_windows()) {
+            win_instance::send(hwnd, THEME, Some(name));
         }
     }
     fn exit(&mut self) {

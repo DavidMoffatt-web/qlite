@@ -26,7 +26,7 @@ use crate::documents::{
     flow::{Block, FlowView, Inline, Para},
     image::fit_within,
     flow::RunStyle,
-    page_stack, platform, rtf, sheet, Align, Color, Document, Frame, Item, Measure, OpenContext, Rect, Size, TextStyle, Viewport,
+    page_stack, platform, rtf, sheet, theme, Align, Color, Document, Frame, Item, Measure, OpenContext, Rect, Size, TextStyle, Viewport,
 };
 
 const BG: Color = Color::hex(0xE6E6E6);
@@ -36,7 +36,6 @@ const BAR_BG: Color = Color::hex(0x3C3C3C);
 const SUB_BAR_BG: Color = Color::hex(0x5A5A5A);
 const BAR_TEXT: Color = Color::WHITE;
 const BAR_DETAIL: Color = Color::hex(0xC8C8C8);
-const CARD_BG: Color = Color::hex(0x303030);
 const CHIP_BG: Color = Color::hex(0xE2E2E2);
 const CHIP_EDGE: Color = Color::hex(0xB8B8B8);
 const LABEL_BG: Color = Color::hex(0x2B2B2B);
@@ -620,6 +619,15 @@ impl Document for MailDocument {
             let sub = Viewport { height: clip.h, scroll_y: (top - y).max(0), ..*vp };
             let dy = clip.y;
             let mut measured = h;
+            // The header, notes and attachments that are plain content go dark with the
+            // theme; the message body and authored attachments keep their own colours, and
+            // the bars and labels are dark already.
+            let first = f.items.len();
+            let inked = match &self.sections[i].kind {
+                Kind::Header { .. } | Kind::Note(_) | Kind::Pending(_) | Kind::Image { .. } => true,
+                Kind::Doc(doc) => doc.themed(),
+                Kind::Body { .. } | Kind::Bar { .. } | Kind::Card { .. } => false,
+            };
             match &mut self.sections[i].kind {
                 Kind::Header { flow, chips } => {
                     let flow_h = flow.height(vp, m);
@@ -673,9 +681,11 @@ impl Document for MailDocument {
                     f.text(Rect::new(vp.px(MARGIN_X), y - top + vp.px(MARGIN_Y), vp.width, lh), format!("Loading {}\u{2026}", p.name), s);
                 }
                 Kind::Card { name, details, reason } => {
-                    f.fill(clip, CARD_BG);
-                    let title = TextStyle { bold: true, ..TextStyle::sized(vp.px(14)) }.colored(Color::WHITE);
-                    let body = TextStyle::sized(vp.px(12)).colored(Color::hex(0xCCCCCC));
+                    // Like a File card.
+                    let colors = theme::surround();
+                    f.fill(clip, colors.bg);
+                    let title = TextStyle { bold: true, ..TextStyle::sized(vp.px(14)) }.colored(colors.title);
+                    let body = TextStyle::sized(vp.px(12)).colored(colors.soft);
                     let x = vp.px(MARGIN_X);
                     let mut ty = y - top + vp.px(MARGIN_Y);
                     let w = (vp.width - 2 * x).max(0);
@@ -727,12 +737,16 @@ impl Document for MailDocument {
                     measured = doc_h + nh;
                 }
             }
+            if inked {
+                theme::ink_items(&mut f.items[first..]);
+            }
             if measured != h {
                 self.sections[i].height = Some(((vp.width, vp.factor().to_bits()), measured));
             }
             y += measured;
         }
         f.extent = Size { width, height: y.max(1) };
+        f.background = theme::shade(f.background);
 
         if text_only {
             return f;

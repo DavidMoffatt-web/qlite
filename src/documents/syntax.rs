@@ -59,6 +59,24 @@ pub const COMMENT: Color = Color::hex(0x008000);
 pub const MARKUP: Color = Color::hex(0x808080);
 pub const ENTITY: Color = Color::hex(0xB000B0);
 
+/// The same colours on the dark text background (VS Code's Dark+). None of them is a light
+/// colour the theme's ink table would change again.
+pub fn dark(syntax: Syntax, c: Color) -> Color {
+    let dark = match c {
+        KEY | ATTR => 0x9CDCFE,
+        STRING => 0xCE9178,
+        NUMBER => 0xB5CEA8,
+        // Blue is a JSON literal (true, null) or an XML attribute value (a string in Dark+).
+        LITERAL if syntax == Syntax::Xml => 0xCE9178,
+        LITERAL | TAG => 0x569CD6,
+        COMMENT => 0x6A9955,
+        MARKUP => 0x808080,
+        ENTITY => 0xC586C0,
+        other => return other,
+    };
+    Color::hex(dark)
+}
+
 /// Where an XML lexer is at the end of a line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum State {

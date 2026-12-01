@@ -21,8 +21,6 @@ pub const EXTENSIONS: &[&str] = &["pdf"];
 
 pub const FORMAT: Format = Format { name: "pdf", extensions: EXTENSIONS, folders: false, open };
 
-const BG: Color = Color::hex(0x303030);
-
 /// Rendered tiles kept for scrolling back. Tiles on screen are kept even over this, and a
 /// screen's worth is bounded by the tile size (see `page_stack::TILE_MAX_PIXELS`).
 const CACHE_BYTES: usize = 4 * 1024 * 1024;
@@ -161,7 +159,6 @@ fn render_tile(b: &dyn PdfiumLibraryBindings, page: FPDF_PAGE, scale: f64, src: 
 impl PageSource for PdfPages {
     const KIND: &'static str = "pdf";
     const VIEW_KEY: &'static str = "pdf";
-    const BG: Color = BG;
 
     fn draw_page(&mut self, f: &mut Frame, placed: &PlacedPage, scale: f64, window: Size, _m: &dyn Measure) {
         // White under the page, so a tile that fails or is still missing shows as paper.

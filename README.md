@@ -46,7 +46,7 @@ through, and charts and embedded objects show as a labelled box.
 ## Using it
 
 Put `qlite.exe` and `pdfium.dll` in the same folder and run `qlite.exe`. It goes to the tray.
-From there you can pause it, make it start with Windows, or open the settings file.
+From there you can pause it, make it start with Windows, pick a theme, or open the settings file.
 
 Press Space on a file in Explorer, on the desktop or in an Open/Save dialog to open a preview, and
 Space or Esc to close it. While it's open, the arrow keys still move through Explorer and the preview
@@ -54,6 +54,11 @@ follows; clicking another file works too. Press P to pin a preview so it stays o
 at other files.
 
 Settings live in `%APPDATA%\qlite\settings.toml`.
+
+Theme (in the tray menu, or `theme` under `[view]` in the settings file) is Follow system, Light or
+Dark. Follow system switches open previews as soon as Windows does. In dark mode text, code, CSV,
+Markdown, calendar and contact cards, folders, plain spreadsheets and email headers go dark; PDF,
+Word and PowerPoint pages, pictures, styled spreadsheets and email bodies keep their own colours.
 
 If QuickLook is running too, both will open a preview, and qlite will tell you once.
 

@@ -10,10 +10,9 @@ use std::{
 
 use super::{
     platform::{self, CivilTime},
-    Color, Document, Frame, Measure, Rect, Selectable, Size, Steps, TextStyle, Viewport,
+    theme, Document, Frame, Measure, Rect, Selectable, Size, Steps, TextStyle, Viewport,
 };
 
-const BG: Color = Color::hex(0x303030);
 
 pub struct FileCard {
     name: String,
@@ -138,9 +137,10 @@ impl Document for FileCard {
     }
 
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
-        let mut f = Frame::new(BG, Size { width: vp.width, height: vp.height }, Steps::for_viewport(vp));
-        let title = TextStyle { bold: true, ..TextStyle::sized(vp.px(16)) }.colored(Color::WHITE);
-        let body = TextStyle::sized(vp.px(12)).colored(Color::hex(0xCCCCCC));
+        let colors = theme::surround();
+        let mut f = Frame::new(colors.bg, Size { width: vp.width, height: vp.height }, Steps::for_viewport(vp));
+        let title = TextStyle { bold: true, ..TextStyle::sized(vp.px(16)) }.colored(colors.title);
+        let body = TextStyle::sized(vp.px(12)).colored(colors.soft);
         let (x, w) = (vp.px(16), (vp.width - 2 * vp.px(16)).max(0));
         let mut y = vp.px(16);
         let lh = m.line_height(&title);

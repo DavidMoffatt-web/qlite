@@ -16,7 +16,7 @@ use std::{path::Path, sync::Arc};
 use crate::photo_pipe::{self, ChildPhoto, Decoder};
 
 use super::{
-    page_stack::{self, PageSource, PageStack, PagedDocument, PlacedPage, TileCache},
+    theme, page_stack::{self, PageSource, PageStack, PagedDocument, PlacedPage, TileCache},
     Bitmap, Color, Document, Format, Selectable, Frame, Item, Measure, OpenContext, Rect, Size, Steps, TextStyle, ViewMode, Viewport,
 };
 
@@ -25,7 +25,6 @@ pub const EXTENSIONS: &[&str] =
 
 pub const FORMAT: Format = Format { name: "image", extensions: EXTENSIONS, folders: false, open };
 
-const BG: Color = Color::hex(0x303030);
 
 /// Rendered page tiles kept for scrolling back through a multi-page TIFF.
 const PAGE_CACHE_BYTES: usize = 4 * 1024 * 1024;
@@ -109,7 +108,6 @@ pub struct ImagePages {
 impl PageSource for ImagePages {
     const KIND: &'static str = "image-pages";
     const VIEW_KEY: &'static str = "tiff";
-    const BG: Color = BG;
     const TEXT: bool = false;
 
     fn draw_page(&mut self, f: &mut Frame, placed: &PlacedPage, _scale: f64, window: Size, _m: &dyn Measure) {
@@ -146,11 +144,23 @@ struct ImageDoc {
     /// (a HEIC photo whose codec is missing) instead of the bare message.
     path: Option<std::path::PathBuf>,
     card: Option<Box<dyn Document>>,
+    /// The surround the cached pixels were decoded on (see-through pixels are blended onto
+    /// it): the theme changing makes them stale.
+    bg: Color,
 }
 
 impl ImageDoc {
     fn new(src: Box<dyn Source>) -> Self {
-        ImageDoc { src, cache: None, tiles: TileCache::new(PAGE_CACHE_BYTES), no_tiles: false, error: None, path: None, card: None }
+        ImageDoc {
+            src,
+            cache: None,
+            tiles: TileCache::new(PAGE_CACHE_BYTES),
+            no_tiles: false,
+            error: None,
+            path: None,
+            card: None,
+            bg: theme::surround().bg,
+        }
     }
 }
 
@@ -169,7 +179,13 @@ impl Document for ImageDoc {
 
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
         let window = Size { width: vp.width, height: vp.height };
-        let mut f = Frame::new(BG, window, Steps::for_viewport(vp));
+        let colors = theme::surround();
+        if colors.bg != self.bg {
+            self.bg = colors.bg;
+            self.cache = None;
+            self.tiles.clear();
+        }
+        let mut f = Frame::new(self.bg, window, Steps::for_viewport(vp));
         if vp.width <= 0 || vp.height <= 0 {
             return f;
         }
@@ -180,7 +196,7 @@ impl Document for ImageDoc {
                     return f;
                 }
                 self.no_tiles = true;
-                f = Frame::new(BG, window, Steps::for_viewport(vp));
+                f = Frame::new(self.bg, window, Steps::for_viewport(vp));
             }
         }
         self.tiles.clear();
@@ -192,7 +208,7 @@ impl Document for ImageDoc {
         };
         if stale && self.error.is_none() {
             self.cache = None; // free the old pixels before decoding the new ones
-            match self.src.decode(window, BG) {
+            match self.src.decode(window, self.bg) {
                 Ok(b) => self.cache = Some(Arc::new(b)),
                 Err(e) => self.error = Some(e),
             }
@@ -207,7 +223,7 @@ impl Document for ImageDoc {
             let (x, y) = ((vp.width - target.width) / 2, (vp.height - target.height) / 2);
             f.items.push(Item::Bitmap { rect: Rect::new(x, y, target.width, target.height), bitmap: b.clone() });
         } else if let Some(e) = &self.error {
-            let style = TextStyle::sized(vp.px(12)).colored(Color::hex(0xCCCCCC));
+            let style = TextStyle::sized(vp.px(12)).colored(colors.soft);
             let pad = vp.px(16);
             f.text(Rect::new(pad, pad, (vp.width - 2 * pad).max(0), m.line_height(&style)), e.clone(), style);
         }
@@ -224,9 +240,10 @@ impl ImageDoc {
         let top = vp.scroll_y.clamp(0, (full.height - vp.height).max(0));
         let placed = PlacedPage { index: 0, rect: Rect::new((vp.width - full.width) / 2, -top, full.width, full.height) };
         let window = Size { width: vp.width, height: vp.height };
-        let ImageDoc { src, tiles, .. } = self;
+        let ImageDoc { src, tiles, bg, .. } = self;
+        let bg = *bg;
         let mut failed = false;
-        page_stack::draw_tiled(f, tiles, &placed, window, |tile| match src.render_page(0, full, tile, BG) {
+        page_stack::draw_tiled(f, tiles, &placed, window, |tile| match src.render_page(0, full, tile, bg) {
             Ok(b) => Some(b),
             Err(_) => {
                 failed = true;

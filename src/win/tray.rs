@@ -6,11 +6,12 @@ use std::{
     path::Path,
     process::Command,
     sync::{
-        atomic::{AtomicBool, AtomicIsize, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering},
         OnceLock,
     },
 };
 
+use qlite::documents::theme::Choice;
 use qlite::helper::{Event, TrayCommand, STARTUP_ENTRY_NAME};
 use windows::{
     core::{w, PCWSTR},
@@ -36,10 +37,14 @@ const CMD_STARTUP: usize = 2;
 const CMD_SETTINGS: usize = 3;
 const CMD_EXIT: usize = 4;
 const CMD_DEBUG_LOG: usize = 5;
+/// Theme submenu: `CMD_THEME + Choice::code()`.
+const CMD_THEME: usize = 10;
 
 /// The tray window (an HWND as isize, so other threads can reach it).
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static PAUSED: AtomicBool = AtomicBool::new(false);
+/// The theme choice, as [`Choice::code`].
+static THEME: AtomicUsize = AtomicUsize::new(0);
 static SEND: OnceLock<fn(Event)> = OnceLock::new();
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 /// The tray's HICON (as isize), loaded for the current system DPI.
@@ -165,6 +170,12 @@ pub fn notify(text: &str) {
     }
 }
 
+/// Shows `choice` as the checked Theme item, and draws this process's menus to match.
+pub fn set_theme(choice: Choice) {
+    THEME.store(choice.code(), Ordering::Relaxed);
+    super::theme::menus(choice);
+}
+
 /// Removes the icon and ends the message loop, so the Helper exits.
 pub fn quit() {
     unsafe {
@@ -250,6 +261,16 @@ unsafe fn show_menu(hwnd: HWND) {
     let checked = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
     let _ = AppendMenuW(menu, MF_STRING | checked(PAUSED.load(Ordering::Relaxed)), CMD_PAUSE, w!("Pause"));
     let _ = AppendMenuW(menu, MF_STRING | checked(startup_on()), CMD_STARTUP, w!("Start with Windows"));
+    if let Ok(themes) = CreatePopupMenu() {
+        let current = THEME.load(Ordering::Relaxed);
+        for (choice, label) in [(Choice::System, w!("Follow system")), (Choice::Light, w!("Light")), (Choice::Dark, w!("Dark"))] {
+            let _ = AppendMenuW(themes, MF_STRING, CMD_THEME + choice.code(), label);
+        }
+        // Radio dots rather than ticks: one of the three is always on.
+        let _ = CheckMenuRadioItem(themes, CMD_THEME as u32, (CMD_THEME + 2) as u32, (CMD_THEME + current) as u32, MF_BYCOMMAND.0);
+        // Destroyed with `menu`.
+        let _ = AppendMenuW(menu, MF_POPUP, themes.0 as usize, w!("Theme"));
+    }
     let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Open settings"));
     if super::debug::on() {
         let _ = AppendMenuW(menu, MF_STRING, CMD_DEBUG_LOG, w!("Open debug log"));
@@ -272,6 +293,11 @@ unsafe fn show_menu(hwnd: HWND) {
         }
         CMD_SETTINGS => send(Event::Tray(TrayCommand::OpenSettings)),
         CMD_EXIT => send(Event::Tray(TrayCommand::Exit)),
+        c if c >= CMD_THEME => {
+            if let Some(choice) = Choice::from_code(c - CMD_THEME) {
+                send(Event::Tray(TrayCommand::Theme(choice)));
+            }
+        }
         // Debug mode only; nothing for the Helper to decide.
         CMD_DEBUG_LOG => open_in_notepad(&super::log_path(qlite::debug::LOG_FILE)),
         _ => {}
@@ -298,6 +324,11 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 nid.uFlags = NIF_ICON;
                 nid.hIcon = load_icon();
                 let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            // Windows switched between light and dark apps: menus follow it next time.
+            WM_SETTINGCHANGE if super::theme::is_color_change(lparam) => {
+                super::theme::flush_menus();
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             // Explorer restarted: the taskbar forgot our icon.

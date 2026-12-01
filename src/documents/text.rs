@@ -12,7 +12,7 @@ use memmap2::Mmap;
 use super::{
     row_index::{RowIndex, RowMark, Scan},
     syntax::{self, State, Syntax},
-    wrap::wrap_with, Color, Document, Family, Format, Frame, Measure, OpenContext, Rect, Size, Steps, TextStyle, Viewport, Wrapped};
+    theme, wrap::wrap_with, Color, Document, Family, Format, Frame, Measure, OpenContext, Rect, Size, Steps, TextStyle, Viewport, Wrapped};
 
 /// Plain text, logs, config and source code. The settings defaults offer this list; csv/tsv
 /// belong to the grid format and Markdown to its own (which falls back to this view).
@@ -330,6 +330,10 @@ impl Document for TextDocument {
         "text"
     }
 
+    fn themed(&self) -> bool {
+        true
+    }
+
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
         let style = TextStyle { family: Family::Mono, ..TextStyle::sized(vp.px(FONT)) };
         let lh = m.line_height(&style).max(1);
@@ -374,6 +378,9 @@ impl Document for TextDocument {
         let height = (rows as i64 * lh as i64 + 2 * margin as i64).min(i32::MAX as i64) as i32;
         let steps = Steps { line_x: lh, line_y: lh, page_y: (vp.height - lh).max(lh), wheel_y: 3 * lh };
         let mut f = Frame::new(BG, Size { width: vp.width, height }, steps);
+        // Syntax colours have their own dark set; the plain text and paper are inked by the
+        // window like any themed document.
+        let dark = theme::is_dark();
         for (rect, text, segments, base, wrapped) in items {
             let style = if wrapped { TextStyle { wrapped: Wrapped::Join, ..style } } else { style };
             if segments.is_empty() {
@@ -382,6 +389,7 @@ impl Document for TextDocument {
             }
             // Monospaced: a segment's x is its column times the advance.
             for (range, color) in segments {
+                let color = if dark && color != style.color { syntax::dark(self.syntax, color) } else { color };
                 let (from, to) = (range.start - base, range.end - base);
                 let col = text[..from].chars().count() as i32;
                 let s = &text[from..to];

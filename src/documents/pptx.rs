@@ -27,8 +27,6 @@ pub const FORMAT: Format = Format { name: "pptx", extensions: EXTENSIONS, folder
 /// EMU per 96-dpi pixel.
 const EMU_PER_PX: f64 = 9525.0;
 
-const BG: Color = Color::hex(0x303030);
-
 /// 10 x 7.5 inches, when the presentation does not say.
 const DEFAULT_SIZE: (i64, i64) = (9_144_000, 6_858_000);
 /// The side lengths PowerPoint allows (1 to 56 inches). A damaged file can say anything, and a
@@ -623,7 +621,6 @@ impl PptxSlides {
 impl PageSource for PptxSlides {
     const KIND: &'static str = "pptx";
     const VIEW_KEY: &'static str = "pptx";
-    const BG: Color = BG;
 
     /// Decoded pictures are kept only while their slides stay on screen, so scrolling
     /// through a deck of photos does not pile them all up in RAM.

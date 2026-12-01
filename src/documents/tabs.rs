@@ -2,7 +2,7 @@
 //! (a workbook's sheets). The window calls [`view_with_tabs`] instead of
 //! [`Document::view`] and hit-tests clicks with the returned [`TabStrip`].
 
-use super::{Align, Color, Document, Frame, Measure, Rect, TextStyle, Viewport};
+use super::{theme, Align, Color, Document, Frame, Measure, Rect, TextStyle, Viewport};
 
 // Metrics at 96 dpi, zoom 1 (the strip does not zoom with the content).
 const STRIP_H: i32 = 26;
@@ -44,13 +44,14 @@ impl TabStrip {
 pub fn view_with_tabs(doc: &mut dyn Document, vp: &Viewport, measure: &dyn Measure) -> (Frame, TabStrip) {
     let names = doc.tabs();
     if names.is_empty() {
-        return (doc.view(vp, measure), TabStrip::default());
+        return (theme::view_themed(doc, vp, measure), TabStrip::default());
     }
     let unzoomed = Viewport { zoom: 1.0, ..*vp };
     let strip_h = unzoomed.px(STRIP_H).min(vp.height);
     let above = Viewport { height: vp.height - strip_h, ..*vp };
-    let mut frame = doc.view(&above, measure);
+    let mut frame = theme::view_themed(doc, &above, measure);
     frame.extent.height += strip_h;
+    let first = frame.items.len();
 
     let top = vp.height - strip_h;
     let style = TextStyle::sized(unzoomed.px(FONT));
@@ -83,5 +84,7 @@ pub fn view_with_tabs(doc: &mut dyn Document, vp: &Viewport, measure: &dyn Measu
         tabs.push(r);
         x += w + 1;
     }
+    // The strip is the window's own: dark in dark mode whatever the sheet looks like.
+    theme::ink_items(&mut frame.items[first..]);
     (frame, TabStrip { tabs })
 }

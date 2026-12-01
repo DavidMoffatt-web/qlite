@@ -229,7 +229,6 @@ mod fill_fit {
 
     impl PageSource for Pages {
         const KIND: &'static str = "pages";
-        const BG: Color = Color::hex(0x303030);
         const VIEW_KEY: &'static str = "pdf";
         fn draw_page(&mut self, f: &mut Frame, placed: &PlacedPage, _scale: f64, _window: Size, _m: &dyn Measure) {
             f.fill(placed.rect, Color::WHITE);
