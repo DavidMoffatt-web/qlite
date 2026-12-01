@@ -10,9 +10,14 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-use qlite::photo_pipe::{self, Photo, PhotoInput, Pipes, Process};
+use std::{borrow::Cow, path::Path};
 
-use super::wic;
+use qlite::{
+    documents::{image::Source, Bitmap, Color, Size},
+    photo_pipe::{self, Photo, PhotoInput, Pipes, Process},
+};
+
+use super::{heif_mf::HeifPhoto, wic};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -23,12 +28,51 @@ pub fn serve(input: &PhotoInput) {
         input,
         &mut io::stdin().lock(),
         &mut io::stdout().lock(),
-        |photo| match photo {
-            Photo::File(path) => Ok(Box::new(wic::Image::from_file(path)?)),
-            Photo::Bytes(bytes) => Ok(Box::new(wic::Image::from_bytes(bytes)?)),
+        |photo| {
+            // HEVC straight through Media Foundation first (far less memory), WIC if that
+            // can't open it or fails to decode it.
+            let data = match photo {
+                Photo::File(path) => small_file(path).map(Cow::Owned),
+                Photo::Bytes(bytes) => Some(Cow::Borrowed(bytes)),
+            };
+            let wic = move || -> Result<wic::Image<'_>, String> {
+                match photo {
+                    Photo::File(path) => wic::Image::from_file(path),
+                    Photo::Bytes(bytes) => wic::Image::from_bytes(bytes),
+                }
+            };
+            match data.and_then(HeifPhoto::open) {
+                Some(heif) => Ok(Box::new(HevcFirst { heif, wic: Box::new(wic) })),
+                None => Ok(Box::new(wic()?)),
+            }
         },
         || (super::debug::metrics().peak_working_set / (1024 * 1024)) as u32,
     );
+}
+
+/// A file's bytes, if it is small enough to read whole (any real photo is).
+fn small_file(path: &Path) -> Option<Vec<u8>> {
+    const MAX: u64 = 256 * 1024 * 1024;
+    (std::fs::metadata(path).ok()?.len() <= MAX).then(|| std::fs::read(path).ok()).flatten()
+}
+
+/// The direct HEVC decode, with WIC to fall back on if it fails.
+struct HevcFirst<'a> {
+    heif: HeifPhoto<'a>,
+    wic: Box<dyn Fn() -> Result<wic::Image<'a>, String> + 'a>,
+}
+
+impl Source for HevcFirst<'_> {
+    fn size(&self) -> Size {
+        self.heif.size()
+    }
+
+    fn decode(&mut self, max: Size, bg: Color) -> Result<Bitmap, String> {
+        self.heif.decode(max, bg).or_else(|e| {
+            super::trace(&format!("photo decoder: direct HEVC failed ({e}), using WIC"));
+            (self.wic)()?.decode(max, bg)
+        })
+    }
 }
 
 /// Starts a decoder: this exe again, with no window and no stderr.

@@ -1,6 +1,7 @@
 //! Windows-only: the Viewer window, the Helper, tracing and bench reporting.
 
 pub mod debug;
+mod heif_mf;
 mod helper;
 mod icon;
 mod instance;
