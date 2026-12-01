@@ -7,7 +7,7 @@
 
 use std::{fs::File, path::Path};
 
-use memmap2::Mmap;
+use crate::documents::FileBytes;
 
 use super::{
     row_index::{RowIndex, RowMark, Scan},
@@ -41,7 +41,7 @@ const MARK_EVERY: usize = 256;
 const MAX_ROWS: u64 = u64::MAX;
 
 pub struct TextDocument {
-    map: Option<Mmap>,
+    map: Option<FileBytes>,
     /// How lines are coloured (JSON, XML).
     syntax: Syntax,
     /// How far the file has been split into rows, at one wrap width.
@@ -123,8 +123,8 @@ pub fn open_text(path: &Path, ctx: &OpenContext) -> Result<TextDocument, String>
     Ok(TextDocument { map, syntax, index: RowIndex::new(lines, start, len, MAX_ROWS) })
 }
 
-/// A minified JSON or XML file, small enough, reformatted into anonymous memory.
-fn pretty(syntax: Syntax, encoding: Encoding, text: &[u8]) -> Option<Mmap> {
+/// A minified JSON or XML file, small enough, reformatted into memory of its own.
+fn pretty(syntax: Syntax, encoding: Encoding, text: &[u8]) -> Option<FileBytes> {
     if encoding != Encoding::Utf8 || text.len() > syntax::PRETTY_MAX || !syntax::looks_minified(text) {
         return None;
     }
@@ -138,13 +138,13 @@ fn pretty(syntax: Syntax, encoding: Encoding, text: &[u8]) -> Option<Mmap> {
     if !fits || count.0 == 0 {
         return None;
     }
-    let mut anon = memmap2::MmapMut::map_anon(count.0).ok()?;
-    let mut fill = syntax::Fill { buf: &mut anon[..], at: 0 };
+    let mut out = vec![0u8; count.0];
+    let mut fill = syntax::Fill { buf: &mut out[..], at: 0 };
     match syntax {
         Syntax::Json => syntax::json_into(text, &mut fill),
         _ => syntax::xml_into(text, &mut fill),
     };
-    anon.make_read_only().ok()
+    Some(FileBytes::Owned(out.into_boxed_slice()))
 }
 
 /// How the file's bytes become characters.

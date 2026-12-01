@@ -198,22 +198,46 @@ pub type OpenFn = fn(&Path, &OpenContext) -> Result<Box<dyn Document>, String>;
 /// size in RAM.
 pub const COPY_LIMIT: u64 = 32 * 1024 * 1024;
 
+/// The bytes of a file a document reads: mapped, or a copy in the process's own memory.
+pub enum FileBytes {
+    Mapped(memmap2::Mmap),
+    /// A copy, or text made from the file (reformatted JSON). Plain heap memory: memmap2's
+    /// anonymous maps on Windows are created executable, which the Viewer's sandbox refuses.
+    Owned(Box<[u8]>),
+}
+
+impl std::ops::Deref for FileBytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            FileBytes::Mapped(m) => m,
+            FileBytes::Owned(b) => b,
+        }
+    }
+}
+
+impl AsRef<[u8]> for FileBytes {
+    fn as_ref(&self) -> &[u8] {
+        self
+    }
+}
+
 /// A read-only view of the whole file: mapped, or (with [`OpenContext::copy_files`] on, for
-/// files up to [`COPY_LIMIT`]) read into anonymous memory that holds nothing open on the file.
-pub fn map_file(file: &std::fs::File, ctx: &OpenContext) -> std::io::Result<memmap2::Mmap> {
+/// files up to [`COPY_LIMIT`]) read into memory that holds nothing open on the file.
+pub fn map_file(file: &std::fs::File, ctx: &OpenContext) -> std::io::Result<FileBytes> {
     use std::io::{Read, Seek};
     let len = file.metadata()?.len();
     if ctx.copy_files && len > 0 && len <= COPY_LIMIT {
-        let mut copy = memmap2::MmapMut::map_anon(len as usize)?;
+        let mut copy = vec![0u8; len as usize];
         let mut f = file;
         f.seek(std::io::SeekFrom::Start(0))?;
-        f.read_exact(&mut copy[..])?;
-        return copy.make_read_only();
+        f.read_exact(&mut copy)?;
+        return Ok(FileBytes::Owned(copy.into_boxed_slice()));
     }
     ctx.mapped.set(true);
     // SAFETY: as at every call site before: the file may change under the map; the
     // documents only read it and treat the bytes as untrusted.
-    unsafe { memmap2::Mmap::map(file) }
+    unsafe { memmap2::Mmap::map(file) }.map(FileBytes::Mapped)
 }
 
 /// One entry in the registry.

@@ -9,7 +9,7 @@
 
 use std::{fs::File, ops::Range, path::Path};
 
-use memmap2::Mmap;
+use crate::documents::FileBytes;
 
 use super::{
     codec::charset,
@@ -41,7 +41,7 @@ pub struct Parsed {
 
 /// Pictures named "pic:N", the Nth picture's hex text in the mapped file.
 struct HexPictures {
-    map: Mmap,
+    map: FileBytes,
     pictures: Vec<Range<usize>>,
 }
 

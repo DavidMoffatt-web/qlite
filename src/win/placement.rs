@@ -129,6 +129,11 @@ pub fn save(hwnd: HWND) {
         } else if GetWindowRect(hwnd, &mut r).is_err() {
             return;
         }
-        let _ = settings::save_window(&path, rect_of(r));
+        if super::sandbox::active() {
+            // A sandboxed Viewer can't write the settings file: the Helper does it.
+            super::instance::ask_helper_to_save(qlite::handover::SAVE_WINDOW, &qlite::handover::window_message(rect_of(r)));
+        } else {
+            let _ = settings::save_window(&path, rect_of(r));
+        }
     }
 }

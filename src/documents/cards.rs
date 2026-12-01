@@ -5,7 +5,7 @@
 
 use std::{fs::File, ops::Deref, ops::Range, path::Path};
 
-use memmap2::Mmap;
+use crate::documents::FileBytes;
 
 use super::{
     codec::transfer::Base64,
@@ -21,7 +21,7 @@ pub const MAX_FILE: u64 = 64 * 1024 * 1024;
 
 /// The file's bytes: mapped, or converted to UTF-8 when it was UTF-16.
 pub enum Source {
-    Map(Mmap),
+    Map(FileBytes),
     Owned(Vec<u8>),
 }
 

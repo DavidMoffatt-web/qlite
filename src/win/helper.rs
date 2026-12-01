@@ -27,7 +27,9 @@ use qlite::file_dialog::{address, item_in_any, Address};
 use qlite::debug::{Event as DebugEvent, KeyFocus};
 use qlite::documents::theme::Choice;
 use qlite::handover::SHOW_PATH;
-use qlite::handover::{ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, THEME, UNPINNED, VIEWER_MUTEX};
+use qlite::handover::{
+    ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, SAVE_VIEW, SAVE_WINDOW, THEME, UNPINNED, VIEWER_MUTEX,
+};
 use qlite::helper::runtime::{Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
 use qlite::helper::{hook_check, Event, Focus, HookCheck, Key, Modifiers, PinCheck, Selection, HELPER_MUTEX};
 use windows::{
@@ -162,6 +164,14 @@ unsafe fn create_pin_window(hinst: HINSTANCE) {
     );
     if let Ok(h) = made {
         let _ = PIN_WINDOW.set(h.0 as isize);
+        // Viewers run at low integrity when sandboxed, and Windows drops WM_COPYDATA sent
+        // to a window of a higher-integrity process unless that window allows it.
+        let _ = windows::Win32::UI::WindowsAndMessaging::ChangeWindowMessageFilterEx(
+            h,
+            WM_COPYDATA,
+            windows::Win32::UI::WindowsAndMessaging::MSGFLT_ALLOW,
+            None,
+        );
     }
 }
 
@@ -171,7 +181,23 @@ extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         return LRESULT(0);
     }
     if msg == WM_COPYDATA {
-        let event = match unsafe { win_instance::received(lparam) } {
+        let received = unsafe { win_instance::received(lparam) };
+        // A sandboxed Viewer can't write the settings file, so it asks here. It reads files
+        // nobody vouches for: only a well-formed placement or Fill/Fit choice is saved.
+        if let Some((tag @ (SAVE_WINDOW | SAVE_VIEW), Some(data))) = &received {
+            let (data, path) = (data.to_string_lossy(), qlite::settings::default_path());
+            let saved = match (path, *tag) {
+                (Some(path), SAVE_WINDOW) => {
+                    qlite::handover::parse_window(&data).map(|rect| qlite::settings::save_window(&path, rect))
+                }
+                (Some(path), _) => {
+                    qlite::handover::parse_view(&data).map(|(key, mode)| qlite::settings::save_view(&path, key, mode))
+                }
+                (None, _) => None,
+            };
+            return LRESULT(matches!(saved, Some(Ok(()))) as isize);
+        }
+        let event = match received {
             Some((PINNED, _)) => Some(Event::PreviewPinned),
             Some((UNPINNED, Some(path))) => Some(Event::PreviewUnpinned(path)),
             Some((PIN_REFUSED, _)) => Some(Event::PinRefused),

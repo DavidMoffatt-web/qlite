@@ -50,9 +50,27 @@ pub fn ready_event() -> Option<HANDLE> {
     unsafe { CreateEventW(None, false, false, PCWSTR(name.as_ptr())).ok() }
 }
 
+/// The ready event, opened early by [`hold_ready`].
+static READY: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+
+/// Opens the ready event now, for [`signal_ready`] to use later: a Viewer about to sandbox
+/// itself can't open the Helper's event afterwards, but a handle it already holds still works.
+pub fn hold_ready() {
+    let name = wide(VIEWER_READY_EVENT);
+    if let Ok(h) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) } {
+        let _ = READY.set(h.0 as isize);
+    }
+}
+
 /// The Viewer's end: says its window exists. With no Helper running there is no event, and
 /// nothing to do.
 pub fn signal_ready() {
+    if let Some(&h) = READY.get() {
+        unsafe {
+            let _ = SetEvent(HANDLE(h as _));
+        }
+        return;
+    }
     let name = wide(VIEWER_READY_EVENT);
     unsafe {
         if let Ok(h) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) {
@@ -198,6 +216,14 @@ pub unsafe fn received(lparam: LPARAM) -> Option<(usize, Option<PathBuf>)> {
     }
     let units = std::slice::from_raw_parts(cds.lpData as *const u16, cds.cbData as usize / 2);
     Some((cds.dwData, Some(PathBuf::from(OsString::from_wide(units)))))
+}
+
+/// Asks the Helper to save something in the settings file (a `SAVE_` tag and its data, see
+/// `qlite::handover`). Nothing is saved when no Helper is running.
+pub fn ask_helper_to_save(tag: usize, data: &str) {
+    if let Some(helper) = helper_window() {
+        send(helper, tag, Some(Path::new(data)));
+    }
 }
 
 pub fn close(hwnd: HWND) {

@@ -13,7 +13,7 @@
 
 use std::{fs::File, path::Path};
 
-use memmap2::Mmap;
+use crate::documents::FileBytes;
 
 use super::grid::{self, GridCell, GridSource};
 use super::row_index::{ByteMark, RowIndex, Scan};
@@ -33,7 +33,7 @@ const MAX_CELL: usize = 1024;
 const MAX_CACHED: usize = 512;
 
 pub struct CsvDocument {
-    map: Option<Mmap>,
+    map: Option<FileBytes>,
     delim: u8,
     max_cols: usize,
     /// Where records start, as far as the file has been scanned.

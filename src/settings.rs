@@ -73,6 +73,13 @@ image = "fit"   # single pictures; fill scrolls a tall screenshot at window widt
 # qlite-debug.log in %LOCALAPPDATA%\qlite. Applies when the Helper next starts.
 enabled = false
 
+[security]
+# Each Preview locks itself down before it opens a file: it can read files but not change
+# them, can't load add-in DLLs or run downloaded code, and can't read the clipboard. Set to
+# false only if previews stop working (some remote-desktop add-ins need to load into every
+# program). Applies to the next Preview.
+sandbox = true
+
 [window]
 # Where the Preview was last left, in screen pixels. qlite writes these when a Preview
 # closes; delete them to have the next Preview open beside Explorer again.
@@ -101,6 +108,8 @@ pub struct Settings {
     pub views: Vec<(&'static str, ViewMode)>,
     /// Light, dark, or as Windows is.
     pub theme: Choice,
+    /// Whether a Viewer locks itself down before it opens a file.
+    pub sandbox: bool,
 }
 
 impl Default for Settings {
@@ -113,6 +122,7 @@ impl Default for Settings {
             debug: false,
             views: Vec::new(),
             theme: Choice::System,
+            sandbox: true,
         }
     }
 }
@@ -213,6 +223,10 @@ impl Settings {
                 ("debug", "enabled") => match parse_bool(value) {
                     Some(v) => s.debug = v,
                     None => bad(format!("debug.enabled should be true or false, found {value:?}; using false")),
+                },
+                ("security", "sandbox") => match parse_bool(value) {
+                    Some(v) => s.sandbox = v,
+                    None => bad(format!("security.sandbox should be true or false, found {value:?}; using true")),
                 },
                 ("view", "theme") => match Choice::from_name(value.trim_matches('"')) {
                     Some(c) => s.theme = c,
