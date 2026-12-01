@@ -353,6 +353,14 @@ struct BlockStyle {
     pre: bool,
 }
 
+/// Most open elements kept track of. Every piece of text looks at each of them for its
+/// style, so a crafted body nested tens of thousands deep would take minutes; elements
+/// opened past this are read for their text only.
+const MAX_DEPTH: usize = 256;
+/// Most tables kept inside one another. A table opened deeper has its rows and cells added
+/// to the one around it.
+const MAX_TABLE_DEPTH: usize = 32;
+
 struct Frame {
     tag: String,
     run: RunStyle,
@@ -476,6 +484,8 @@ struct Builder<'a> {
     frames: Vec<Frame>,
     lists: Vec<ListState>,
     tables: Vec<TableBuild>,
+    /// Tables open past [`MAX_TABLE_DEPTH`], so their end tags close nothing.
+    tables_skipped: usize,
     para: Para,
     /// Paragraph margins from the element that opened it.
     para_open: bool,
@@ -492,10 +502,17 @@ impl<'a> Builder<'a> {
             frames: Vec::new(),
             lists: Vec::new(),
             tables: Vec::new(),
+            tables_skipped: 0,
             para: Para::default(),
             para_open: false,
             space: false,
             data_pictures: Vec::new(),
+        }
+    }
+
+    fn push_frame(&mut self, frame: Frame) {
+        if self.frames.len() < MAX_DEPTH {
+            self.frames.push(frame);
         }
     }
 
@@ -730,6 +747,7 @@ impl<'a> Builder<'a> {
                     self.image(attrs, style);
                 }
             }
+            "table" if self.tables.len() >= MAX_TABLE_DEPTH => self.tables_skipped += 1,
             "table" => {
                 self.flush();
                 let b = attr(attrs, "border").and_then(|b| b.trim().parse::<i32>().ok()).unwrap_or(0) > 0;
@@ -791,13 +809,13 @@ impl<'a> Builder<'a> {
                 let (t, b, _) = margins;
                 // Opened after the frame, below.
                 self.flush();
-                self.frames.push(Frame { tag: name.to_string(), run, block, hidden });
+                self.push_frame(Frame { tag: name.to_string(), run, block, hidden });
                 self.open_para(t.unwrap_or(0).max(0), b.unwrap_or(default_after).max(0));
                 return;
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 self.flush();
-                self.frames.push(Frame { tag: name.to_string(), run, block, hidden });
+                self.push_frame(Frame { tag: name.to_string(), run, block, hidden });
                 self.open_para(margins.0.unwrap_or(180), margins.1.unwrap_or(80));
                 return;
             }
@@ -808,7 +826,7 @@ impl<'a> Builder<'a> {
                     block.indent += QUOTE_INDENT;
                 }
                 if name == "blockquote" || name == "pre" {
-                    self.frames.push(Frame { tag: name.to_string(), run, block, hidden });
+                    self.push_frame(Frame { tag: name.to_string(), run, block, hidden });
                     self.open_para(margins.0.unwrap_or(60), margins.1.unwrap_or(60));
                     if name == "blockquote" {
                         // Blockquote content starts its own paragraphs; this one only sets spacing.
@@ -822,7 +840,7 @@ impl<'a> Builder<'a> {
         if VOID.contains(&name) {
             return;
         }
-        self.frames.push(Frame { tag: name.to_string(), run, block, hidden });
+        self.push_frame(Frame { tag: name.to_string(), run, block, hidden });
         if name == "li" {
             let label = self.list_label();
             let b = self.block();
@@ -975,6 +993,10 @@ impl<'a> Builder<'a> {
             return;
         }
         match name {
+            "table" if self.tables_skipped > 0 => {
+                self.tables_skipped -= 1;
+                return;
+            }
             "table" => {
                 self.close_table();
                 return;
@@ -1129,6 +1151,31 @@ mod tests {
 
     fn parse(h: &str) -> Vec<String> {
         texts(&blocks(h, &mut |_| None).blocks)
+    }
+
+    fn table_depth(blocks: &[Block]) -> usize {
+        blocks
+            .iter()
+            .map(|b| match b {
+                Block::Table(t) => 1 + t.rows.iter().flatten().map(|c| table_depth(&c.blocks)).max().unwrap_or(0),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn very_deep_nesting_is_read_quickly_and_flattened_past_a_limit() {
+        // Every piece of text looks at each element around it, so 20,000 levels with a word
+        // at each would be 200 million looks; past the limit the levels are not kept.
+        let html = "<div><blockquote><table><tr><td>word ".repeat(5_000) + "end";
+        let started = std::time::Instant::now();
+        let parsed = blocks(&html, &mut |_| None).blocks;
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        assert!(table_depth(&parsed) <= MAX_TABLE_DEPTH, "{}", table_depth(&parsed));
+        let all = texts(&parsed).concat();
+        assert_eq!(all.matches("word").count(), 5_000);
+        assert!(all.contains("end"));
     }
 
     #[test]

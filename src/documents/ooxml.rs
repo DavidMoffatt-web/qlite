@@ -170,14 +170,21 @@ fn push_text(node: &mut Node, s: &str) {
     }
 }
 
+/// Deepest element nesting read. Real documents stay far below this; the tree is walked and
+/// freed one level down per element, so a crafted part nested without limit would overflow
+/// the stack.
+pub const MAX_DEPTH: usize = 1024;
+
 impl Node {
-    /// Parses a whole document; `None` if it is not well-formed enough to read.
+    /// Parses a whole document; `None` if it is not well-formed enough to read, or nested
+    /// deeper than [`MAX_DEPTH`].
     pub fn parse(bytes: &[u8]) -> Option<Node> {
         let mut reader = quick_xml::Reader::from_reader(bytes);
         reader.config_mut().check_end_names = false;
         let mut stack: Vec<Node> = vec![Node::default()];
         loop {
             match reader.read_event().ok()? {
+                Event::Start(_) if stack.len() > MAX_DEPTH => return None,
                 Event::Start(e) => stack.push(Node::start(&e)),
                 Event::Empty(e) => {
                     let n = Node::start(&e);
@@ -311,5 +318,15 @@ mod tests {
         assert_eq!(n.name, "p");
         assert_eq!(n.path(&["r"]).unwrap().attr("val"), Some("a&b"));
         assert_eq!(n.find("t").unwrap().text(), " x < y ");
+    }
+
+    #[test]
+    fn xml_nested_deeper_than_any_real_document_is_not_read() {
+        // Walking and freeing the tree go one level down per element, so a part nested
+        // hundreds of thousands deep would run the Viewer out of stack.
+        let deep = |n: usize| format!("<r>{}x{}</r>", "<a>".repeat(n), "</a>".repeat(n));
+        assert!(Node::parse(deep(MAX_DEPTH - 2).as_bytes()).is_some());
+        assert!(Node::parse(deep(MAX_DEPTH + 1).as_bytes()).is_none());
+        assert!(Node::parse("<a>".repeat(400_000).as_bytes()).is_none());
     }
 }

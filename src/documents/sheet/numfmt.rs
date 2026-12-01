@@ -672,8 +672,10 @@ fn round_digits(a: f64, dec: usize) -> (String, String) {
         return ("0".into(), "0".repeat(dec));
     }
     let s = format!("{a:.14e}");
-    let (mant, exp) = s.split_once('e').unwrap();
-    let exp: i64 = exp.parse().unwrap();
+    // Not a number, or too big for one: nothing to round.
+    let Some((mant, exp)) = s.split_once('e').and_then(|(m, e)| Some((m, e.parse::<i64>().ok()?))) else {
+        return ("0".into(), "0".repeat(dec));
+    };
     let mut digits: Vec<u8> = mant.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0').collect();
     // `digits` reads d.ddd × 10^exp; the point sits after `point` digits.
     let mut point = exp + 1;
@@ -756,13 +758,13 @@ fn fixed(a: f64, s: &NumSpec) -> String {
 fn scientific(a: f64, s: &NumSpec) -> String {
     let (exp_digits, plus) = s.exp.unwrap_or((2, true));
     let mut e = if a == 0.0 { 0 } else { a.log10().floor() as i32 };
-    let mut m = a / 10f64.powi(e);
-    let (mut int, mut frac) = round_digits(m, s.decimals);
+    // In two steps: for the smallest numbers 10^e alone is too small for a double (it is 0).
+    let scaled = |e: i32| a / 10f64.powi(e / 2) / 10f64.powi(e - e / 2);
+    let (mut int, mut frac) = round_digits(scaled(e), s.decimals);
     if int.len() > 1 {
         // Rounding carried to 10.0.
         e += 1;
-        m = a / 10f64.powi(e);
-        (int, frac) = round_digits(m, s.decimals);
+        (int, frac) = round_digits(scaled(e), s.decimals);
     }
     while frac.len() > s.dec_zeros && frac.ends_with('0') {
         frac.pop();

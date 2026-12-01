@@ -23,6 +23,9 @@ pub const FORMAT: Format = Format { name: "ppt", extensions: EXTENSIONS, folders
 const MAX_STREAM: u64 = 64 * 1024 * 1024;
 /// Most slides shown.
 pub const CAP: usize = 1000;
+/// Most text taken from one presentation, in stored bytes. A damaged or crafted file can
+/// name the same text many times over; past this the rest is left out.
+pub const MAX_TEXT: usize = 8 * 1024 * 1024;
 
 const DOCUMENT: u16 = 0x03E8;
 const SLIDE: u16 = 0x03EE;
@@ -82,16 +85,19 @@ fn record(b: &[u8], i: usize) -> Option<(u16, u16, std::ops::Range<usize>, bool)
     Some((vi >> 4, kind, start..end, vi & 0xF == 0xF))
 }
 
-/// The children of a container's body.
+/// The children of a container's body. A child never reaches past its parent, whatever
+/// length it claims: otherwise the records after the parent would be read again as the
+/// child's, once more for every such child.
 fn children(b: &[u8], body: std::ops::Range<usize>) -> impl Iterator<Item = (u16, u16, std::ops::Range<usize>, bool)> + '_ {
     let mut i = body.start;
     std::iter::from_fn(move || {
         if i + 8 > body.end {
             return None;
         }
-        let r = record(b, i)?;
-        i = r.2.end.max(i + 8);
-        Some(r)
+        let (inst, kind, r, container) = record(b, i)?;
+        let r = r.start..r.end.min(body.end);
+        i = r.end.max(i + 8);
+        Some((inst, kind, r, container))
     })
 }
 
@@ -117,6 +123,22 @@ fn kind(t: u32) -> Kind {
 
 /// One slide's text, in drawing order.
 pub type Slide = Vec<(Kind, String)>;
+
+/// How much of [`MAX_TEXT`] is left.
+struct Budget(usize);
+
+impl Budget {
+    /// Whether `bytes` more text fits; if so it is counted.
+    fn take(&mut self, bytes: usize) -> bool {
+        let fits = bytes <= self.0;
+        self.0 = if fits { self.0 - bytes } else { 0 };
+        fits
+    }
+}
+
+fn size(slide: &Slide) -> usize {
+    slide.iter().map(|(_, t)| t.len()).sum()
+}
 
 fn text_of(b: &[u8], kind: u16, body: std::ops::Range<usize>) -> String {
     let raw = &b[body];
@@ -156,8 +178,9 @@ pub fn slides(user: &[u8], doc: &[u8]) -> Result<Vec<Slide>, String> {
                 i += 4 + count * 4;
             }
         }
+        // Each edit names the one before it, which lies earlier in the stream.
         let last = u32_at(ue, 8).ok_or_else(bad)? as usize;
-        if last == 0 || last == edit {
+        if last == 0 || last >= edit {
             break;
         }
         edit = last;
@@ -167,6 +190,7 @@ pub fn slides(user: &[u8], doc: &[u8]) -> Result<Vec<Slide>, String> {
 
     // The slide list: each slide's persist id, and the placeholder text stored with it.
     let mut order: Vec<(u32, Slide)> = Vec::new();
+    let mut budget = Budget(MAX_TEXT);
     for (inst, kind_, body, _) in children(doc, doc_body) {
         if kind_ != SLIDE_LIST || inst != 0 {
             continue;
@@ -174,10 +198,12 @@ pub fn slides(user: &[u8], doc: &[u8]) -> Result<Vec<Slide>, String> {
         let mut header = None;
         for (_, k, b, _) in children(doc, body) {
             match k {
+                // One past the cap is kept, so the caller can tell there were more.
+                SLIDE_PERSIST if order.len() > CAP => break,
                 SLIDE_PERSIST => order.push((u32_at(doc, b.start).unwrap_or(0), Vec::new())),
                 TEXT_HEADER => header = u32_at(doc, b.start).map(kind),
                 TEXT_CHARS | TEXT_BYTES => {
-                    if let Some(s) = order.last_mut() {
+                    if let Some(s) = order.last_mut().filter(|_| budget.take(b.len())) {
                         s.1.push((header.unwrap_or(Kind::Other), text_of(doc, k, b)));
                     }
                 }
@@ -190,9 +216,9 @@ pub fn slides(user: &[u8], doc: &[u8]) -> Result<Vec<Slide>, String> {
     for (id, listed) in order.iter().take(CAP + 1) {
         let mut slide = Vec::new();
         if let Some((_, SLIDE, body, _)) = persist.get(id).and_then(|&at| record(doc, at)) {
-            collect(doc, body, listed, &mut slide, &mut Shape::default(), 0);
+            collect(doc, body, listed, &mut slide, &mut Shape::default(), &mut budget, 0);
         }
-        if slide.is_empty() {
+        if slide.is_empty() && budget.take(size(listed)) {
             slide = listed.clone();
         }
         // Without a title placeholder, a short first line stands in for one.
@@ -239,22 +265,26 @@ fn placeholder_kind(t: u8) -> Kind {
 }
 
 /// Text in a slide's drawing: each text box's atoms, or a reference to the slide list's text.
-fn collect(b: &[u8], body: std::ops::Range<usize>, listed: &Slide, out: &mut Slide, shape: &mut Shape, depth: usize) {
+fn collect(b: &[u8], body: std::ops::Range<usize>, listed: &Slide, out: &mut Slide, shape: &mut Shape, budget: &mut Budget, depth: usize) {
     if depth > 16 {
         return;
     }
     for (_, k, r, container) in children(b, body) {
         match k {
-            SHAPE => collect(b, r, listed, out, &mut Shape::default(), depth + 1),
+            SHAPE => collect(b, r, listed, out, &mut Shape::default(), budget, depth + 1),
             PLACEHOLDER => shape.placeholder = b.get(r.start + 4).map(|&t| placeholder_kind(t)),
             TEXT_HEADER => shape.header = u32_at(b, r.start).map(kind),
-            TEXT_CHARS | TEXT_BYTES => out.push((shape.kind(), text_of(b, k, r))),
+            TEXT_CHARS | TEXT_BYTES => {
+                if budget.take(r.len()) {
+                    out.push((shape.kind(), text_of(b, k, r)));
+                }
+            }
             OUTLINE_REF => {
-                if let Some(t) = u32_at(b, r.start).and_then(|i| listed.get(i as usize)) {
+                if let Some(t) = u32_at(b, r.start).and_then(|i| listed.get(i as usize)).filter(|t| budget.take(t.1.len())) {
                     out.push(t.clone());
                 }
             }
-            _ if container => collect(b, r, listed, out, shape, depth + 1),
+            _ if container => collect(b, r, listed, out, shape, budget, depth + 1),
             _ => {}
         }
     }
