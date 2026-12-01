@@ -25,6 +25,7 @@ use std::{
 
 use qlite::file_dialog::{address, item_in_any, Address};
 use qlite::debug::{Event as DebugEvent, KeyFocus};
+use qlite::handover::SHOW_PATH;
 use qlite::handover::{ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, UNPINNED, VIEWER_MUTEX};
 use qlite::helper::runtime::{Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
 use qlite::helper::{hook_check, Event, Focus, HookCheck, Key, Modifiers, PinCheck, Selection, HELPER_MUTEX};
@@ -36,8 +37,8 @@ use windows::{
             Com::*,
             LibraryLoader::GetModuleHandleW,
             Threading::{
-                CreateEventW, GetExitCodeProcess, OpenProcess, SetEvent, WaitForMultipleObjects, INFINITE,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+                CreateEventW, GetExitCodeProcess, OpenProcess, SetEvent, TerminateProcess, WaitForMultipleObjects,
+                WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
             },
         },
         UI::{Accessibility::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
@@ -363,13 +364,39 @@ impl Shell for Win32 {
     }
 }
 
+/// Ends the Viewer behind a Preview window that has stopped answering. Its exit code is not
+/// a crash code, so nothing is blamed on the file it was showing.
+fn end_stuck(hwnd: HWND) {
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return;
+        }
+        if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+            let _ = TerminateProcess(h, 1);
+            // The fresh Viewer looks for a Preview window: wait until this one is gone.
+            WaitForSingleObject(h, 2000);
+            let _ = CloseHandle(h);
+        }
+    }
+    debug::emit(|| DebugEvent::ViewerStuck { viewer_pid: pid });
+}
+
 impl ViewerProcess for Win32 {
     fn hand_over(&mut self, path: &Path) -> Delivery {
         match win_instance::viewer_window() {
             Some(hwnd) => {
-                if !win_instance::send_path(hwnd, path) {
-                    // Hung or going away: a fresh Viewer takes the file.
-                    return Delivery::NoViewer;
+                match win_instance::send_answer(hwnd, SHOW_PATH, Some(path)) {
+                    win_instance::Answer::Yes => {}
+                    // Going away, or pinned a moment ago: a fresh Viewer takes the file.
+                    win_instance::Answer::No => return Delivery::NoViewer,
+                    win_instance::Answer::Silent => {
+                        // Stuck on its file. Left alone it would stay on screen, not
+                        // responding and using a processor, behind the fresh Viewer.
+                        end_stuck(hwnd);
+                        return Delivery::NoViewer;
+                    }
                 }
                 debug::emit(|| DebugEvent::Handover { file: path });
                 self.watch_window(hwnd);

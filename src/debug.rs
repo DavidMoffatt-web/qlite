@@ -113,6 +113,8 @@ pub enum Event<'a> {
     /// The Viewer the Helper watches has exited, the moment it did; `code` is `None` when
     /// it could not be read. `how` is what the Helper made of the code.
     ViewerExit { viewer_pid: u32, code: Option<i32>, how: ViewerExit },
+    /// The Helper ended a Viewer that had stopped answering, before starting a fresh one.
+    ViewerStuck { viewer_pid: u32 },
     ViewerSpawn { viewer_pid: u32, file: &'a Path, failed: bool, spawn_ms: f64 },
     ViewerSpawnError { error: &'a dyn Display },
     /// The path was handed to the open Preview instead of starting a Viewer.
@@ -148,6 +150,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "hook_failed",
     "selection",
     "viewer_exit",
+    "viewer_stuck",
     "viewer_spawn",
     "viewer_spawn_error",
     "handover",
@@ -185,6 +188,7 @@ impl Event<'_> {
             Event::HookFailed { .. } => "hook_failed",
             Event::Selection { .. } => "selection",
             Event::ViewerExit { .. } => "viewer_exit",
+            Event::ViewerStuck { .. } => "viewer_stuck",
             Event::ViewerSpawn { .. } => "viewer_spawn",
             Event::ViewerSpawnError { .. } => "viewer_spawn_error",
             Event::Handover { .. } => "handover",
@@ -332,6 +336,9 @@ impl Event<'_> {
             }
             Event::ViewerExit { viewer_pid, code, how } => {
                 w.int("viewer_pid", viewer_pid.into()).int("code", code.map_or(-1, i64::from)).debug("how", &how);
+            }
+            Event::ViewerStuck { viewer_pid } => {
+                w.int("viewer_pid", viewer_pid.into());
             }
             Event::ViewerSpawn { viewer_pid, file, failed, spawn_ms } => {
                 w.int("viewer_pid", viewer_pid.into())

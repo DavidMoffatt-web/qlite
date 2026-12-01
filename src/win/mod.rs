@@ -37,6 +37,9 @@ pub fn run(role: Role) {
         use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
         let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
+    if matches!(role, Role::Viewer(_)) {
+        cap_memory();
+    }
     // A photo decoder only decodes: no settings, DPI or debug log of its own.
     if let Role::DecodePhoto(input) = &role {
         photo_child::serve(input);
@@ -119,4 +122,31 @@ pub fn exe_dir() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_default()
+}
+
+/// Puts this process in a job of its own whose only rule is the memory cap
+/// ([`qlite::handover::VIEWER_MEMORY_CAP`]), so an allocation past it fails instead of taking
+/// the computer's memory. Processes it starts are left out of the job: the photo decoder runs
+/// a Windows codec that needs over 2 GB for the largest photos, and has its own limits.
+/// The job needs no clean-up: it goes when its processes do. If it can't be set up (jobs
+/// can be nested since Windows 8, not before) the Viewer runs without the cap.
+fn cap_memory() {
+    use windows::Win32::System::{
+        JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+        },
+        Threading::GetCurrentProcess,
+    };
+    unsafe {
+        let Ok(job) = CreateJobObjectW(None, windows::core::PCWSTR::null()) else { return };
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+        info.ProcessMemoryLimit = qlite::handover::VIEWER_MEMORY_CAP;
+        let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+        if SetInformationJobObject(job, JobObjectExtendedLimitInformation, std::ptr::from_ref(&info).cast(), size).is_ok() {
+            let _ = AssignProcessToJobObject(job, GetCurrentProcess());
+        }
+        // The handle stays open for the life of the process.
+    }
 }
