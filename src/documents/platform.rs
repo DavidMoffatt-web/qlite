@@ -1,5 +1,5 @@
 //! What the document layer needs from the operating system: local time, the ANSI and other
-//! code pages, and an image decoder. The Windows side installs the real ones at start
+//! code pages, an image decoder, and a way to wake the window from another thread. The Windows side installs the real ones at start
 //! (`src/win/platform.rs`); until then (and off Windows, where only tests run) the stand-ins
 //! below apply: UTC, Windows-1252 and no image decoder.
 //!
@@ -37,6 +37,9 @@ pub struct Platform {
     pub spawn_photo_decoder: fn(&PhotoInput) -> io::Result<Pipes>,
     /// A decoder's peak working set in MB, once it has decoded (for the trace).
     pub photo_decoded: fn(u32),
+    /// Asks the window to paint again: called from a background thread when something it
+    /// was waiting for is ready (a picture decoded off the paint path). Never blocks.
+    pub wake: fn(),
 }
 
 const NO_DECODER: &str = "Images are decoded by Windows Imaging Component, which needs Windows";
@@ -50,6 +53,7 @@ pub const PORTABLE: Platform = Platform {
     decode_image: |_, _, _| Err(NO_DECODER.to_string()),
     spawn_photo_decoder: |_| Err(io::Error::new(io::ErrorKind::Unsupported, NO_DECODER)),
     photo_decoded: |_| {},
+    wake: || {},
 };
 
 static INSTALLED: OnceLock<Platform> = OnceLock::new();

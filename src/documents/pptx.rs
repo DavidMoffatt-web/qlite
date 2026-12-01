@@ -13,7 +13,7 @@
 use std::{collections::HashMap, path::Path, rc::Rc};
 
 use super::{
-    flow::{self, family_for, hex_color, Pictures, RunStyle},
+    flow::{self, family_for, hex_color, Picture, Pictures, RunStyle},
     ooxml::{on_off, Node, Package, PartError, Rel},
     page_stack::{PageSource, PageStack, PagedDocument, PlacedPage},
     rich::{self, Atom},
@@ -672,9 +672,15 @@ impl PageSource for PptxSlides {
                 Shape::Picture { at, part } => {
                     let r = to_px(*at);
                     let size = Size { width: r.w.max(1), height: r.h.max(1) };
-                    match part.as_ref().and_then(|p| pictures.get(p, size, slide.background, || pkg.read(p))) {
-                        Some(bitmap) => f.items.push(Item::Bitmap { rect: r, bitmap }),
-                        None => flow::placeholder(f, r, "Picture", label),
+                    let pic = match part {
+                        Some(p) => pictures.get(p, size, slide.background, || pkg.read(p)),
+                        None => Picture::Failed,
+                    };
+                    match pic {
+                        Picture::Ready(bitmap) => f.items.push(Item::Bitmap { rect: r, bitmap }),
+                        // Its box is the slide's background until the picture is ready.
+                        Picture::Loading => {}
+                        Picture::Failed => flow::placeholder(f, r, "Picture", label),
                     }
                 }
                 Shape::Placeholder { at, label: text } => flow::placeholder(f, to_px(*at), text, label),

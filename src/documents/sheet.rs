@@ -361,16 +361,114 @@ fn load(
             let sheets = visible(wb.sheets_metadata());
             let name = pick(&sheets, name)?;
             let range = wb.worksheet_range(&name).map_err(|e| e.to_string())?;
-            let mut cells = Cells::default();
-            let (r0, c0) = range.start().unwrap_or((0, 0));
-            for (r, c, v) in range.used_cells() {
-                let (r, c) = (r0 as usize + r, c0 as usize + c);
-                if r < max_rows && c < max_cols {
-                    cells.put(r, c, display(&data_ref(v), None));
-                }
-            }
-            Ok((sheets, cells))
+            Ok((sheets, whole_cells(&range, max_rows, max_cols)))
         }
+    }
+}
+
+/// The capped cells of a sheet read whole (xls, ods).
+fn whole_cells(range: &calamine::Range<Data>, max_rows: usize, max_cols: usize) -> Cells {
+    let mut cells = Cells::default();
+    let (r0, c0) = range.start().unwrap_or((0, 0));
+    for (r, c, v) in range.used_cells() {
+        let (r, c) = (r0 as usize + r, c0 as usize + c);
+        if r < max_rows && c < max_cols {
+            cells.put(r, c, display(&data_ref(v), None));
+        }
+    }
+    cells
+}
+
+/// Every visible sheet of an xls or ods workbook from one read of it, capped: calamine reads
+/// those whole anyway, so a sheet past the first costs no second read.
+fn load_whole_all(path: &Path, max_rows: usize, max_cols: usize) -> Result<Vec<(String, Cells)>, String> {
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > MAX_WHOLE_READ {
+        return Err("This workbook is too large to preview".to_string());
+    }
+    let mut wb = open_workbook_auto(path).map_err(|e| e.to_string())?;
+    let meta = wb.sheets_metadata().to_vec();
+    let shown: Vec<String> =
+        meta.iter().filter(|s| s.visible == calamine::SheetVisible::Visible).map(|s| s.name.clone()).collect();
+    let names = if shown.is_empty() { meta.iter().map(|s| s.name.clone()).collect() } else { shown };
+    if names.is_empty() {
+        return Err("Workbook has no sheets".to_string());
+    }
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        // A sheet that can't be read shows empty rather than losing the others.
+        let cells = wb.worksheet_range(&name).map(|r| whole_cells(&r, max_rows, max_cols)).unwrap_or_default();
+        out.push((name, cells));
+    }
+    Ok(out)
+}
+
+/// A workbook shown inside another document (an email's attachment), one document per
+/// visible sheet, each opened once: an xlsx or xlsb sheet is read straight away when it is
+/// asked for (never the first sheet first), and an xls or ods workbook is read once, every
+/// sheet's capped cells kept from that read until their documents are taken.
+pub struct Book {
+    path: PathBuf,
+    max_rows: usize,
+    max_cols: usize,
+    sheets: Vec<String>,
+    /// xls/ods: the sheets read with the first, by index (the first is taken at open).
+    read: Vec<Option<Cells>>,
+}
+
+/// Opens `path` as a [`Book`], with its first sheet's document.
+pub fn open_book(path: &Path, ctx: &OpenContext) -> Result<(Book, Box<dyn Document>), String> {
+    let mut book = Book {
+        path: path.to_path_buf(),
+        max_rows: ctx.max_rows,
+        max_cols: ctx.max_cols,
+        sheets: Vec::new(),
+        read: Vec::new(),
+    };
+    let first = match kind(path) {
+        Kind::Whole => {
+            let all = load_whole_all(path, ctx.max_rows, ctx.max_cols)?;
+            let (sheets, mut read): (Vec<String>, Vec<Option<Cells>>) = all.into_iter().map(|(n, c)| (n, Some(c))).unzip();
+            let cells = read[0].take().unwrap_or_default();
+            book.sheets = sheets;
+            book.read = read;
+            cells
+        }
+        _ => {
+            let (sheets, cells) = load_first(path, None, ctx.max_rows, ctx.max_cols)?;
+            book.sheets = sheets;
+            cells
+        }
+    };
+    let doc = book.document(0, first);
+    Ok((book, doc))
+}
+
+impl Book {
+    /// The visible sheets' names, in tab order.
+    pub fn names(&self) -> &[String] {
+        &self.sheets
+    }
+
+    /// Sheet `index`'s document (once each: a second ask for the same sheet reads it again).
+    pub fn sheet(&mut self, index: usize) -> Result<Box<dyn Document>, String> {
+        let name = self.sheets.get(index).ok_or("This sheet couldn't be read")?.clone();
+        let cells = match self.read.get_mut(index).and_then(Option::take) {
+            Some(cells) => cells,
+            None => load_first(&self.path, Some(&name), self.max_rows, self.max_cols)?.1,
+        };
+        Ok(self.document(index, cells))
+    }
+
+    fn document(&self, active: usize, cells: Cells) -> Box<dyn Document> {
+        Box::new(SheetDocument {
+            path: self.path.clone(),
+            max_rows: self.max_rows,
+            max_cols: self.max_cols,
+            sheets: self.sheets.clone(),
+            active,
+            cells,
+        })
     }
 }
 

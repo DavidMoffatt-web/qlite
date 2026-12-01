@@ -226,3 +226,18 @@ pub const PNG_1X1: &[u8] = &[
     0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
     0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
+
+/// Views again (via `view`) until `done` holds for the frame, for up to a second: pictures
+/// are decoded on a background thread, so their boxes fill in after the first view.
+#[allow(dead_code)]
+pub fn view_until<F>(mut view: impl FnMut() -> F, done: impl Fn(&F) -> bool) -> F {
+    let mut f = view();
+    for _ in 0..200 {
+        if done(&f) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        f = view();
+    }
+    f
+}

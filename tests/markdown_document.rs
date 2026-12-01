@@ -104,7 +104,7 @@ fn local_pictures_are_sized_from_their_header_and_web_pictures_show_their_descri
     std::fs::create_dir_all(dir.join("img")).unwrap();
     std::fs::write(dir.join("img/pic one.png"), &png).unwrap();
     let mut doc = open(&dir, "Above\n\n![local](img/pic%20one.png)\n\n![a cat](https://example.com/cat.png)\n\nBelow\n");
-    let f = view(&mut doc);
+    let f = support::view_until(|| view(&mut doc), |f| f.texts().contains(&"Picture"));
     assert!(f.texts().contains(&"Picture"), "{:?}", f.texts());
     assert!(find(&f, "[a cat]").2.italic);
     let gap = find(&f, "[a cat]").0.y - find(&f, "Above").0.bottom();

@@ -149,7 +149,7 @@ fn pictures_and_objects_are_sized_boxes() {
     let p = dir.join("pics.odt");
     write(&p, "", body, None, &[("Pictures/a.png", b"not really a png")]);
     let mut doc = documents::open(&p, &OpenContext::default());
-    let f = view(&mut doc, 800, 2000);
+    let f = support::view_until(|| view(&mut doc, 800, 2000), |f| f.texts().contains(&"Picture"));
     let labels: Vec<&str> = f.texts().into_iter().filter(|s| !["Above", "Below"].contains(s)).collect();
     assert_eq!(labels, vec!["Picture", "Embedded object"]);
     assert!(find(&f, "Below").0.y > find(&f, "Above").0.bottom() + 96 + 96 - 1, "2in x 1in picture and 1in object boxes between them");

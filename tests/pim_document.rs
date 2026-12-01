@@ -102,7 +102,7 @@ fn an_embedded_photo_is_a_picture_and_a_web_photo_is_not_fetched() {
         &png[40..]
     );
     let mut doc = open(&dir, "photo.vcf", body.as_bytes());
-    let f = doc.view(&Viewport::new(800, 2000), &FixedMeasure);
+    let f = support::view_until(|| doc.view(&Viewport::new(800, 2000), &FixedMeasure), |f| f.texts().contains(&"Picture"));
     // Off Windows there is no decoder, so the photo shows as a placeholder box labelled Picture.
     assert_eq!(f.texts().iter().filter(|s| **s == "Picture").count(), 1, "{:?}", f.texts());
 }

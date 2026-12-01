@@ -281,7 +281,15 @@ fn pictures_are_inline_boxes_and_unsupported_parts_are_labelled() {
         ..Docx::new(&body)
     };
     let mut doc = open(&dir, &docx);
-    let f = view(&mut doc, 800, 2000);
+    // The picture is decoded on a background thread: its box is empty until that is done.
+    let mut f = view(&mut doc, 800, 2000);
+    for _ in 0..200 {
+        if f.texts().contains(&"Picture") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        f = view(&mut doc, 800, 2000);
+    }
     // Off Windows (and for this corrupt image everywhere) the picture is a labelled box.
     let labels: Vec<&str> = f.texts().into_iter().filter(|s| !["Above", "Below"].contains(s)).collect();
     assert_eq!(labels, vec!["Picture", "Chart", "SmartArt", "Embedded object"]);

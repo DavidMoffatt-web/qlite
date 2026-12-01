@@ -98,7 +98,7 @@ fn pictures_are_kept_in_the_file_and_fields_show_their_result() {
 0000000d49484452}}}}{{\nonshppict{{\pict\wmetafile8 0102}}}} {{\field{{\*\fldinst HYPERLINK "http://x"}}{{\fldrslt link text}}}}\par}}"#
     );
     let mut doc = open(&dir, &rtf);
-    let f = view(&mut doc);
+    let f = support::view_until(|| view(&mut doc), |f| f.texts().contains(&"Picture"));
     let t = f.texts();
     assert_eq!(t.iter().filter(|s| **s == "Picture").count(), 1, "one picture, not its fallback too: {t:?}");
     assert!(t.iter().any(|s| s.contains("link text")) && !t.iter().any(|s| s.contains("HYPERLINK")), "{t:?}");

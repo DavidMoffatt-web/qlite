@@ -20,11 +20,13 @@ use std::{
 use super::{html, Attachment, Body, Content, Copier, Message, ATTACHMENT_ROWS, MAX_ATTACHMENT};
 use crate::documents::{
     self,
+    codec::picture,
+    Embedded,
     file_card::{date_text_civil, size_text},
     flow::{Block, FlowView, Inline, Para},
-    image::{self, fit_within},
+    image::fit_within,
     flow::RunStyle,
-    page_stack, platform, rtf, Align, Color, Document, Frame, Item, Measure, OpenContext, Rect, Size, TextStyle, Viewport,
+    page_stack, platform, rtf, sheet, Align, Color, Document, Frame, Item, Measure, OpenContext, Rect, Size, TextStyle, Viewport,
 };
 
 const BG: Color = Color::hex(0xE6E6E6);
@@ -62,6 +64,8 @@ pub struct MailDocument {
     /// Only these are ever deleted: see `Drop`.
     temp: Option<PathBuf>,
     written: Vec<PathBuf>,
+    /// Attached workbooks of more than one sheet, opening their later sheets as they come near.
+    books: Vec<sheet::Book>,
     /// How many views have been answered (nothing is opened during the first).
     views: usize,
     busy: bool,
@@ -95,8 +99,8 @@ struct Pending {
     name: String,
     size: u64,
     copier: Option<Copier>,
-    /// For the later sheets of a workbook: the file already written, and the sheet.
-    sheet: Option<(PathBuf, usize)>,
+    /// For the later sheets of a workbook: the book (in `books`) and the sheet.
+    sheet: Option<(usize, usize)>,
 }
 
 /// Pictures the body shows: attachments by `cid:` key, `data:` pictures by index, and an RTF
@@ -121,6 +125,35 @@ impl Pictures {
         let mut v = Vec::new();
         copy(&mut v).ok().map(|_| v)
     }
+
+    /// The first [`picture::HEAD`] bytes of a picture, enough for its size: an attached
+    /// picture is decoded from base64 only that far, not whole, before the first paint.
+    fn head(&self, key: &str) -> Option<Vec<u8>> {
+        let Some(copy) = self.by_cid.get(key) else { return self.load(key) };
+        let mut w = Head(Vec::new());
+        // The copier stops at the first write refused once the head is full.
+        let _ = copy(&mut w);
+        (!w.0.is_empty()).then_some(w.0)
+    }
+}
+
+/// A writer that keeps the first [`picture::HEAD`] bytes and then refuses the rest.
+struct Head(Vec<u8>);
+
+impl Write for Head {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let room = picture::HEAD - self.0.len();
+        if room == 0 {
+            return Err(std::io::Error::other("enough"));
+        }
+        let n = buf.len().min(room);
+        self.0.extend_from_slice(&buf[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 impl MailDocument {
@@ -134,6 +167,7 @@ impl MailDocument {
             ctx,
             temp: None,
             written: Vec::new(),
+            books: Vec::new(),
             views: 0,
             busy: false,
             chips: Vec::new(),
@@ -197,7 +231,7 @@ impl MailDocument {
 
         let blocks = match body {
             Body::Html(h) => {
-                let parsed = html::blocks(&h, &mut |key| pictures.load(key).and_then(|b| crate::documents::codec::picture::size(&b)));
+                let parsed = html::blocks(&h, &mut |key| pictures.head(key).and_then(|b| picture::size(&b)));
                 pictures.data = parsed.data_pictures;
                 parsed.blocks
             }
@@ -268,94 +302,56 @@ impl MailDocument {
             reason,
         };
 
-        // A later sheet of a workbook already written out.
-        if let Some((path, sheet)) = &p.sheet {
-            let kind = match documents::format_for(path).map(|f| (f.open)(path, &self.ctx)) {
-                Some(Ok(mut doc)) => match doc.select_tab(*sheet) {
-                    true => Kind::Doc(doc),
-                    false => card("This sheet couldn't be read".to_string()),
-                },
-                Some(Err(e)) => card(e),
-                None => card("This sheet couldn't be read".to_string()),
+        // A later sheet of a workbook already opened.
+        if let Some((book, sheet)) = p.sheet {
+            let kind = match self.books[book].sheet(sheet) {
+                Ok(doc) => Kind::Doc(doc),
+                Err(e) => card(e),
             };
-            self.finish_open(i, kind, label, att);
+            self.finish_open(i, kind);
             return;
         }
 
         let path = Path::new(&p.name);
-        let format = documents::format_for(path).filter(|f| !f.folders);
         let kind = if p.size > MAX_ATTACHMENT {
             card("Too large to preview inside the email (over 50 MB): open the attachment to see it".to_string())
-        } else if format.is_none() {
-            let reason = match path.extension() {
-                Some(e) => format!("No preview for .{} files", e.to_string_lossy()),
-                None => "No preview for this file type".to_string(),
-            };
+        } else if let Err(reason) = documents::embeddable(path) {
+            // Nothing to write out for a file with no preview.
             card(reason)
         } else {
-            match self.write_out(i, &p) {
+            match self.write_out(i, &p).and_then(|file| documents::open_embedded(&file, &self.ctx)) {
                 Err(e) => card(e),
-                Ok(file) => {
-                    let format = format.expect("checked above");
-                    if format.name == "image" {
-                        match image::open_source(&file) {
-                            Ok(src) => {
-                                let size = src.size();
-                                Kind::Image { doc: image::document(src), size }
-                            }
-                            Err(e) => card(e),
-                        }
-                    } else {
-                        match (format.open)(&file, &self.ctx) {
-                            Ok(doc) => {
-                                let tabs = doc.tabs();
-                                if tabs.len() > 1 {
-                                    // Each sheet under its own bar: this one now, the rest when they come near.
-                                    let mut later = Vec::new();
-                                    for (n, name) in tabs.iter().enumerate().skip(1) {
-                                        later.push(Section {
-                                            kind: Kind::Bar { title: name.clone(), detail: String::new(), sub: true },
-                                            label,
-                                            att,
-                                            height: None,
-                                        });
-                                        later.push(Section {
-                                            kind: Kind::Pending(Pending {
-                                                name: p.name.clone(),
-                                                size: p.size,
-                                                copier: None,
-                                                sheet: Some((file.clone(), n)),
-                                            }),
-                                            label,
-                                            att,
-                                            height: None,
-                                        });
-                                    }
-                                    let at = i + 1;
-                                    self.sections.splice(at..at, later);
-                                    let first = Section {
-                                        kind: Kind::Bar { title: tabs[0].clone(), detail: String::new(), sub: true },
-                                        label,
-                                        att,
-                                        height: None,
-                                    };
-                                    self.sections.insert(i, first);
-                                    self.finish_open(i + 1, Kind::Doc(doc), label, att);
-                                    return;
-                                }
-                                Kind::Doc(doc)
-                            }
-                            Err(e) => card(e),
-                        }
+                Ok(Embedded::Picture { doc, size }) => Kind::Image { doc, size },
+                Ok(Embedded::Document(doc)) => Kind::Doc(doc),
+                Ok(Embedded::Workbook { book, first }) => {
+                    // Each sheet under its own bar: this one now, the rest when they come near.
+                    let names = book.names().to_vec();
+                    let book_index = self.books.len();
+                    self.books.push(book);
+                    let section = |kind| Section { kind, label, att, height: None };
+                    let mut later = Vec::new();
+                    for (n, name) in names.iter().enumerate().skip(1) {
+                        later.push(section(Kind::Bar { title: name.clone(), detail: String::new(), sub: true }));
+                        later.push(section(Kind::Pending(Pending {
+                            name: p.name.clone(),
+                            size: p.size,
+                            copier: None,
+                            sheet: Some((book_index, n)),
+                        })));
                     }
+                    let at = i + 1;
+                    self.sections.splice(at..at, later);
+                    self.sections.insert(i, section(Kind::Bar { title: names[0].clone(), detail: String::new(), sub: true }));
+                    self.finish_open(i + 1, Kind::Doc(first));
+                    return;
                 }
             }
         };
-        self.finish_open(i, kind, label, att);
+        self.finish_open(i, kind);
     }
 
     /// Puts the opened `kind` at `i`.
-    fn finish_open(&mut self, i: usize, kind: Kind, _label: usize, _att: Option<usize>) {
+    fn finish_open(&mut self, i: usize, kind: Kind) {
         self.sections[i].kind = kind;
         self.sections[i].height = None;
     }
@@ -721,8 +717,9 @@ impl Document for MailDocument {
                     };
                     let nh = note_h(doc.as_ref(), vp);
                     if nh > 0 {
-                        let text = match doc.kind() {
-                            "sheet" | "csv" => format!("Only the first {ATTACHMENT_ROWS} rows are shown here: open the attachment to see the rest"),
+                        // Rows for anything whose cells can be selected (a sheet, a CSV).
+                        let text = match doc.selectable().kind() {
+                            documents::select::Kind::Cells => format!("Only the first {ATTACHMENT_ROWS} rows are shown here: open the attachment to see the rest"),
                             _ => "Only the first part is shown here: open the attachment to see the rest".to_string(),
                         };
                         note(&mut f, Rect::new(0, y + doc_h - top, vp.width, nh), &text, vp, m);

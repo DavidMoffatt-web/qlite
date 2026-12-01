@@ -497,3 +497,39 @@ fn odd_number_formats_and_values_show_rather_than_crash() {
     let t = doc.view(&Viewport::new(800, 200), &FixedMeasure).texts().join(" ");
     assert!(t.contains("#NUM!") && t.contains('7'), "{t}");
 }
+
+fn first_cell(doc: &mut Box<dyn qlite::documents::Document>) -> Vec<String> {
+    doc.view(&Viewport::new(600, 300), &FixedMeasure).texts().into_iter().map(str::to_string).collect()
+}
+
+#[test]
+fn a_book_reads_an_ods_workbook_once_for_all_its_sheets() {
+    let dir = TempDir::new("book-ods");
+    let p = dir.join("two.ods");
+    // Each sheet one row: 1, 2 and 3 cells wide (0, 1, 2).
+    write_ods(&p, &[("First", 1, 1), ("Second", 1, 2), ("Third", 1, 3)], &[]);
+    let (mut book, mut first) = qlite::documents::sheet::open_book(&p, &OpenContext::default()).unwrap();
+    assert_eq!(book.names(), ["First", "Second", "Third"]);
+    // Gone from disk: the later sheets must come from the one read.
+    std::fs::remove_file(&p).unwrap();
+    let cells = |t: Vec<String>| t.iter().filter(|s| ["0", "1", "2"].contains(&s.as_str())).count();
+    // Row numbers count too: one "1" in the gutter.
+    assert_eq!(cells(first_cell(&mut first)), 2);
+    let mut third = book.sheet(2).unwrap();
+    assert_eq!(cells(first_cell(&mut third)), 4);
+    assert_eq!(third.active_tab(), 2);
+    let mut second = book.sheet(1).unwrap();
+    assert_eq!(cells(first_cell(&mut second)), 3);
+}
+
+#[test]
+fn a_book_opens_an_xlsx_sheet_straight_away() {
+    let dir = TempDir::new("book-xlsx");
+    let p = dir.join("two.xlsx");
+    write_xlsx(&p, &[("First", vec![vec![S("alpha")]]), ("Second", vec![vec![S("beta")]])]);
+    let (mut book, _) = qlite::documents::sheet::open_book(&p, &OpenContext::default()).unwrap();
+    let mut second = book.sheet(1).unwrap();
+    let t = first_cell(&mut second);
+    assert!(t.contains(&"beta".to_string()) && !t.contains(&"alpha".to_string()), "{t:?}");
+    assert!(book.sheet(5).is_err());
+}

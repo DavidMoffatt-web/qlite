@@ -19,7 +19,7 @@ pub mod style;
 pub use budget::{Budget, Flowed};
 pub use document::{FlowDocument, NoPictures, PictureSource};
 
-pub use style::{family_for, hex_color, placeholder, Pictures, RunStyle, DEFAULT_COLOR, DEFAULT_PT, PLACEHOLDER_BORDER};
+pub use style::{family_for, hex_color, placeholder, Picture, Pictures, RunStyle, DEFAULT_COLOR, DEFAULT_PT, PLACEHOLDER_BORDER};
 
 use super::rich::{self, Atom};
 use super::{Align, Color, Frame, Item, Measure, Rect, Size, Steps, Viewport};
@@ -28,6 +28,8 @@ use super::{Align, Color, Frame, Item, Measure, Rect, Size, Steps, Viewport};
 const CELL_PAD: i32 = 5;
 const TABLE_BORDER: Color = Color::hex(0xA0A0A0);
 const RULE: Color = Color::hex(0xC8C8C8);
+/// A picture's box while it is being decoded.
+const LOADING: Color = Color::hex(0xF0F0F0);
 
 // ---------------------------------------------------------------------------------------------
 // The parsed document.
@@ -385,8 +387,9 @@ impl FlowView {
                 Placed::Picture { rect, key } => {
                     let size = Size { width: rect.w, height: rect.h };
                     match pictures.get(key, size, *bg, || load(key)) {
-                        Some(bitmap) => f.items.push(Item::Bitmap { rect: shift(*rect), bitmap }),
-                        None => placeholder(&mut f, shift(*rect), "Picture", label_style),
+                        Picture::Ready(bitmap) => f.items.push(Item::Bitmap { rect: shift(*rect), bitmap }),
+                        Picture::Loading => f.fill(shift(*rect), LOADING),
+                        Picture::Failed => placeholder(&mut f, shift(*rect), "Picture", label_style),
                     }
                 }
                 Placed::Placeholder { rect, label } => placeholder(&mut f, shift(*rect), label, label_style),

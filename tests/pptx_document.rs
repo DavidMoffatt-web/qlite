@@ -319,7 +319,7 @@ fn pictures_sit_where_placed_and_charts_smartart_tables_and_media_are_labelled()
         ..Pptx::new(vec![Slide { rels: vec![("rIdImg", "image", "../media/image1.png")], ..slide(shapes) }])
     };
     let mut doc = open(&dir, &deck);
-    let f = view(&mut doc, 976, 800);
+    let f = support::view_until(|| view(&mut doc, 976, 800), |f| f.texts().contains(&"Picture"));
     // Off Windows (and for this corrupt image everywhere) the picture is a labelled box too.
     assert_eq!(f.texts(), vec!["Picture", "Chart", "SmartArt", "Table", "Video", "Embedded object", "1 / 1"]);
     let boxes = placeholder_boxes(&f);

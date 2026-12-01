@@ -1,7 +1,10 @@
 //! The real implementations of what the document layer asks of the OS
 //! (`qlite::documents::platform`): local time, the ANSI code page and WIC image decoding.
 
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::atomic::{AtomicIsize, Ordering},
+};
 
 use qlite::documents::{
     image::Source,
@@ -9,7 +12,8 @@ use qlite::documents::{
     Bitmap, Color, Size,
 };
 use windows::Win32::{
-    Foundation::SYSTEMTIME,
+    Foundation::{HWND, SYSTEMTIME},
+    Graphics::Gdi::InvalidateRect,
     Globalization::{MultiByteToWideChar, CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS},
     System::Time::SystemTimeToTzSpecificLocalTime,
 };
@@ -26,6 +30,7 @@ pub fn install() {
         decode_image,
         spawn_photo_decoder: super::photo_child::spawn,
         photo_decoded: super::photo_child::decoded,
+        wake,
     });
 }
 
@@ -75,4 +80,22 @@ fn open_image(path: &Path) -> Result<Box<dyn Source>, String> {
 
 fn decode_image(bytes: &[u8], max: Size, bg: Color) -> Result<Bitmap, String> {
     wic::Image::from_bytes(bytes)?.decode(max, bg)
+}
+
+/// The Preview window, for [`wake`]; 0 until it exists.
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+
+/// The window that [`wake`] repaints (one Preview per Viewer process).
+pub fn set_wake_window(hwnd: HWND) {
+    WINDOW.store(hwnd.0 as isize, Ordering::Release);
+}
+
+/// Repaints the Preview window, from any thread: InvalidateRect only marks it for a WM_PAINT.
+fn wake() {
+    let h = WINDOW.load(Ordering::Acquire);
+    if h != 0 {
+        unsafe {
+            let _ = InvalidateRect(HWND(h as *mut _), None, false);
+        }
+    }
 }

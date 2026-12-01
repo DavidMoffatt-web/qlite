@@ -453,6 +453,8 @@ unsafe fn run_window(title: &str, saved: Option<WindowRect>) {
     ) else {
         return;
     };
+    // Pictures decoded off the paint path repaint this window when they are ready.
+    super::platform::set_wake_window(hwnd);
     // The window exists: a Helper waiting to hand over a file can do it now.
     win_instance::signal_ready();
     trace("window created");

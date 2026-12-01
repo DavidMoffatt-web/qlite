@@ -198,11 +198,15 @@ fn temporary_copies_go_when_the_preview_closes() {
     let before = mail_temp_dirs();
     let mut doc = open(&path);
     read_through(doc.as_mut());
-    // Another test in this process may remove its own copies meanwhile: look for a new one.
-    assert!(mail_temp_dirs().iter().any(|d| !before.contains(d)));
+    // Other tests in this process make and remove their own copies meanwhile: follow only the
+    // folders that appeared while this one read through.
+    let mine: Vec<PathBuf> = mail_temp_dirs().into_iter().filter(|d| !before.contains(d)).collect();
+    assert!(!mine.is_empty());
     drop(doc);
     let after = mail_temp_dirs();
-    assert!(after.iter().all(|d| before.contains(d)), "{after:?}");
+    // A folder another test made meanwhile may still be there; ours alone must have gone, and
+    // at least one of those that appeared was ours.
+    assert!(mine.iter().any(|d| !after.contains(d)), "{mine:?} {after:?}");
 }
 
 fn mail_temp_dirs() -> Vec<PathBuf> {
@@ -523,4 +527,35 @@ fn a_picture_named_in_another_script_is_shown_not_a_crash() {
     std::fs::write(&path, body).unwrap();
     let mut doc = open(&path);
     assert!(read_through(doc.as_mut()).contains("See below"));
+}
+
+#[test]
+fn an_inline_heic_photo_gets_its_own_shape_before_it_is_decoded() {
+    let dir = TempDir::new("mail-heic");
+    // A HEIC header: its 400 x 200 extent (ispe) is in the meta box near the start.
+    let mut heic = vec![0, 0, 0, 24];
+    heic.extend(b"ftypheic\0\0\0\0mif1heic");
+    heic.extend(b"\0\0\0\x24meta\0\0\0\0\0\0\0\x14ispe\0\0\0\0");
+    heic.extend(400u32.to_be_bytes());
+    heic.extend(200u32.to_be_bytes());
+    heic.extend(vec![0u8; 200_000]);
+    let eml = format!(
+        "From: Ann <ann@example.com>\r\nSubject: Photo\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"rel\"\r\n\r\n--rel\r\nContent-Type: text/html\r\n\r\n<p>Above</p><img src=\"cid:p@x\"><p>Below</p>\r\n--rel\r\nContent-Type: image/heic\r\nContent-ID: <p@x>\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n--rel--\r\n",
+        b64(&heic)
+    );
+    let path = dir.join("heic.eml");
+    std::fs::write(&path, eml).unwrap();
+    let mut doc = open(&path);
+    let f = doc.view(&VP, &FixedMeasure);
+    let y = |needle: &str| {
+        f.items
+            .iter()
+            .find_map(|i| match i {
+                qlite::documents::Item::Text { rect, text, .. } if text.contains(needle) => Some(*rect),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {needle}: {:?}", f.texts()))
+    };
+    let gap = y("Below").y - y("Above").bottom();
+    assert!((200..260).contains(&gap), "a 200 px tall box between the paragraphs: {gap}");
 }

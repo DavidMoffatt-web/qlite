@@ -252,6 +252,46 @@ pub fn handles(path: &Path) -> bool {
     format_for(path).is_some()
 }
 
+/// A file opened to show inside another document (an email's attachment) by [`open_embedded`].
+pub enum Embedded {
+    /// A picture, and its size to fit its box to.
+    Picture { doc: Box<dyn Document>, size: Size },
+    /// A workbook of more than one sheet: the first sheet's document, and the book to open the
+    /// others from when they are wanted, one document each.
+    Workbook { book: sheet::Book, first: Box<dyn Document> },
+    Document(Box<dyn Document>),
+}
+
+/// Opens `path` to show inside another document, which stacks what comes back: each sheet
+/// of a workbook under its own name, a picture fitted to the width. Grids and text stop at
+/// [`OpenContext::embedded_rows`] and say so through [`Document::capped`]. `Err` says why the
+/// file can't be shown (no preview for its type, or it failed to open).
+pub fn open_embedded(path: &Path, ctx: &OpenContext) -> Result<Embedded, String> {
+    let format = embeddable(path)?;
+    if format.name == image::FORMAT.name {
+        let src = image::open_source(path)?;
+        let size = src.size();
+        return Ok(Embedded::Picture { doc: image::document(src), size });
+    }
+    if format.name == sheet::FORMAT.name {
+        let (book, first) = sheet::open_book(path, ctx)?;
+        return Ok(if book.names().len() > 1 { Embedded::Workbook { book, first } } else { Embedded::Document(first) });
+    }
+    (format.open)(path, ctx).map(Embedded::Document)
+}
+
+/// The format [`open_embedded`] would open a file named `name` with, or why there is none
+/// (asked before the file is written out of its container).
+pub fn embeddable(name: &Path) -> Result<&'static Format, String> {
+    let ext = extension(name);
+    FORMATS.iter().find(|f| !f.folders && !ext.is_empty() && f.extensions.contains(&ext.as_str())).ok_or_else(|| {
+        match name.extension() {
+            Some(e) => format!("No preview for .{} files", e.to_string_lossy()),
+            None => "No preview for this file type".to_string(),
+        }
+    })
+}
+
 /// Opens `path` with its format. Never fails: anything that cannot be previewed (unknown
 /// type, missing, locked, corrupt) comes back as a File card saying why.
 pub fn open(path: &Path, ctx: &OpenContext) -> Box<dyn Document> {
