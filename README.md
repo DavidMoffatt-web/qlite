@@ -3,6 +3,11 @@
 qlite is a small file previewer for Windows, inspired by [QuickLook](https://github.com/QL-Win/QuickLook).
 Select a file in Explorer and press Space to see what's in it.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hero-dark.webp">
+  <img alt="qlite previewing a PDF report, a spreadsheet, an email with a picture, and a photo" src="assets/screenshots/hero-light.webp">
+</picture>
+
 I wrote it because of how QuickLook behaves on our shared Citrix host. Everyone on the server runs
 it, and every preview of an Office document or PDF goes through the Windows preview handlers
 (prevhost.exe). That costs around 200 MB per user while a preview is open, and with dozens of people
