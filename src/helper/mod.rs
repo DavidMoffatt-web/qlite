@@ -29,7 +29,8 @@ pub enum Key {
     /// Any of the four arrow keys: Explorer moves the selection, the Preview follows.
     Arrow,
     /// A left click let go in an items view while a Preview is open: the selection may have
-    /// moved, and the Preview follows it as it does an arrow. Only reported while
+    /// moved, and the Preview follows it as it does an arrow. A click that leaves nothing
+    /// selected (empty space, or an item that isn't a file) closes it. Only reported while
     /// [`Helper::follows_selection`] says so.
     Click,
 }
@@ -128,8 +129,11 @@ pub fn hook_check(key: Key, mods: Modifiers, focus: Focus) -> HookCheck {
 /// What the shell says is selected in the focused items view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selection {
-    /// Nothing selected, or the item has no file system path.
+    /// The view answered: nothing is selected, or the one item has no file system path.
     Nothing,
+    /// The selection couldn't be read (the focus isn't in an items view, or the shell didn't
+    /// answer). Space treats it as [`Selection::Nothing`]; a click never closes on it.
+    Unknown,
     One(PathBuf),
     /// Several items selected: Space keeps Explorer's normal behaviour.
     Many,
@@ -242,8 +246,8 @@ pub struct Helper {
     /// The key whose [`Action::ReadSelection`] is outstanding. A selection that arrives
     /// without one is stale and ignored.
     asked_by: Option<Key>,
-    /// An arrow key's [`Action::Wait`] is outstanding.
-    settling: bool,
+    /// The key whose [`Action::Wait`] is outstanding (an arrow or a click), if any.
+    settling: Option<Key>,
     /// The file a Viewer crashed on twice in a row, so no File card was put up for it: the
     /// next Space or selection change says so instead. Cleared then.
     failed: Option<PathBuf>,
@@ -272,16 +276,16 @@ impl Helper {
         match event {
             Event::Key(Key::Space) if self.paused => vec![],
             Event::Key(Key::Space) => {
-                self.settling = false;
+                self.settling = None;
                 self.asked_by = Some(Key::Space);
                 vec![Action::ReadSelection]
             }
             Event::Key(Key::Escape) => {
-                self.settling = false;
+                self.settling = None;
                 self.failed = None;
                 self.close()
             }
-            Event::Key(Key::Arrow | Key::Click) => self.arrow(),
+            Event::Key(key @ (Key::Arrow | Key::Click)) => self.arrow(key),
             Event::Settled => self.settled(),
             Event::Selected(sel) => match self.asked_by.take() {
                 Some(Key::Space) => match self.failed.take() {
@@ -289,11 +293,12 @@ impl Helper {
                     None => self.space_on(sel),
                 },
                 Some(Key::Arrow) => self.browse_to(sel),
+                Some(Key::Click) => self.clicked_to(sel),
                 _ => vec![],
             },
             Event::ViewerGone => {
                 self.shown = None;
-                self.settling = false;
+                self.settling = None;
                 vec![]
             }
             Event::ViewerCrashed => self.crashed(),
@@ -327,13 +332,13 @@ impl Helper {
             Event::PreviewPinned => {
                 // The window keeps going as a pinned one: nothing to close, nothing to follow.
                 self.shown = None;
-                self.settling = false;
+                self.settling = None;
                 self.pins_open = true;
                 vec![Action::Forget]
             }
             Event::PreviewUnpinned(path) => {
                 self.shown = Some(path);
-                self.settling = false;
+                self.settling = None;
                 vec![Action::Adopt]
             }
             Event::PinRefused => vec![Action::Notice(PIN_LIMIT_NOTICE.to_string())],
@@ -361,7 +366,7 @@ impl Helper {
     /// was showing, since the user is looking at it. If that same file already crashed a
     /// Viewer just before, nothing respawns; the next Space or arrow reports it instead.
     fn crashed(&mut self) -> Vec<Action> {
-        self.settling = false;
+        self.settling = None;
         match self.shown.take() {
             Some(path) if self.last_crash.as_ref() != Some(&path) => {
                 self.last_crash = Some(path.clone());
@@ -377,19 +382,18 @@ impl Helper {
 
     /// While a Preview is open (or its Viewer just died), an arrow key starts the pause;
     /// otherwise it is Explorer's alone.
-    fn arrow(&mut self) -> Vec<Action> {
+    /// A click counts as one too, and is remembered as such until the pause ends.
+    fn arrow(&mut self, key: Key) -> Vec<Action> {
         if self.shown.is_none() && self.failed.is_none() {
             return vec![];
         }
-        self.settling = true;
+        self.settling = Some(key);
         vec![Action::Wait(SETTLE)]
     }
 
     fn settled(&mut self) -> Vec<Action> {
-        if !std::mem::take(&mut self.settling) {
-            return vec![];
-        }
-        self.asked_by = Some(Key::Arrow);
+        let Some(key) = self.settling.take() else { return vec![] };
+        self.asked_by = Some(key);
         vec![Action::ReadSelection]
     }
 
@@ -411,6 +415,16 @@ impl Helper {
                 vec![Action::Show(path)]
             }
             _ => vec![],
+        }
+    }
+
+    /// A click in an items view settled: the Preview follows it to another file like an arrow,
+    /// and closes when the click left nothing selected (empty space, or an item that isn't a
+    /// file). Several files, or a selection that couldn't be read, leave it as it is.
+    fn clicked_to(&mut self, sel: Selection) -> Vec<Action> {
+        match sel {
+            Selection::Nothing => self.close(),
+            sel => self.browse_to(sel),
         }
     }
 

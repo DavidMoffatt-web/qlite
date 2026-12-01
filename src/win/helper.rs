@@ -552,12 +552,12 @@ unsafe fn focus_classes() -> Option<(String, String)> {
 /// has the focus.
 fn selection() -> Selection {
     unsafe {
-        let Some((fg, focus)) = focus_hwnds() else { return Selection::Nothing };
+        let Some((fg, focus)) = focus_hwnds() else { return Selection::Unknown };
         if class_of(fg) == DIALOG_CLASS {
             return dialog_selection(fg, focus);
         }
         let Ok(windows) = CoCreateInstance::<_, IShellWindows>(&ShellWindows, None, CLSCTX_ALL) else {
-            return Selection::Nothing;
+            return Selection::Unknown;
         };
 
         // Candidate browsers: the desktop, then every open Explorer window/tab.
@@ -577,7 +577,7 @@ fn selection() -> Selection {
         candidates
             .iter()
             .find_map(|disp| selection_if_focused(disp, focus))
-            .unwrap_or(Selection::Nothing)
+            .unwrap_or(Selection::Unknown)
     }
 }
 
@@ -593,7 +593,11 @@ unsafe fn selection_if_focused(disp: &IDispatch, focus: HWND) -> Option<Selectio
     }
     let fv: IFolderView2 = sv.cast().ok()?;
     let Ok(items) = fv.Items::<IShellItemArray>(SVGIO_SELECTION) else {
-        return Some(Selection::Nothing);
+        // An empty selection can come back as an error rather than an empty array.
+        return Some(match fv.ItemCount(SVGIO_SELECTION) {
+            Ok(0) => Selection::Nothing,
+            _ => Selection::Unknown,
+        });
     };
     Some(match items.GetCount().unwrap_or(0) {
         0 => Selection::Nothing,
@@ -622,9 +626,9 @@ const DIALOG_CLASS: &str = "#32770";
 unsafe fn dialog_selection(dialog: HWND, focus: HWND) -> Selection {
     // Only a dialog whose focus is inside a shell view is a file dialog.
     if !inside_shell_view(dialog, focus) {
-        return Selection::Nothing;
+        return Selection::Unknown;
     }
-    let Some(shown) = dialog_address(dialog) else { return Selection::Nothing };
+    let Some(shown) = dialog_address(dialog) else { return Selection::Unknown };
     let names = (|| -> windows::core::Result<Vec<String>> {
         let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
         let view = uia.ElementFromHandle(focus)?;
@@ -648,10 +652,12 @@ unsafe fn dialog_selection(dialog: HWND, focus: HWND) -> Selection {
                     item_in_any(&folders, name)
                 }
             };
-            found.map_or(Selection::Nothing, Selection::One)
+            // A name that matched no file is unknown, not empty: a click never closes on it.
+            found.map_or(Selection::Unknown, Selection::One)
         }
         Ok([_, _, ..]) => Selection::Many,
-        _ => Selection::Nothing,
+        Ok([]) => Selection::Nothing,
+        Err(_) => Selection::Unknown,
     }
 }
 
