@@ -115,6 +115,9 @@ pub enum Event<'a> {
     ViewerExit { viewer_pid: u32, code: Option<i32>, how: ViewerExit },
     /// The Helper ended a Viewer that had stopped answering, before starting a fresh one.
     ViewerStuck { viewer_pid: u32 },
+    /// A Viewer or photo decoder locked itself down. `steps` names each step and how it
+    /// went ("ok", or the error), `us` is the time all of them took.
+    Sandbox { steps: &'a str, us: u64 },
     ViewerSpawn { viewer_pid: u32, file: &'a Path, failed: bool, spawn_ms: f64 },
     ViewerSpawnError { error: &'a dyn Display },
     /// The path was handed to the open Preview instead of starting a Viewer.
@@ -151,6 +154,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "selection",
     "viewer_exit",
     "viewer_stuck",
+    "sandbox",
     "viewer_spawn",
     "viewer_spawn_error",
     "handover",
@@ -189,6 +193,7 @@ impl Event<'_> {
             Event::Selection { .. } => "selection",
             Event::ViewerExit { .. } => "viewer_exit",
             Event::ViewerStuck { .. } => "viewer_stuck",
+            Event::Sandbox { .. } => "sandbox",
             Event::ViewerSpawn { .. } => "viewer_spawn",
             Event::ViewerSpawnError { .. } => "viewer_spawn_error",
             Event::Handover { .. } => "handover",
@@ -339,6 +344,9 @@ impl Event<'_> {
             }
             Event::ViewerStuck { viewer_pid } => {
                 w.int("viewer_pid", viewer_pid.into());
+            }
+            Event::Sandbox { steps, us } => {
+                w.str("steps", steps).int("us", us as i64);
             }
             Event::ViewerSpawn { viewer_pid, file, failed, spawn_ms } => {
                 w.int("viewer_pid", viewer_pid.into())

@@ -5,7 +5,7 @@
 
 use std::{fs::File, path::Path};
 
-use memmap2::Mmap;
+use crate::documents::FileBytes;
 
 use super::{
     folder::{self, Entry},
@@ -35,7 +35,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
 /// The central directory's entries, read lazily from the map. Folders are skipped: every file
 /// is listed under its full path inside the zip.
 pub struct Entries {
-    map: Mmap,
+    map: FileBytes,
     pos: usize,
     end: usize,
 }
@@ -51,7 +51,7 @@ fn u64_at(b: &[u8], i: usize) -> Option<u64> {
 }
 
 impl Entries {
-    pub fn new(map: Mmap) -> Result<Entries, String> {
+    pub fn new(map: FileBytes) -> Result<Entries, String> {
         let (pos, end) = directory(&map).ok_or("This isn't a zip file, or it is damaged")?;
         Ok(Entries { map, pos, end })
     }

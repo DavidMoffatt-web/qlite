@@ -11,6 +11,9 @@
 //! - A file is handed over as a `WM_COPYDATA` tagged [`SHOW_PATH`], carrying the UTF-16 path.
 //! - The Helper watches the Viewer's process and reads its exit code: see [`ViewerExit`].
 
+use crate::documents::ViewMode;
+use crate::settings::{WindowRect, VIEWS};
+
 /// Named objects under `Local\` live in the session's own namespace, so each user on a
 /// Shared host gets their own Viewer and never blocks anyone else's.
 pub const VIEWER_MUTEX: &str = "Local\\qlite-viewer";
@@ -105,6 +108,44 @@ pub const PIN_REFUSED: usize = 0x716c_7072; // "qlpr"
 pub const RAISE_IF_SHOWING: usize = 0x716c_7266; // "qlrf"
 /// Helper -> every Preview: the theme choice changed; the data is its settings name.
 pub const THEME: usize = 0x716c_7468; // "qlth"
+
+/// Viewer -> Helper: save the Preview's placement ([`window_message`]) or a Fill/Fit choice
+/// ([`view_message`]) in the settings file. A sandboxed Viewer can't write the file itself.
+pub const SAVE_WINDOW: usize = 0x716c_7377; // "qlsw"
+pub const SAVE_VIEW: usize = 0x716c_7376; // "qlsv"
+
+/// The data of a [`SAVE_WINDOW`] message.
+pub fn window_message(r: WindowRect) -> String {
+    format!("{},{},{},{}", r.x, r.y, r.width, r.height)
+}
+
+/// Farthest from the origin, and largest, a saved placement may be: far beyond any desktop.
+const MAX_PLACE: i32 = 1_000_000;
+
+/// The placement a [`SAVE_WINDOW`] message asks for. The sender is a process that reads
+/// files nobody vouches for, so anything but four sensible numbers is refused.
+pub fn parse_window(data: &str) -> Option<WindowRect> {
+    let mut n = data.split(',').map(|v| v.parse::<i32>().ok());
+    let (x, y, width, height) = (n.next()??, n.next()??, n.next()??, n.next()??);
+    let ok = n.next().is_none()
+        && (-MAX_PLACE..=MAX_PLACE).contains(&x)
+        && (-MAX_PLACE..=MAX_PLACE).contains(&y)
+        && (1..=MAX_PLACE).contains(&width)
+        && (1..=MAX_PLACE).contains(&height);
+    ok.then_some(WindowRect { x, y, width, height })
+}
+
+/// The data of a [`SAVE_VIEW`] message.
+pub fn view_message(key: &str, mode: ViewMode) -> String {
+    format!("{key}={}", mode.name())
+}
+
+/// The choice a [`SAVE_VIEW`] message asks for: a key from [`VIEWS`] and a mode, or nothing.
+pub fn parse_view(data: &str) -> Option<(&'static str, ViewMode)> {
+    let (key, mode) = data.split_once('=')?;
+    let &(key, _) = VIEWS.iter().find(|(k, _)| *k == key)?;
+    Some((key, ViewMode::from_name(mode)?))
+}
 
 /// Whether a Preview may be pinned, given how many other windows are pinned already.
 pub fn pin_allowed(others_pinned: usize) -> bool {

@@ -10,6 +10,7 @@ mod paint;
 mod photo_child;
 mod placement;
 mod platform;
+mod sandbox;
 mod theme;
 mod tray;
 mod viewer;
@@ -39,11 +40,10 @@ pub fn run(role: Role) {
         use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
         let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
-    if matches!(role, Role::Viewer(_)) {
-        cap_memory();
-    }
+    let job = if matches!(role, Role::Viewer(_)) { cap_memory() } else { None };
     // A photo decoder only decodes: no settings, DPI or debug log of its own.
     if let Role::DecodePhoto(input) = &role {
+        sandbox::decoder();
         photo_child::serve(input);
         return;
     }
@@ -58,10 +58,9 @@ pub fn run(role: Role) {
         );
     }
     // Debug mode: `--debug`, or `[debug] enabled = true` in the settings file.
-    let debug_on = qlite::debug::enabled(
-        qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>()),
-        load_settings().settings.debug,
-    );
+    let settings = load_settings().settings;
+    let debug_on =
+        qlite::debug::enabled(qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>()), settings.debug);
     debug::init(if matches!(role, Role::Helper) { "helper" } else { "viewer" }, debug_on);
     // Windowless exe + panic=abort would otherwise die silently: log panics (see `log_path`).
     std::panic::set_hook(Box::new(|info| {
@@ -70,7 +69,13 @@ pub fn run(role: Role) {
     }));
     match role {
         Role::Helper => helper::run(),
-        Role::Viewer(args) => viewer::run(args),
+        Role::Viewer(args) => {
+            // With the log open and the panic hook set, and before any file is read.
+            if settings.sandbox {
+                sandbox::viewer(job);
+            }
+            viewer::run(args)
+        }
         Role::DecodePhoto(_) => {}
     }
 }
@@ -131,8 +136,9 @@ pub fn exe_dir() -> PathBuf {
 /// the computer's memory. Processes it starts are left out of the job: the photo decoder runs
 /// a Windows codec that needs over 2 GB for the largest photos, and has its own limits.
 /// The job needs no clean-up: it goes when its processes do. If it can't be set up (jobs
-/// can be nested since Windows 8, not before) the Viewer runs without the cap.
-fn cap_memory() {
+/// can be nested since Windows 8, not before) the Viewer runs without the cap. Returns the
+/// job, for the sandbox to add its limits to.
+fn cap_memory() -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::Win32::System::{
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
@@ -141,14 +147,14 @@ fn cap_memory() {
         Threading::GetCurrentProcess,
     };
     unsafe {
-        let Ok(job) = CreateJobObjectW(None, windows::core::PCWSTR::null()) else { return };
+        let job = CreateJobObjectW(None, windows::core::PCWSTR::null()).ok()?;
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
         info.ProcessMemoryLimit = qlite::handover::VIEWER_MEMORY_CAP;
         let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
-        if SetInformationJobObject(job, JobObjectExtendedLimitInformation, std::ptr::from_ref(&info).cast(), size).is_ok() {
-            let _ = AssignProcessToJobObject(job, GetCurrentProcess());
-        }
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, std::ptr::from_ref(&info).cast(), size).ok()?;
+        AssignProcessToJobObject(job, GetCurrentProcess()).ok()?;
         // The handle stays open for the life of the process.
+        Some(job)
     }
 }

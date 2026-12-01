@@ -208,3 +208,15 @@ fn a_byte_order_mark_from_an_editor_is_ignored() {
     let loaded = Settings::parse(&format!("\u{feff}{DEFAULT_FILE}"));
     assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
 }
+
+#[test]
+fn the_sandbox_is_on_by_default_and_can_be_switched_off() {
+    assert!(Settings::parse(DEFAULT_FILE).settings.sandbox);
+    assert!(Settings::parse("").settings.sandbox);
+    let off = Settings::parse(&DEFAULT_FILE.replace("sandbox = true", "sandbox = false"));
+    assert!(!off.settings.sandbox);
+    assert!(off.problems.is_empty(), "{:?}", off.problems);
+    let bad = Settings::parse("[security]\nsandbox = no\n");
+    assert!(bad.settings.sandbox);
+    assert_eq!(bad.problems.len(), 1);
+}

@@ -68,8 +68,15 @@ A preview reads the file, so qlite is careful with what a file can ask of it. It
 anything from the network, never follows a link to another computer or drive (a Markdown picture
 is shown only when its link is relative to the file), and never deletes your files. Each preview may use at most 1 GB of
 memory: a file made to use more ends that preview, and the next Space says it couldn't be
-previewed. It is not a sandbox, though. PDFs are read by pdfium and pictures by Windows' own
-codecs, so keep Windows and `pdfium.dll` up to date.
+previewed.
+
+Each preview also runs in a sandbox it sets up before it opens the file. It can read your files
+but can't create, change or delete them, can't load add-in DLLs or run code from data, and can't
+read the clipboard. Windows enforces this, so it holds even if a file manages to take over the
+program reading it. What the sandbox does not stop is reading: PDFs are read by pdfium and
+pictures by Windows' own codecs, so keep Windows and `pdfium.dll` up to date. If previews stop
+working on a computer whose other software has to load into every program, set `sandbox = false`
+under `[security]` in the settings file.
 
 ## Building
 
