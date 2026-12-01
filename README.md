@@ -62,6 +62,15 @@ Word and PowerPoint pages, pictures, styled spreadsheets and email bodies keep t
 
 If QuickLook is running too, both will open a preview, and qlite will tell you once.
 
+## Files you don't trust
+
+A preview reads the file, so qlite is careful with what a file can ask of it. It never fetches
+anything from the network, never follows a link to another computer or drive (a Markdown picture
+is shown only when its link is relative to the file), and never deletes your files. Each preview may use at most 1 GB of
+memory: a file made to use more ends that preview, and the next Space says it couldn't be
+previewed. It is not a sandbox, though. PDFs are read by pdfium and pictures by Windows' own
+codecs, so keep Windows and `pdfium.dll` up to date.
+
 ## Building
 
     cargo build --release --target x86_64-pc-windows-gnu
