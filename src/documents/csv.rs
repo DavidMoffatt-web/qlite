@@ -272,6 +272,9 @@ impl GridSource for CsvDocument {
 }
 
 impl Document for CsvDocument {
+    fn themed(&self) -> bool {
+        true
+    }
     fn selectable(&mut self) -> Selectable<'_> {
         Selectable::Cells(self)
     }

@@ -17,7 +17,7 @@ use std::{
 use super::{
     file_card::{date_text, size_text},
     platform::CivilTime,
-    Align, Color, Document, Format, Frame, Measure, OpenContext, Rect, Size, Steps, TextStyle, Viewport,
+    theme, Align, Document, Format, Frame, Measure, OpenContext, Rect, Size, Steps, TextStyle, Viewport,
 };
 
 pub const EXTENSIONS: &[&str] = &[];
@@ -27,9 +27,6 @@ pub const FORMAT: Format = Format { name: "folder", extensions: EXTENSIONS, fold
 /// Most entries shown; the rest are counted.
 pub const CAP: usize = 500;
 
-const BG: Color = Color::hex(0x303030);
-const FG: Color = Color::hex(0xE0E0E0);
-const DIM: Color = Color::hex(0xA0A0A0);
 
 /// One item of a folder, as its listing shows it.
 #[derive(Clone, Debug)]
@@ -161,9 +158,10 @@ impl Document for Folder {
             self.rows = list(dir, &self.more);
         }
         let (more, counted) = (self.more.n.load(Relaxed), self.more.done.load(Relaxed));
-        let style = TextStyle::sized(vp.px(12)).colored(FG);
+        let colors = theme::surround();
+        let style = TextStyle::sized(vp.px(12)).colored(colors.text);
         let dir_style = TextStyle { bold: true, ..style };
-        let dim = style.colored(DIM);
+        let dim = style.colored(colors.dim);
         let pad = vp.px(16);
         let row_h = m.line_height(&style) + vp.px(4);
         let date_w = m.text_width("0000-00-00 00:00", &dim) + vp.px(4);
@@ -186,7 +184,7 @@ impl Document for Folder {
         let extent = Size { width: vp.width, height: 2 * pad + count as i32 * row_h };
         let line = row_h;
         let steps = Steps { line_x: line, line_y: line, page_y: (vp.height - line).max(line), wheel_y: 3 * line };
-        let mut f = Frame::new(BG, extent, steps);
+        let mut f = Frame::new(colors.bg, extent, steps);
 
         let first = ((vp.scroll_y - pad).max(0) / row_h) as usize;
         let last = ((vp.scroll_y + vp.height - pad).max(0) / row_h) as usize + 1;

@@ -9,6 +9,7 @@ mod paint;
 mod photo_child;
 mod placement;
 mod platform;
+mod theme;
 mod tray;
 mod viewer;
 mod watch;

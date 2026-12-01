@@ -119,9 +119,27 @@ struct Cells {
     layout: Option<(Axis, Axis)>,
     /// The same sheet read up to the cap, while a background thread is still reading it.
     rest: Option<Receiver<Cells>>,
+    /// [`plain`](Self::plain), worked out on the first paint.
+    plain: std::cell::OnceCell<bool>,
 }
 
 impl Cells {
+    /// True when nothing in the sheet has a colour of its own (fills, borders, coloured
+    /// fonts, colour scales): it is plain content and goes dark with the theme. Black text
+    /// counts as plain, since it is what Excel writes for "automatic".
+    fn plain(&self) -> bool {
+        *self.plain.get_or_init(|| self.work_out_plain())
+    }
+
+    fn work_out_plain(&self) -> bool {
+        let plain_font = |c: Option<Color>| c.is_none_or(|c| c == Color::BLACK);
+        self.cond.is_empty()
+            && self.looks.iter().flatten().all(|l| {
+                l.fill.is_none() && l.borders.iter().all(Option::is_none) && l.font.is_none_or(|f| plain_font(f.color))
+            })
+            && self.rich.values().flat_map(|runs| runs.iter()).all(|r| r.font.is_none_or(|f| plain_font(f.color)))
+    }
+
     fn put(&mut self, row: usize, col: usize, cell: CellText) {
         if cell.text.is_empty() {
             return;
@@ -619,6 +637,10 @@ impl Document for SheetDocument {
 
     fn kind(&self) -> &'static str {
         "sheet"
+    }
+
+    fn themed(&self) -> bool {
+        self.cells.plain()
     }
 
     fn tabs(&self) -> Vec<String> {

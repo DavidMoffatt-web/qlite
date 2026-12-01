@@ -62,6 +62,12 @@ impl<P: PictureSource> Document for FlowDocument<P> {
         self.kind
     }
 
+    /// Markdown and the cards are the reader's text, not an author's page: they go dark with
+    /// the theme. Word, RTF and ODT keep their paper.
+    fn themed(&self) -> bool {
+        matches!(self.kind, "markdown" | "ics" | "vcf")
+    }
+
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
         let FlowDocument { flow, pictures, .. } = self;
         flow.view(vp, m, &mut |key| pictures.load(key))

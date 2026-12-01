@@ -206,7 +206,6 @@ struct FakePages {
 impl PageSource for FakePages {
     const VIEW_KEY: &'static str = "fake";
     const KIND: &'static str = "fake";
-    const BG: Color = Color::hex(0x303030);
     fn draw_page(&mut self, f: &mut Frame, placed: &PlacedPage, _scale: f64, _window: Size, _m: &dyn Measure) {
         self.drawn.push(placed.index);
         f.fill(placed.rect, Color::WHITE);

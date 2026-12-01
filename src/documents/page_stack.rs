@@ -14,7 +14,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use super::{Bitmap, Color, Document, Frame, Item, Measure, Rect, Selectable, Size, Steps, TextStyle, ViewMode, Viewport};
+use super::{theme, Bitmap, Color, Document, Frame, Item, Measure, Rect, Selectable, Size, Steps, TextStyle, ViewMode, Viewport};
 
 /// Margin around the stack and gap between pages, in 96-dpi pixels at zoom 1.
 pub const MARGIN: i32 = 8;
@@ -30,7 +30,7 @@ pub fn steps(vp: &Viewport) -> Steps {
 /// with the pages.
 pub fn label(f: &mut Frame, vp: &Viewport, layout: &StackLayout, pages: usize, bg: Color) {
     let ui = vp.zoomed(1.0);
-    let style = TextStyle::sized(ui.px(13)).colored(Color::WHITE);
+    let style = TextStyle::sized(ui.px(13)).colored(theme::surround().title);
     let text = format!("{} / {}", layout.current + 1, pages);
     f.fill(Rect::new(0, 0, ui.px(80), ui.px(22)), bg);
     f.text(Rect::new(ui.px(8), ui.px(4), ui.px(80), ui.px(20)), text, style);
@@ -324,8 +324,6 @@ where
 pub trait PageSource {
     /// The format's name, for [`Document::kind`].
     const KIND: &'static str;
-    /// Window background, under and between the pages and behind the label.
-    const BG: Color;
     /// Whether the pages have text to select (see [`draw_text`](Self::draw_text)).
     const TEXT: bool = true;
     /// The settings key for its Fill/Fit choice (see [`Document::view_key`]).
@@ -391,7 +389,9 @@ impl<S: PageSource> Document for PagedDocument<S> {
 
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
         let layout = self.stack.layout(vp);
-        let mut f = Frame::new(S::BG, layout.extent, steps(vp));
+        // Under and between the pages and behind the label: the theme's surround.
+        let bg = theme::surround().bg;
+        let mut f = Frame::new(bg, layout.extent, steps(vp));
         if vp.text_only {
             // Leaves the render caches and the visible pages alone: this is not what's shown.
             for placed in &layout.visible {
@@ -413,7 +413,7 @@ impl<S: PageSource> Document for PagedDocument<S> {
             self.source.draw_page(&mut f, placed, layout.scale, window, m);
         }
         self.source.end_frame();
-        label(&mut f, vp, &layout, self.stack.len(), S::BG);
+        label(&mut f, vp, &layout, self.stack.len(), bg);
         f
     }
 }

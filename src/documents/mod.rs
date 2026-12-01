@@ -58,6 +58,7 @@ pub mod select;
 pub mod sheet;
 pub mod syntax;
 pub mod text;
+pub mod theme;
 pub mod toggle;
 pub mod vtext;
 pub mod wrap;
@@ -138,6 +139,13 @@ pub trait Document {
     /// [`Viewport::mode`] only when this is `Some`.
     fn view_key(&self) -> Option<&'static str> {
         None
+    }
+
+    /// True for plain content (text, code, a grid with no styling of its own): it draws in the
+    /// light colours and goes dark with the theme (see [`theme`]). False for authored pages,
+    /// which keep their own colours, and for views that pick their colours themselves.
+    fn themed(&self) -> bool {
+        false
     }
 
     /// For a stack of pages: the page at the top of the window in `vp` (the last one whose

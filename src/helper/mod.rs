@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+use crate::documents::theme::Choice;
 use crate::settings::{Loaded, Settings};
 
 pub mod runtime;
@@ -192,6 +193,8 @@ pub enum TrayCommand {
     StartWithWindows { on_now: bool, exe: PathBuf },
     /// Open the settings file in Notepad.
     OpenSettings,
+    /// Draw previews light, dark, or as Windows is.
+    Theme(Choice),
     /// Close any open Preview and stop the Helper.
     Exit,
 }
@@ -227,6 +230,9 @@ pub enum Action {
     SetStartup(Option<String>),
     /// Open the settings file in Notepad.
     OpenSettings,
+    /// Save this theme choice to the settings file, show it in the tray menu, and tell every
+    /// open Preview (pinned ones too) to redraw in it.
+    SetTheme(Choice),
     /// Remove the tray icon and stop the Helper.
     Exit,
     /// If a pinned window shows this file, bring it to the front; report
@@ -321,6 +327,10 @@ impl Helper {
                 vec![Action::SetStartup((!on_now).then(|| startup_command(&exe)))]
             }
             Event::Tray(TrayCommand::OpenSettings) => vec![Action::OpenSettings],
+            Event::Tray(TrayCommand::Theme(choice)) => {
+                self.settings.theme = choice;
+                vec![Action::SetTheme(choice)]
+            }
             Event::Tray(TrayCommand::Exit) => {
                 let mut actions = self.close();
                 actions.push(Action::Exit);
