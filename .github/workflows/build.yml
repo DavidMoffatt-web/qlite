@@ -1,0 +1,122 @@
+# Builds qlite.exe on GitHub's runners and packages it with pdfium.dll.
+#
+# - Every push to main, every pull request and every manual run ("Run workflow" on the Actions
+#   tab) uploads the zip as a run artifact, so anyone can build qlite from a fork without
+#   installing anything.
+# - A version tag (v0.1.1, v0.2.0, ...) pushed to DavidMoffatt-web/qlite also attaches the zip
+#   to a draft GitHub release.
+#
+# Runs only in public repos (GitHub-hosted runners are free there). No build cache is used, so
+# every zip is built from the checked-out source alone, with a pinned Rust toolchain. Builds are
+# not code-signed.
+#
+# The build job has a read-only token and never sees GH_TOKEN; only the small publish job can
+# write, and it only touches draft releases.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TARGET: x86_64-pc-windows-gnu
+  RUST: "1.97.0"
+
+jobs:
+  build:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    outputs:
+      name: ${{ steps.package.outputs.name }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Check the tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          [ "v$ver" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $ver"; exit 1; }
+
+      - name: Install Rust and the MinGW cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+          rustup toolchain install "$RUST" --profile minimal --target "$TARGET"
+
+      - name: Build
+        run: cargo "+$RUST" build --release --locked --target "$TARGET"
+
+      - name: Check the exe needs no MinGW runtime DLLs
+        run: |
+          x86_64-w64-mingw32-objdump -p "target/$TARGET/release/qlite.exe" | grep 'DLL Name' | tee dlls.txt
+          if grep -iE 'libgcc|libwinpthread|libstdc' dlls.txt; then exit 1; fi
+
+      # Plain download (no token): the tgz and the dll inside it must match
+      # third_party/pdfium/SHA256SUMS, so a changed upstream file stops the build.
+      - name: Fetch and verify pdfium.dll
+        run: |
+          build="$(sed -n 's/^BUILD=//p' third_party/pdfium/VERSION)"
+          mkdir pdfium
+          curl -fsSL -o pdfium/pdfium-win-x64.tgz \
+            "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/$build/pdfium-win-x64.tgz"
+          tar -xzf pdfium/pdfium-win-x64.tgz -C pdfium
+          (cd pdfium && grep -v '^#' ../third_party/pdfium/SHA256SUMS | sha256sum -c -)
+
+      - name: Package
+        id: package
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            name="qlite-${GITHUB_REF_NAME#v}"
+          else
+            name="qlite-${GITHUB_SHA::7}"
+          fi
+          mkdir "$name"
+          cp "target/$TARGET/release/qlite.exe" pdfium/bin/pdfium.dll THIRD-PARTY-NOTICES.txt "$name/"
+          cp LICENSE "$name/LICENSE.txt"
+          (cd "$name" && sha256sum qlite.exe pdfium.dll)
+          zip -r "$name-win-x64.zip" "$name"
+          echo "name=$name-win-x64" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.name }}.zip
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'DavidMoffatt-web/qlite'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.build.outputs.name }}
+
+      # Creates a draft release, or replaces the zip on one that is still a draft. A published
+      # release is never changed.
+      - name: Attach to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ZIP: ${{ needs.build.outputs.name }}.zip
+        run: |
+          if draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [ "$draft" != "true" ]; then
+              echo "release $GITHUB_REF_NAME is already published; not changing it"; exit 1
+            fi
+            gh release upload "$GITHUB_REF_NAME" "$ZIP" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$ZIP" --draft --verify-tag \
+              --title "qlite $GITHUB_REF_NAME" --generate-notes
+          fi

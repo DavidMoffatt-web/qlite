@@ -45,8 +45,10 @@ through, and charts and embedded objects show as a labelled box.
 
 ## Using it
 
-Put `qlite.exe` and `pdfium.dll` in the same folder and run `qlite.exe`. It goes to the tray.
-From there you can pause it, make it start with Windows, pick a theme, or open the settings file.
+Download the zip from [Releases](https://github.com/DavidMoffatt-web/qlite/releases), or build it
+yourself (below). Put `qlite.exe` and `pdfium.dll` in the same folder and run `qlite.exe`. It goes
+to the tray. From there you can pause it, make it start with Windows, pick a theme, or open the
+settings file.
 
 Press Space on a file in Explorer, on the desktop or in an Open/Save dialog to open a preview, and
 Space or Esc to close it. While it's open, the arrow keys still move through Explorer and the preview
@@ -80,10 +82,34 @@ under `[security]` in the settings file.
 
 ## Building
 
-    cargo build --release --target x86_64-pc-windows-gnu
+Release zips are not code-signed, so Windows may warn about an unknown publisher. If you'd rather
+not run a downloaded exe, build qlite yourself. Either way you get the same zip: `qlite.exe`,
+`pdfium.dll`, the licence and the third-party notices.
 
-It also cross-compiles from Linux with mingw-w64. `pdfium.dll` comes from
-[bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) and goes next to `qlite.exe`.
+**On GitHub, with nothing to install**
+
+1. Fork this repo.
+2. In your fork, open the Actions tab and enable workflows.
+3. Pick **Build**, then **Run workflow**.
+4. When the run finishes (a few minutes), download the zip from the run's Artifacts.
+
+The workflow is [.github/workflows/build.yml](.github/workflows/build.yml). It also runs on every
+push to main and every pull request here, and builds the zips attached to releases.
+
+**On Linux or WSL (Ubuntu or Debian)**
+
+    sudo apt install gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 curl
+    curl --proto '=https' -sSf https://sh.rustup.rs | sh -s -- -y
+    . "$HOME/.cargo/env"
+    rustup target add x86_64-pc-windows-gnu
+    git clone https://github.com/DavidMoffatt-web/qlite && cd qlite
+    cargo build --release --locked --target x86_64-pc-windows-gnu
+
+The exe is `target/x86_64-pc-windows-gnu/release/qlite.exe`. Put `pdfium.dll` next to it: take
+`bin/pdfium.dll` from `pdfium-win-x64.tgz` of the
+[bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) release named in
+`third_party/pdfium/VERSION` (`BUILD=8179` means release `chromium/8179`).
+`third_party/pdfium/SHA256SUMS` has the hashes to check it against.
 
 ## Measuring it yourself
 

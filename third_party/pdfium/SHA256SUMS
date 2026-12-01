@@ -1,0 +1,3 @@
+# sha256sum -c format. Update with VERSION when pdfium.dll changes (see .github/workflows/release.yml).
+836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6  pdfium-win-x64.tgz
+b9324fe77556753e24443b8ff1d03b39a3aa01ccd6e56e7debb82922438e8965  bin/pdfium.dll
