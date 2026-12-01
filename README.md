@@ -43,10 +43,31 @@ folders. Anything else gets a card with the file's name, type, size and date.
 Office documents won't look exactly as they do in Office. Text, formatting, tables and pictures come
 through, and charts and embedded objects show as a labelled box.
 
+## Download
+
+Get the latest zip, `qlite-<version>-win-x64.zip`, from
+[Releases](https://github.com/DavidMoffatt-web/qlite/releases/latest). It holds:
+
+- `qlite.exe`, the previewer
+- `pdfium.dll`, the PDF engine, which must stay next to `qlite.exe`
+- `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt`
+
+qlite runs on 64-bit Windows and needs no installer. Every release zip is built from the tagged
+source by [the build workflow](.github/workflows/build.yml) on GitHub's runners.
+
+The exe is not code-signed, so Windows may warn the first time:
+
+- Before you unzip, right-click the zip, choose Properties, tick **Unblock** and press OK. The
+  files you extract then won't carry the "downloaded from the internet" mark.
+- If you still see "Windows protected your PC", click **More info**, then **Run anyway**.
+- On a managed or shared PC (Citrix, RDS), AppLocker or similar rules may block unsigned programs.
+  Your IT team can allow `qlite.exe` by its path or file hash.
+
+If you'd rather not run a downloaded exe at all, build it yourself (see Building below).
+
 ## Using it
 
-Download the zip from [Releases](https://github.com/DavidMoffatt-web/qlite/releases), or build it
-yourself (below). Put `qlite.exe` and `pdfium.dll` in the same folder and run `qlite.exe`. It goes
+Unzip to a folder of your own, for example `%LOCALAPPDATA%\qlite`, and run `qlite.exe`. It goes
 to the tray. From there you can pause it, make it start with Windows, pick a theme, or open the
 settings file.
 
@@ -82,9 +103,7 @@ under `[security]` in the settings file.
 
 ## Building
 
-Release zips are not code-signed, so Windows may warn about an unknown publisher. If you'd rather
-not run a downloaded exe, build qlite yourself. Either way you get the same zip: `qlite.exe`,
-`pdfium.dll`, the licence and the third-party notices.
+You can build the same zip yourself, either on GitHub or on your own machine.
 
 **On GitHub, with nothing to install**
 
