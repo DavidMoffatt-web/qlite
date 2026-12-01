@@ -153,7 +153,7 @@ fn render_tile(b: &dyn PdfiumLibraryBindings, page: FPDF_PAGE, scale: f64, src: 
         }
     }
     b.FPDFBitmap_Destroy(bmp);
-    (bgrx.len() == row * src.h as usize).then_some(Bitmap { width: src.w, height: src.h, bgrx })
+    (bgrx.len() == row * src.h as usize).then_some(Bitmap { alpha: false, width: src.w, height: src.h, bgrx })
 }
 
 impl PageSource for PdfPages {

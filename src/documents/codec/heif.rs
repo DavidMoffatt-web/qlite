@@ -411,7 +411,7 @@ enum Transform {
 /// them to a small labelled image and matching the result.
 fn orientation(ops: impl Iterator<Item = Transform>) -> Orientation {
     let (w, h) = (3i32, 2i32);
-    let start = Bitmap { width: w, height: h, bgrx: (0..(w * h) as u8).flat_map(|i| [i, 0, 0, 0]).collect() };
+    let start = Bitmap { alpha: false, width: w, height: h, bgrx: (0..(w * h) as u8).flat_map(|i| [i, 0, 0, 0]).collect() };
     let mut img = Orientation::UPRIGHT.apply(&start);
     for op in ops {
         img = match op {

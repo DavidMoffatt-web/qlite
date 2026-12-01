@@ -1,10 +1,10 @@
 //! Rich Text Format (.rtf): paragraphs with bold, italic, underline, sizes, fonts and colours,
-//! alignment and indents, tables, and embedded PNG and JPEG pictures, laid out by
+//! alignment and indents, tables, and embedded PNG, JPEG, WMF and EMF pictures, laid out by
 //! [`flow`](super::flow) like a Word document.
 //!
 //! The file is memory-mapped and parsed once. Pictures stay in the file as the hex text they
 //! are stored as, and are decoded only when they scroll into view. Other picture kinds
-//! (WMF, EMF) show as a labelled box. Headers, footers, comments and fields' codes are left
+//! (Mac PICT, raw bitmaps) show as a labelled box. Headers, footers, comments and fields' codes are left
 //! out; a field shows its result.
 
 use std::{fs::File, ops::Range, path::Path};
@@ -590,7 +590,7 @@ pub fn parse(src: &[u8]) -> Parsed {
                         if let Some(pc) = pict.as_mut() {
                             let v = p.unwrap_or(0);
                             match w {
-                                "pngblip" | "jpegblip" => pc.supported = true,
+                                "pngblip" | "jpegblip" | "emfblip" | "wmetafile" => pc.supported = true,
                                 "picw" => pc.w = v,
                                 "pich" => pc.h = v,
                                 "picwgoal" => pc.goal_w = v,

@@ -107,7 +107,9 @@ enum Placed {
 impl Placed {
     fn rect(&self) -> Rect {
         match self {
-            Placed::Item(Item::Fill { rect, .. } | Item::Text { rect, .. } | Item::Bitmap { rect, .. }) => *rect,
+            Placed::Item(
+                Item::Fill { rect, .. } | Item::Text { rect, .. } | Item::Bitmap { rect, .. } | Item::Shape { rect, .. },
+            ) => *rect,
             Placed::Picture { rect, .. } | Placed::Placeholder { rect, .. } => *rect,
         }
     }
@@ -383,6 +385,7 @@ impl FlowView {
                     Item::Fill { rect, color } => Item::Fill { rect: shift(rect), color },
                     Item::Text { rect, text, style } => Item::Text { rect: shift(rect), text, style },
                     Item::Bitmap { rect, bitmap } => Item::Bitmap { rect: shift(rect), bitmap },
+                    Item::Shape { rect, shape } => Item::Shape { rect: shift(rect), shape },
                 }),
                 Placed::Picture { rect, key } => {
                     let size = Size { width: rect.w, height: rect.h };

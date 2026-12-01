@@ -28,7 +28,7 @@ fn round_trip(reply: Reply) -> Reply {
 fn replies_survive_the_pipe() {
     let size = Reply::Size(Size { width: 4032, height: 3024 });
     assert_eq!(round_trip(size), Reply::Size(Size { width: 4032, height: 3024 }));
-    let bitmap = || Bitmap { width: 2, height: 1, bgrx: vec![1, 2, 3, 0, 4, 5, 6, 0] };
+    let bitmap = || Bitmap { alpha: false, width: 2, height: 1, bgrx: vec![1, 2, 3, 0, 4, 5, 6, 0] };
     let pixels = Reply::Pixels { bitmap: bitmap(), peak_mb: 221 };
     assert_eq!(round_trip(pixels), Reply::Pixels { bitmap: bitmap(), peak_mb: 221 });
     assert_eq!(round_trip(Reply::Error("no codec".into())), Reply::Error("no codec".into()));
@@ -110,7 +110,7 @@ impl Source for Flat {
     }
     fn decode(&mut self, max: Size, bg: Color) -> Result<Bitmap, String> {
         let s = fit_within(self.0, max);
-        Ok(Bitmap { width: s.width, height: s.height, bgrx: [bg.b, bg.g, bg.r, 0].repeat((s.width * s.height) as usize) })
+        Ok(Bitmap { alpha: false, width: s.width, height: s.height, bgrx: [bg.b, bg.g, bg.r, 0].repeat((s.width * s.height) as usize) })
     }
 }
 

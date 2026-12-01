@@ -23,7 +23,7 @@ fn install() {
     platform::install(Platform {
         decode_image: |_, max, _| {
             std::thread::sleep(DECODE);
-            Ok(Bitmap { width: max.width, height: max.height, bgrx: vec![0; (max.width * max.height * 4) as usize] })
+            Ok(Bitmap { alpha: false, width: max.width, height: max.height, bgrx: vec![0; (max.width * max.height * 4) as usize] })
         },
         wake: || {
             WAKES.fetch_add(1, Ordering::SeqCst);

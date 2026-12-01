@@ -79,6 +79,9 @@ fn open_image(path: &Path) -> Result<Box<dyn Source>, String> {
 }
 
 fn decode_image(bytes: &[u8], max: Size, bg: Color) -> Result<Bitmap, String> {
+    if qlite::documents::image::metafile_kind(bytes).is_some() {
+        return super::gdiplus::render_metafile(bytes, max);
+    }
     wic::Image::from_bytes(bytes)?.decode(max, bg)
 }
 

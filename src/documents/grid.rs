@@ -895,7 +895,7 @@ fn paint_pane(f: &mut Frame, src: &mut dyn GridSource, vp: &Viewport, lay: &Lay,
         for item in &mut f.items[start..] {
             let r = match item {
                 Item::Fill { rect, .. } | Item::Text { rect, .. } => rect,
-                Item::Bitmap { rect, .. } => rect,
+                Item::Bitmap { rect, .. } | Item::Shape { rect, .. } => rect,
             };
             let right = r.right().min(clip.right());
             let bottom = r.bottom().min(clip.bottom());

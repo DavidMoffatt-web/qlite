@@ -566,6 +566,7 @@ fn place(out: &mut Frame, frame: Frame, clip: Rect, dy: i32, bg: Option<Color>) 
             Item::Fill { rect, color } => Item::Fill { rect: down(rect, dy), color },
             Item::Text { rect, text, style } => Item::Text { rect: down(rect, dy), text, style },
             Item::Bitmap { rect, bitmap } => Item::Bitmap { rect: down(rect, dy), bitmap },
+            Item::Shape { rect, shape } => Item::Shape { rect: down(rect, dy), shape },
         });
     }
 }

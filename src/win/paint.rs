@@ -166,9 +166,19 @@ pub unsafe fn paint_frame(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT) -> P
     FillRect(hdc, &client, brush(frame.background));
     SetBkMode(hdc, TRANSPARENT);
     let old_font = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
+    // Shapes are drawn with GDI+, which holds the DC until released before GDI draws again.
+    let mut canvas = super::gdiplus::Canvas::new(hdc);
     for item in &frame.items {
         let t = Instant::now();
+        if !matches!(item, Item::Shape { .. }) {
+            canvas.release();
+        }
         match item {
+            Item::Shape { rect: r, shape } => {
+                canvas.shape(*r, shape);
+                // Counted with fills: both are flat drawing, and the debug log keeps its fields.
+                st.fill_ms += ms(t);
+            }
             Item::Fill { rect: r, color } => {
                 FillRect(hdc, &rect(*r), brush(*color));
                 st.fill_ms += ms(t);
@@ -197,6 +207,10 @@ pub unsafe fn paint_frame(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT) -> P
                 let clip = rect(*r);
                 let _ = ExtTextOutW(hdc, x, y, ETO_CLIPPED, Some(&clip), PCWSTR(t.as_ptr()), t.len() as u32, None);
                 st.text_ms += ms(started);
+            }
+            Item::Bitmap { rect: r, bitmap } if bitmap.alpha => {
+                paint_see_through(hdc, *r, bitmap);
+                st.bitmap_ms += ms(t);
             }
             Item::Bitmap { rect: r, bitmap } => {
                 let bmi = bitmap_info(bitmap.width, bitmap.height);
@@ -237,6 +251,7 @@ pub unsafe fn paint_frame(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT) -> P
             }
         }
     }
+    canvas.release();
     SelectObject(hdc, old_font);
     if !frame.marks.is_empty() {
         paint_marks(hdc, &frame.marks);
@@ -272,6 +287,28 @@ unsafe fn paint_marks(hdc: HDC, marks: &[Rect]) {
             let _ = AlphaBlend(hdc, m.x, m.y, m.w, m.h, mdc, 0, 0, 1, 1, blend);
         }
     }
+    SelectObject(mdc, old);
+    let _ = DeleteObject(bmp);
+    let _ = DeleteDC(mdc);
+}
+
+/// A picture with premultiplied alpha, blended over what is already drawn.
+unsafe fn paint_see_through(hdc: HDC, r: Rect, bitmap: &qlite::documents::Bitmap) {
+    if r.w <= 0 || r.h <= 0 || bitmap.bgrx.len() < (bitmap.width * bitmap.height * 4) as usize {
+        return;
+    }
+    let mdc = CreateCompatibleDC(hdc);
+    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+    let Ok(bmp) = CreateDIBSection(hdc, &bitmap_info(bitmap.width, bitmap.height), DIB_RGB_COLORS, &mut bits, None, 0) else {
+        let _ = DeleteDC(mdc);
+        return;
+    };
+    if !bits.is_null() {
+        std::ptr::copy_nonoverlapping(bitmap.bgrx.as_ptr(), bits as *mut u8, (bitmap.width * bitmap.height * 4) as usize);
+    }
+    let old = SelectObject(mdc, bmp);
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    let _ = AlphaBlend(hdc, r.x, r.y, r.w, r.h, mdc, 0, 0, bitmap.width, bitmap.height, blend);
     SelectObject(mdc, old);
     let _ = DeleteObject(bmp);
     let _ = DeleteDC(mdc);

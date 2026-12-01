@@ -3,7 +3,7 @@
 
 mod support;
 
-use qlite::documents::{self, flow, Color, FixedMeasure, Frame, Item, Nav, OpenContext, Rect, TextStyle, Viewport};
+use qlite::documents::{self, flow, Brush, Color, Dash, FixedMeasure, Frame, Item, Nav, OpenContext, Pen, Rect, Seg, TextStyle, Vector, Viewport};
 use support::{write_zip, TempDir};
 
 const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
@@ -35,9 +35,16 @@ struct Pptx {
     size: Option<(&'static str, &'static str)>,
     slides: Vec<Slide>,
     layout: String,
+    /// The layout's `<p:bg>` content and extra relationships.
+    layout_bg: Option<&'static str>,
+    layout_rels: Vec<(&'static str, &'static str, &'static str)>,
     master: String,
+    /// The master's `<p:clrMap .../>` element, if any.
+    clr_map: &'static str,
     tx_styles: String,
     theme_colors: String,
+    /// The theme's `<a:fmtScheme>` content (fill and line style lists).
+    theme_formats: String,
     parts: Vec<(&'static str, Vec<u8>)>,
 }
 
@@ -88,16 +95,22 @@ impl Pptx {
         );
         entries.push(("ppt/presentation.xml".into(), pres.into_bytes()));
         entries.push(("ppt/_rels/presentation.xml.rels".into(), rels(&pres_rels).into_bytes()));
-        let tree = |shapes: &str| format!(r#"<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{shapes}</p:spTree></p:cSld>"#);
-        let layout = format!(r#"<?xml version="1.0" encoding="UTF-8"?><p:sldLayout {NS}>{}</p:sldLayout>"#, tree(&self.layout));
+        let tree = |shapes: &str, bg: Option<&str>| format!(r#"<p:cSld>{}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{shapes}</p:spTree></p:cSld>"#, bg.map(|b| format!("<p:bg>{b}</p:bg>")).unwrap_or_default());
+        let layout = format!(r#"<?xml version="1.0" encoding="UTF-8"?><p:sldLayout {NS}>{}</p:sldLayout>"#, tree(&self.layout, self.layout_bg));
         entries.push(("ppt/slideLayouts/slideLayout1.xml".into(), layout.into_bytes()));
         entries.push((
             "ppt/slideLayouts/_rels/slideLayout1.xml.rels".into(),
-            rels(&[r("rId1", "slideMaster", "../slideMasters/slideMaster1.xml")]).into_bytes(),
+            rels(
+                &std::iter::once(r("rId1", "slideMaster", "../slideMasters/slideMaster1.xml"))
+                    .chain(self.layout_rels.iter().map(|(a, b, c)| r(a, b, c)))
+                    .collect::<Vec<_>>(),
+            )
+            .into_bytes(),
         ));
         let master = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?><p:sldMaster {NS}>{}<p:txStyles>{}</p:txStyles></p:sldMaster>"#,
-            tree(&self.master),
+            r#"<?xml version="1.0" encoding="UTF-8"?><p:sldMaster {NS}>{}{}<p:txStyles>{}</p:txStyles></p:sldMaster>"#,
+            tree(&self.master, None),
+            self.clr_map,
             self.tx_styles
         );
         entries.push(("ppt/slideMasters/slideMaster1.xml".into(), master.into_bytes()));
@@ -106,8 +119,8 @@ impl Pptx {
             rels(&[r("rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"), r("rId2", "theme", "../theme/theme1.xml")]).into_bytes(),
         ));
         let theme = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?><a:theme {NS} name="T"><a:themeElements><a:clrScheme name="C">{}</a:clrScheme></a:themeElements></a:theme>"#,
-            self.theme_colors
+            r#"<?xml version="1.0" encoding="UTF-8"?><a:theme {NS} name="T"><a:themeElements><a:clrScheme name="C">{}</a:clrScheme><a:fmtScheme name="F">{}</a:fmtScheme></a:themeElements></a:theme>"#,
+            self.theme_colors, self.theme_formats
         );
         entries.push(("ppt/theme/theme1.xml".into(), theme.into_bytes()));
         for (name, body) in &self.parts {
@@ -443,4 +456,256 @@ fn an_impossible_slide_size_falls_back_to_the_default() {
         let extent = view(&mut open(&dir, &Pptx { size: Some(size), ..deck() }), 800, 600).extent;
         assert_eq!(extent, normal, "{size:?}");
     }
+}
+
+/// Pictures whose bytes start with `FAKEIMG` decode to a 1 x 1 bitmap; everything else fails,
+/// as it does off Windows.
+fn install_fake_decoder() {
+    use qlite::documents::{platform, Bitmap};
+    platform::install(platform::Platform {
+        decode_image: |bytes, _, _| {
+            if bytes.starts_with(b"FAKEIMG") {
+                Ok(Bitmap { alpha: false, width: 1, height: 1, bgrx: vec![0; 4] })
+            } else {
+                Err("not a fake image".into())
+            }
+        },
+        ..platform::PORTABLE
+    });
+}
+
+/// The view once `n` pictures are decoded (on a background thread), or after a second.
+fn view_with_bitmaps(doc: &mut Box<dyn documents::Document>, w: i32, h: i32, n: usize) -> Frame {
+    let mut f = view(doc, w, h);
+    for _ in 0..200 {
+        if bitmaps(&f).len() >= n {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        f = view(doc, w, h);
+    }
+    f
+}
+
+fn bitmaps(f: &Frame) -> Vec<Rect> {
+    f.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Bitmap { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_picture_background_set_on_the_layout_covers_slides_that_set_none() {
+    install_fake_decoder();
+    let dir = TempDir::new("pptx");
+    let own = r#"<p:bgPr><a:solidFill><a:srgbClr val="112233"/></a:solidFill></p:bgPr>"#;
+    let deck = Pptx {
+        layout_bg: Some(r#"<p:bgPr><a:blipFill><a:blip r:embed="rIdBg"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr>"#),
+        layout_rels: vec![("rIdBg", "image", "../media/bg.png")],
+        parts: vec![("ppt/media/bg.png", b"FAKEIMG".to_vec())],
+        ..Pptx::new(vec![slide(""), Slide { bg: Some(own), ..slide("") }])
+    };
+    let mut doc = open(&dir, &deck);
+    let f = view_with_bitmaps(&mut doc, 976, 1600, 1);
+    assert_eq!(bitmaps(&f), vec![Rect::new(8, 8, 960, 720)], "only the first slide shows the layout's picture");
+    assert_eq!(fills(&f, Color::hex(0x112233)), vec![Rect::new(8, 736, 960, 720)], "the second sets its own colour");
+}
+
+#[test]
+fn shaded_theme_colours_and_gradients_get_their_real_colour() {
+    let dir = TempDir::new("pptx");
+    // "Accent 1, lighter 40%" and "Accent 1, darker 50%", as PowerPoint writes them.
+    let lighter = r#"<a:solidFill><a:schemeClr val="accent1"><a:lumMod val="60000"/><a:lumOff val="40000"/></a:schemeClr></a:solidFill>"#;
+    let darker = r#"<a:solidFill><a:schemeClr val="accent1"><a:lumMod val="50000"/></a:schemeClr></a:solidFill>"#;
+    let gradient = r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="000000"/></a:gs><a:gs pos="100000"><a:srgbClr val="FFFFFF"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill>"#;
+    let xml = [shape(0, 0, 100, 100, lighter, ""), shape(200, 0, 100, 100, darker, ""), shape(400, 0, 100, 100, gradient, "")].concat();
+    let deck = Pptx { theme_colors: r#"<a:accent1><a:srgbClr val="4472C4"/></a:accent1>"#.into(), ..Pptx::new(vec![slide(xml)]) };
+    let mut doc = open(&dir, &deck);
+    let f = view(&mut doc, 976, 800);
+    // PowerPoint shows 8FAADC and 203864; HSL rounding may differ by one step per channel.
+    let near = |want: u32, at: Rect| {
+        let w = Color::hex(want);
+        let got = f.items.iter().find_map(|i| match i {
+            Item::Fill { rect, color } if *rect == at => Some(*color),
+            _ => None,
+        });
+        let got = got.unwrap_or_else(|| panic!("no fill at {at:?}"));
+        let d = |a: u8, b: u8| (a as i32 - b as i32).abs();
+        assert!(d(got.r, w.r) <= 1 && d(got.g, w.g) <= 1 && d(got.b, w.b) <= 1, "{got:?} is not {want:06X}");
+    };
+    near(0x8FAADC, Rect::new(8, 8, 100, 100));
+    near(0x203864, Rect::new(208, 8, 100, 100));
+    // 90 degrees: black at the top to white at the bottom.
+    let (rect, v) = &shapes(&f)[0];
+    assert_eq!(*rect, Rect::new(408, 8, 100, 100));
+    let Some(Brush::Linear { from, to, stops }) = &v.fill else { panic!("a gradient is drawn as one: {v:?}") };
+    let r = |p: (f32, f32)| (p.0.round(), p.1.round());
+    assert_eq!((r(*from), r(*to)), ((50.0, 0.0), (50.0, 100.0)));
+    assert_eq!(stops, &vec![(0.0, Color::BLACK), (1.0, Color::WHITE)]);
+}
+
+#[test]
+fn embedded_objects_and_picture_filled_shapes_show_their_pictures() {
+    install_fake_decoder();
+    let dir = TempDir::new("pptx");
+    let ole = |pic: &str| {
+        format!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="5" name="G"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>{}<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="v"><p:oleObj r:id="rIdOle"><p:embed/></p:oleObj></mc:Choice><mc:Fallback><p:oleObj r:id="rIdOle"><p:embed/>{pic}</p:oleObj></mc:Fallback></mc:AlternateContent></a:graphicData></a:graphic></p:graphicFrame>"#,
+            emu_xfrm("p:xfrm", 10, 10, 200, 100)
+        )
+    };
+    let preview = r#"<p:pic><p:nvPicPr><p:cNvPr id="0" name="O"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdImg"/></p:blipFill><p:spPr/></p:pic>"#;
+    let filled = shape(300, 10, 200, 100, r#"<a:blipFill><a:blip r:embed="rIdImg"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#, "");
+    let no_preview = ole("").replace(&emu_xfrm("p:xfrm", 10, 10, 200, 100), &emu_xfrm("p:xfrm", 600, 10, 200, 100));
+    let shapes = [ole(preview), filled].concat();
+    let deck = Pptx {
+        parts: vec![("ppt/media/image1.png", b"FAKEIMG".to_vec())],
+        ..Pptx::new(vec![Slide { rels: vec![("rIdImg", "image", "../media/image1.png")], ..slide(shapes + &no_preview) }])
+    };
+    let mut doc = open(&dir, &deck);
+    let f = view_with_bitmaps(&mut doc, 976, 800, 2);
+    assert_eq!(bitmaps(&f), vec![Rect::new(18, 18, 200, 100), Rect::new(308, 18, 200, 100)]);
+    assert!(f.texts().contains(&"Embedded object"), "an object with no preview stays a labelled box: {:?}", f.texts());
+}
+
+fn shapes(f: &Frame) -> Vec<(Rect, &Vector)> {
+    f.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Shape { rect, shape } => Some((*rect, shape.as_ref())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// End points of each step, rounded to whole pixels.
+fn points(v: &Vector) -> Vec<(i32, i32)> {
+    v.segs
+        .iter()
+        .filter_map(|s| match *s {
+            Seg::Move(x, y) | Seg::Line(x, y) => Some((x.round() as i32, y.round() as i32)),
+            Seg::Cubic(c) => Some((c[4].round() as i32, c[5].round() as i32)),
+            Seg::Close => None,
+        })
+        .collect()
+}
+
+/// A shape with a preset outline: `geom` is the `<a:prstGeom>` name, `xfrm_attrs` go on `<a:xfrm>`.
+fn geom_shape(geom: &str, xfrm_attrs: &str, x: i64, y: i64, w: i64, h: i64, props: &str, rest: &str) -> String {
+    format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="7" name="G"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm{xfrm_attrs}><a:off x="{}" y="{}"/><a:ext cx="{}" cy="{}"/></a:xfrm><a:prstGeom prst="{geom}"><a:avLst/></a:prstGeom>{props}</p:spPr>{rest}</p:sp>"#,
+        x * 9525,
+        y * 9525,
+        w * 9525,
+        h * 9525
+    )
+}
+
+#[test]
+fn preset_shapes_are_drawn_with_their_outline_and_line() {
+    let dir = TempDir::new("pptx");
+    let red = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
+    let line = r#"<a:ln w="19050"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill><a:prstDash val="dash"/></a:ln>"#;
+    let shapes_xml = [
+        geom_shape("ellipse", "", 100, 100, 200, 100, red, ""),
+        geom_shape("rect", "", 400, 100, 200, 100, &format!("{red}{line}"), ""),
+    ]
+    .concat();
+    let mut doc = open(&dir, &Pptx::new(vec![slide(shapes_xml)]));
+    let f = view(&mut doc, 976, 800);
+    let all = shapes(&f);
+    assert_eq!(all.len(), 2, "{:?}", f.items);
+    let (r, ellipse) = all[0];
+    assert_eq!(r, Rect::new(108, 108, 200, 100));
+    assert_eq!(points(ellipse), vec![(0, 50), (100, 0), (200, 50), (100, 100), (0, 50)], "an ellipse, in curves");
+    assert!(ellipse.segs.iter().any(|s| matches!(s, Seg::Cubic(_))));
+    assert_eq!((ellipse.fill.clone(), ellipse.pen), (Some(Brush::Solid(Color::hex(0xFF0000))), None));
+    let (_, outlined) = all[1];
+    assert_eq!(outlined.pen, Some(Pen { color: Color::hex(0x0000FF), width: 2.0, dash: Dash::Dash }), "1.5 pt is 2 px");
+    assert!(fills(&f, Color::hex(0xFF0000)).is_empty(), "nothing falls back to a square fill");
+}
+
+#[test]
+fn shapes_turn_and_flip_about_their_centre() {
+    let dir = TempDir::new("pptx");
+    let line = r#"<a:ln w="9525"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>"#;
+    let shapes_xml = [
+        geom_shape("rtTriangle", r#" rot="5400000""#, 100, 100, 200, 100, line, ""),
+        geom_shape("line", r#" flipH="1""#, 400, 100, 200, 100, line, ""),
+    ]
+    .concat();
+    let mut doc = open(&dir, &Pptx::new(vec![slide(shapes_xml)]));
+    let f = view(&mut doc, 976, 800);
+    let all = shapes(&f);
+    // The right triangle's corners (0,100), (0,0), (200,100), turned 90 degrees clockwise
+    // about (100, 50).
+    assert_eq!(points(all[0].1), vec![(50, -50), (150, -50), (50, 150)]);
+    assert_eq!(points(all[1].1), vec![(200, 0), (0, 100)], "flipped: top-right to bottom-left");
+}
+
+#[test]
+fn theme_styles_give_unstyled_shapes_their_fill_line_and_text_colour() {
+    let dir = TempDir::new("pptx");
+    let style = r#"<p:style><a:lnRef idx="2"><a:schemeClr val="accent1"><a:shade val="50000"/></a:schemeClr></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></p:style><p:txBody><a:bodyPr/><a:p><a:r><a:t>On blue</a:t></a:r></a:p></p:txBody>"#;
+    let deck = Pptx {
+        theme_colors: r#"<a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="4472C4"/></a:accent1>"#.into(),
+        theme_formats: r#"<a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>"#.into(),
+        ..Pptx::new(vec![slide(geom_shape("roundRect", "", 100, 100, 300, 100, "", style))])
+    };
+    let mut doc = open(&dir, &deck);
+    let f = view(&mut doc, 976, 800);
+    let (_, v) = shapes(&f)[0];
+    assert_eq!(v.fill, Some(Brush::Solid(Color::hex(0x4472C4))), "fill style 1 in accent 1");
+    let pen = v.pen.unwrap();
+    assert_eq!((pen.width, pen.color), (2.0, Color::hex(0x223962)), "line style 2, accent 1 shaded 50%");
+    assert_eq!(find(&f, "On blue").2.color, Color::WHITE, "the style's text colour");
+}
+
+#[test]
+fn connectors_get_arrowheads_where_their_line_asks() {
+    let dir = TempDir::new("pptx");
+    let line = r#"<a:ln w="9525"><a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:tailEnd type="triangle"/></a:ln>"#;
+    let cxn = format!(
+        r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="8" name="C"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm><a:off x="{}" y="{}"/><a:ext cx="{}" cy="0"/></a:xfrm><a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom>{line}</p:spPr></p:cxnSp>"#,
+        100 * 9525,
+        100 * 9525,
+        300 * 9525
+    );
+    let mut doc = open(&dir, &Pptx::new(vec![slide(cxn)]));
+    let f = view(&mut doc, 976, 800);
+    let all = shapes(&f);
+    assert_eq!(all.len(), 2, "the arrowhead, then the line: {:?}", f.items);
+    assert_eq!(points(all[0].1), vec![(300, 0), (294, 3), (294, -3)], "a 6 px head pointing right at the end");
+    assert_eq!(all[0].1.fill, Some(Brush::Solid(Color::BLACK)));
+    assert_eq!(points(all[1].1), vec![(0, 0), (300, 0)]);
+}
+
+#[test]
+fn a_dark_master_maps_text_colours_to_the_light_ones() {
+    let dir = TempDir::new("pptx");
+    let body = r#"<a:p><a:r><a:rPr><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:rPr><a:t>Light text</a:t></a:r></a:p>"#;
+    let deck = Pptx {
+        theme_colors: r#"<a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>"#.into(),
+        clr_map: r#"<p:clrMap bg1="dk1" tx1="lt1" bg2="dk2" tx2="lt2" accent1="accent1"/>"#,
+        ..Pptx::new(vec![slide(text_box(0, 0, 400, 100, body))])
+    };
+    let mut doc = open(&dir, &deck);
+    let f = view(&mut doc, 976, 800);
+    assert_eq!(find(&f, "Light text").2.color, Color::WHITE);
+}
+
+#[test]
+fn text_office_shrank_to_fit_keeps_its_shrunk_size() {
+    let dir = TempDir::new("pptx");
+    let body = r#"<a:p><a:r><a:rPr sz="2400"/><a:t>Shrunk</a:t></a:r></a:p>"#;
+    let shape = text_box(0, 0, 960, 200, body).replace(
+        r#"<a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/>"#,
+        r#"<a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"><a:normAutofit fontScale="50000" lnSpcReduction="20000"/></a:bodyPr>"#,
+    );
+    let mut doc = open(&dir, &Pptx::new(vec![slide(shape)]));
+    let f = view(&mut doc, 976, 800);
+    assert_eq!(find(&f, "Shrunk").2.size, 16, "24 pt at half scale is 16 px");
 }

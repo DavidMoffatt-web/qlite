@@ -152,7 +152,7 @@ use qlite::documents::{
 use std::ops::Range;
 
 fn bitmap(w: i32, h: i32) -> Bitmap {
-    Bitmap { width: w, height: h, bgrx: vec![0; (w * h * 4) as usize] }
+    Bitmap { alpha: false, width: w, height: h, bgrx: vec![0; (w * h * 4) as usize] }
 }
 
 fn bitmaps(f: &Frame) -> Vec<Rect> {

@@ -262,6 +262,28 @@ pub fn fill_width(native: Size, width: i32) -> Size {
     Size { width: ((w * scale).round() as i32).max(1), height: ((h * scale).round() as i32).max(1) }
 }
 
+/// A vector picture format Windows draws itself (through GDI+), not WIC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Metafile {
+    Emf,
+    /// `placeable` when it starts with the Aldus header that gives its size.
+    Wmf { placeable: bool },
+}
+
+/// Whether `bytes` are a WMF or EMF picture, by their header.
+pub fn metafile_kind(bytes: &[u8]) -> Option<Metafile> {
+    let u16_at = |i: usize| bytes.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    if bytes.get(0..4) == Some(&[1, 0, 0, 0]) && bytes.get(40..44) == Some(b" EMF") {
+        return Some(Metafile::Emf);
+    }
+    if bytes.get(0..4) == Some(&[0xD7, 0xCD, 0xC6, 0x9A]) {
+        return Some(Metafile::Wmf { placeable: true });
+    }
+    // A bare WMF header: type 1 or 2, 9 words long, version 1 or 3.
+    let bare = matches!(u16_at(0), Some(1 | 2)) && u16_at(2) == Some(9) && matches!(u16_at(4), Some(0x0100 | 0x0300));
+    bare.then_some(Metafile::Wmf { placeable: false })
+}
+
 /// The size to decode an image of `native` size to so it fits inside `max`: same aspect ratio,
 /// never larger than the image itself, at least 1x1.
 pub fn fit_within(native: Size, max: Size) -> Size {
@@ -284,7 +306,7 @@ pub fn composite(width: i32, height: i32, mut pbgra: Vec<u8>, bg: Color) -> Bitm
         }
         px[3] = 0;
     }
-    Bitmap { width, height, bgrx: pbgra }
+    Bitmap { alpha: false, width, height, bgrx: pbgra }
 }
 
 /// How stored pixels must be turned to display upright: the EXIF/TIFF Orientation tag (274).
@@ -325,7 +347,7 @@ impl Orientation {
         let (w, h) = (stored.width, stored.height);
         let out = self.displayed(Size { width: w, height: h });
         if *self == Self::UPRIGHT {
-            return Bitmap { width: w, height: h, bgrx: stored.bgrx.clone() };
+            return Bitmap { alpha: stored.alpha, width: w, height: h, bgrx: stored.bgrx.clone() };
         }
         let mut bgrx = Vec::with_capacity(stored.bgrx.len());
         for dy in 0..out.height {
@@ -335,7 +357,7 @@ impl Orientation {
                 bgrx.extend_from_slice(&stored.bgrx[i..i + 4]);
             }
         }
-        Bitmap { width: out.width, height: out.height, bgrx }
+        Bitmap { alpha: stored.alpha, width: out.width, height: out.height, bgrx }
     }
 
     /// The stored pixel that lands on display pixel (`dx`, `dy`) of an image stored `w` x `h`.

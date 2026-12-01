@@ -10,6 +10,7 @@ It covers:
 - every crate compiled into qlite.exe for the Windows target (normal dependencies only, so
   build scripts, proc macros and dev-dependencies, which never reach the exe, are left out),
 - the Rust standard library and the MinGW-w64 runtime that the GNU target links in statically,
+- ECMA-376's preset shape definitions, converted into src/documents/drawing/presets.txt,
 - pdfium.dll and the libraries inside it, from third_party/pdfium (the licenses/ folder of the
   bblanchon/pdfium-binaries release named in third_party/pdfium/VERSION; replace that folder
   when you update pdfium.dll).
@@ -137,7 +138,7 @@ def main():
     pdfium_ver = ".".join(version[k] for k in ("MAJOR", "MINOR", "BUILD", "PATCH"))
     licenses = sorted(os.listdir(os.path.join(pdfium_dir, "licenses")))
     parts.append(f"  pdfium.dll {pdfium_ver} and the libraries in it\n")
-    parts.append("  Rust standard library\n  MinGW-w64 runtime\n")
+    parts.append("  Rust standard library\n  MinGW-w64 runtime\n  ECMA-376 preset shape definitions\n")
     parts += [f"  {p['name']} {p['version']} ({p['license']})\n" for p in crates]
     parts.append("\n")
 
@@ -154,6 +155,7 @@ def main():
         )
     )
     parts.append(section("MinGW-w64 runtime", read(os.path.join(ROOT, "third_party", "mingw-w64-runtime.txt"))))
+    parts.append(section("ECMA-376 preset shape definitions", read(os.path.join(ROOT, "third_party", "ecma-376-preset-shapes.txt"))))
 
     for pkg in crates:
         chosen = choose(pkg["license"])

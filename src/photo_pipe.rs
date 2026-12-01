@@ -108,7 +108,7 @@ pub fn read_reply(r: &mut impl Read) -> io::Result<Reply> {
             let peak_mb = i32_le(r)? as u32;
             let mut bgrx = vec![0u8; width as usize * height as usize * 4];
             r.read_exact(&mut bgrx)?;
-            Ok(Reply::Pixels { bitmap: Bitmap { width, height, bgrx }, peak_mb })
+            Ok(Reply::Pixels { bitmap: Bitmap { alpha: false, width, height, bgrx }, peak_mb })
         }
         2 => {
             let len = i32_le(r)? as u32;

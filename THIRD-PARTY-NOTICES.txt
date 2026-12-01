@@ -14,6 +14,7 @@ Contents
   pdfium.dll 160.0.8179.0 and the libraries in it
   Rust standard library
   MinGW-w64 runtime
+  ECMA-376 preset shape definitions
   atoi_simd 0.18.1 (MIT OR Apache-2.0)
   bitflags 2.13.2 (MIT OR Apache-2.0)
   bumpalo 3.20.4 (MIT OR Apache-2.0)
@@ -3074,6 +3075,20 @@ This library is distributed in the hope that it will be useful,
 but WITHOUT ANY WARRANTY; without even the implied warranty of
 MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 Lesser General Public License for more details.
+
+==============================================================================
+ECMA-376 preset shape definitions
+==============================================================================
+
+src/documents/drawing/presets.txt is converted (by tools/preset_shapes.py) from
+presetShapeDefinitions.xml, which is part of ECMA-376 Office Open XML File Formats, Part 1
+(https://ecma-international.org/publications-and-standards/standards/ecma-376/).
+
+Copyright (c) Ecma International.
+
+As defined in section 9.4 of the Ecma By-laws, Ecma standards are made available to all
+interested parties without restriction. Microsoft and Adobe have made patent declarations
+for ECMA-376 under which it may be implemented.
 
 ==============================================================================
 atoi_simd 0.18.1 (MIT OR Apache-2.0; MIT chosen)
