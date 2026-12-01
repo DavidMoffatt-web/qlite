@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// qlite - minimal-RAM file previewer for Windows. Copyright (C) 2026 qlite contributors. See LICENSE.
+
+//! Platform-free core of qlite: the command line, the document layer and the Helper's decisions.
+//! The Windows window and Helper live in the binary (`src/win`) and only paint what
+//! [`documents::Document::view`] returns.
+
+pub mod bench;
+pub mod cli;
+pub mod debug;
+pub mod documents;
+pub mod file_dialog;
+pub mod handover;
+pub mod helper;
+pub mod photo_pipe;
+pub mod placement;
+pub mod preview;
+pub mod settings;
+pub mod shown;

@@ -1,0 +1,78 @@
+//! What the document layer needs from the operating system: local time, the ANSI and other
+//! code pages, and an image decoder. The Windows side installs the real ones at start
+//! (`src/win/platform.rs`); until then (and off Windows, where only tests run) the stand-ins
+//! below apply: UTC, Windows-1252 and no image decoder.
+//!
+//! Keeping these behind function pointers keeps every module in this directory but `pdf`
+//! free of Windows code, so the whole document layer builds and is tested on Linux.
+
+use std::{io, path::Path, sync::OnceLock};
+
+use super::{image::Source, Bitmap, Color, Size};
+use crate::photo_pipe::{Pipes, PhotoInput};
+
+/// A wall-clock date and time to the minute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CivilTime {
+    pub year: i64,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+}
+
+pub struct Platform {
+    /// UTC to the user's local time.
+    pub local_time: fn(CivilTime) -> CivilTime,
+    /// Text in the system ANSI code page.
+    pub ansi_decode: fn(&[u8]) -> String,
+    /// Text in a Windows code page (1250, 932, 65001...), `None` if the OS has no such code page.
+    pub codepage_decode: fn(u32, &[u8]) -> Option<String>,
+    /// An image file, opened for decoding at any size in this process. Heavy photos never
+    /// reach it: `image` sends those to a decoder process (see `crate::photo_pipe`).
+    pub open_image: fn(&Path) -> Result<Box<dyn Source>, String>,
+    /// An encoded image in memory, decoded to fit `max` (see `image::decode_bytes`).
+    pub decode_image: fn(&[u8], Size, Color) -> Result<Bitmap, String>,
+    /// Starts a photo decoder process (`qlite.exe --decode-photo...`).
+    pub spawn_photo_decoder: fn(&PhotoInput) -> io::Result<Pipes>,
+    /// A decoder's peak working set in MB, once it has decoded (for the trace).
+    pub photo_decoded: fn(u32),
+}
+
+const NO_DECODER: &str = "Images are decoded by Windows Imaging Component, which needs Windows";
+
+/// The stand-ins.
+pub const PORTABLE: Platform = Platform {
+    local_time: |utc| utc,
+    ansi_decode: |bytes| bytes.iter().map(|&b| cp1252(b)).collect(),
+    codepage_decode: |_, _| None,
+    open_image: |_| Err(NO_DECODER.to_string()),
+    decode_image: |_, _, _| Err(NO_DECODER.to_string()),
+    spawn_photo_decoder: |_| Err(io::Error::new(io::ErrorKind::Unsupported, NO_DECODER)),
+    photo_decoded: |_| {},
+};
+
+static INSTALLED: OnceLock<Platform> = OnceLock::new();
+
+/// Installs the real implementations, once, before the first document opens. Returns false
+/// if some were already installed (the first stay).
+pub fn install(p: Platform) -> bool {
+    INSTALLED.set(p).is_ok()
+}
+
+pub(crate) fn get() -> &'static Platform {
+    INSTALLED.get().unwrap_or(&PORTABLE)
+}
+
+/// Windows-1252: Latin-1 plus printable characters in 0x80-0x9F.
+pub(super) fn cp1252(b: u8) -> char {
+    const HIGH: [u16; 32] = [
+        0x20AC, 0xFFFD, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152,
+        0xFFFD, 0x017D, 0xFFFD, 0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122,
+        0x0161, 0x203A, 0x0153, 0xFFFD, 0x017E, 0x0178,
+    ];
+    match b {
+        0x80..=0x9F => char::from_u32(HIGH[(b - 0x80) as usize] as u32).unwrap_or(char::REPLACEMENT_CHARACTER),
+        _ => b as char,
+    }
+}

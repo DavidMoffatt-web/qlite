@@ -1,0 +1,206 @@
+//! Windows Imaging Component: decoder -> scaler (to the target size) -> 32bpp PBGRA, then
+//! composited over the background and turned upright. The scaler pulls rows from the decoder,
+//! and JPEG decodes scaled down, so only target-sized pixels are ever held in full.
+
+use std::{marker::PhantomData, os::windows::ffi::OsStrExt, path::Path};
+
+use windows::{
+    core::{w, PCWSTR, PROPVARIANT},
+    Win32::{
+        Foundation::GENERIC_READ,
+        Graphics::Imaging::{
+            CLSID_WICImagingFactory, GUID_ContainerFormatTiff, GUID_WICPixelFormat32bppPBGRA, IWICBitmapDecoder,
+            IWICBitmapFrameDecode, IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone,
+            WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand, WICRect,
+        },
+        System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED},
+    },
+};
+
+use qlite::documents::{
+    image::{composite, fit_within, Orientation, Source},
+    Bitmap, Color, Rect, Size,
+};
+
+/// One opened image: its first frame, ready to decode at any size. `'a` = borrowed bytes.
+/// A multi-page TIFF also keeps its decoder, to reach the other pages.
+pub struct Image<'a> {
+    factory: IWICImagingFactory,
+    frame: IWICBitmapFrameDecode,
+    stored: Size,
+    orientation: Orientation,
+    /// The decoder and page count of a TIFF with more than one page.
+    pages: Option<(IWICBitmapDecoder, usize)>,
+    /// The last page scaled for rendering (page, full size): reused for each of its tiles.
+    scaled: Option<(usize, Size, IWICBitmapSource)>,
+    /// Which photo codec to name when decoding fails ("HEIC").
+    codec_hint: Option<&'static str>,
+    _bytes: PhantomData<&'a [u8]>,
+}
+
+fn factory() -> Result<IWICImagingFactory, String> {
+    unsafe {
+        // Already initialised on this thread is fine (S_FALSE / RPC_E_CHANGED_MODE).
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(|e| format!("WIC: {e}"))
+    }
+}
+
+fn unreadable(e: windows::core::Error) -> String {
+    // WINCODEC_ERR_COMPONENTNOTFOUND: no codec installed for this format (WebP/HEIC extensions).
+    if e.code().0 as u32 == 0x8898_2F50 {
+        "Windows has no codec for this image type".to_string()
+    } else {
+        format!("Cannot read this image: {}", e.message())
+    }
+}
+
+/// HEIC and HEIF photos need two free Microsoft Store extensions: HEIF Image Extensions for
+/// the container and HEVC Video Extensions for the pictures in it.
+const HEIC_HELP: &str =
+    "Windows can't open HEIC photos yet: install HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store to preview them";
+
+fn codec_hint(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+    matches!(ext.as_str(), "heic" | "heif").then_some(HEIC_HELP)
+}
+
+impl Image<'static> {
+    pub fn from_file(path: &Path) -> Result<Self, String> {
+        let hint = codec_hint(path);
+        let fail = |e: windows::core::Error| hint.map_or_else(|| unreadable(e.clone()), str::to_string);
+        let factory = factory()?;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let decoder = unsafe {
+            factory.CreateDecoderFromFilename(PCWSTR(wide.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
+        }
+        .map_err(fail)?;
+        let frame = unsafe { decoder.GetFrame(0) }.map_err(fail)?;
+        let mut image = Self::from_frame(factory, frame).map_err(|e| hint.map_or(e, str::to_string))?;
+        image.codec_hint = hint;
+        let tiff = unsafe { decoder.GetContainerFormat() }.is_ok_and(|g| g == GUID_ContainerFormatTiff);
+        let count = if tiff { unsafe { decoder.GetFrameCount() }.unwrap_or(1) as usize } else { 1 };
+        if count > 1 {
+            image.pages = Some((decoder, count));
+        }
+        Ok(image)
+    }
+}
+
+impl<'a> Image<'a> {
+    pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, String> {
+        let factory = factory()?;
+        let frame = unsafe {
+            let stream = factory.CreateStream().map_err(unreadable)?;
+            stream.InitializeFromMemory(bytes).map_err(unreadable)?;
+            let decoder = factory
+                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+                .map_err(unreadable)?;
+            decoder.GetFrame(0).map_err(unreadable)?
+        };
+        Self::from_frame(factory, frame)
+    }
+
+    fn from_frame(factory: IWICImagingFactory, frame: IWICBitmapFrameDecode) -> Result<Self, String> {
+        let (mut w, mut h) = (0u32, 0u32);
+        unsafe { frame.GetSize(&mut w, &mut h) }.map_err(unreadable)?;
+        let orientation = Orientation::from_exif(exif_orientation(&frame).unwrap_or(1));
+        let stored = Size { width: w as i32, height: h as i32 };
+        Ok(Image { factory, frame, stored, orientation, pages: None, scaled: None, codec_hint: None, _bytes: PhantomData })
+    }
+}
+
+/// The Orientation tag, wherever this container keeps it. `None` = no tag (or no metadata).
+fn exif_orientation(frame: &IWICBitmapFrameDecode) -> Option<u16> {
+    let reader = unsafe { frame.GetMetadataQueryReader() }.ok()?;
+    [w!("System.Photo.Orientation"), w!("/app1/ifd/{ushort=274}"), w!("/ifd/{ushort=274}")].into_iter().find_map(|q| {
+        let mut v = PROPVARIANT::default();
+        unsafe { reader.GetMetadataByName(q, &mut v) }.ok()?;
+        u16::try_from(&v).ok()
+    })
+}
+
+/// A frame's size in pixels, stretched so its pixels come out square: faxes are often stored
+/// at 204 x 98 dpi, which would otherwise show squashed to half height.
+fn square_pixels(frame: &IWICBitmapFrameDecode) -> Size {
+    let (mut w, mut h) = (0u32, 0u32);
+    let (mut dx, mut dy) = (0f64, 0f64);
+    unsafe {
+        let _ = frame.GetSize(&mut w, &mut h);
+        let _ = frame.GetResolution(&mut dx, &mut dy);
+    }
+    let h = if dx > 0.0 && dy > 0.0 && (dx - dy).abs() > 1.0 { (h as f64 * dx / dy).round() as u32 } else { h };
+    Size { width: w.max(1) as i32, height: h.max(1) as i32 }
+}
+
+impl Image<'_> {
+    fn page(&self, index: usize) -> Result<IWICBitmapFrameDecode, String> {
+        match &self.pages {
+            Some((decoder, n)) if index < *n => unsafe { decoder.GetFrame(index as u32) }.map_err(unreadable),
+            _ if index == 0 => Ok(self.frame.clone()),
+            _ => Err("No such page".to_string()),
+        }
+    }
+}
+
+impl Source for Image<'_> {
+    fn size(&self) -> Size {
+        self.orientation.displayed(self.stored)
+    }
+
+    fn pages(&self) -> usize {
+        self.pages.as_ref().map_or(1, |(_, n)| *n)
+    }
+
+    fn page_size(&mut self, index: usize) -> Size {
+        self.page(index).map(|f| square_pixels(&f)).unwrap_or(Size { width: 1, height: 1 })
+    }
+
+    fn render_page(&mut self, index: usize, full: Size, src: Rect, bg: Color) -> Result<Bitmap, String> {
+        // A single photo (Fill) is turned upright like `decode`; TIFF pages are shown as stored.
+        let orientation = if self.pages.is_none() { self.orientation } else { Orientation::UPRIGHT };
+        let (full, src) = (orientation.displayed(full), orientation.stored_rect(src, full));
+        let fresh = matches!(&self.scaled, Some((i, s, _)) if *i == index && *s == full);
+        if !fresh {
+            self.scaled = None; // let go of the previous page's decoder state first
+            let frame = self.page(index)?;
+            let source: IWICBitmapSource = unsafe {
+                let scaler = self.factory.CreateBitmapScaler().map_err(unreadable)?;
+                scaler
+                    .Initialize(&frame, full.width.max(1) as u32, full.height.max(1) as u32, WICBitmapInterpolationModeFant)
+                    .map_err(unreadable)?;
+                let conv = self.factory.CreateFormatConverter().map_err(unreadable)?;
+                conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)
+                    .map_err(unreadable)?;
+                windows::core::Interface::cast(&conv).map_err(unreadable)?
+            };
+            self.scaled = Some((index, full, source));
+        }
+        let (_, _, source) = self.scaled.as_ref().expect("set above");
+        let stride = src.w as u32 * 4;
+        let mut pixels = vec![0u8; (stride * src.h as u32) as usize];
+        let rect = WICRect { X: src.x, Y: src.y, Width: src.w, Height: src.h };
+        unsafe { source.CopyPixels(&rect, stride, &mut pixels) }.map_err(unreadable)?;
+        let flat = composite(src.w, src.h, pixels, bg);
+        Ok(if orientation == Orientation::UPRIGHT { flat } else { orientation.apply(&flat) })
+    }
+
+    fn decode(&mut self, max: Size, bg: Color) -> Result<Bitmap, String> {
+        // Scale in stored orientation, then turn the (small) result upright.
+        let target = self.orientation.displayed(fit_within(self.size(), max));
+        let (w, h) = (target.width as u32, target.height as u32);
+        let stride = w * 4;
+        let mut pixels = vec![0u8; (stride * h) as usize];
+        unsafe {
+            let scaler = self.factory.CreateBitmapScaler().map_err(unreadable)?;
+            scaler.Initialize(&self.frame, w, h, WICBitmapInterpolationModeFant).map_err(unreadable)?;
+            let conv = self.factory.CreateFormatConverter().map_err(unreadable)?;
+            conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)
+                .map_err(unreadable)?;
+            let hint = self.codec_hint;
+            conv.CopyPixels(std::ptr::null(), stride, &mut pixels).map_err(|e| hint.map_or_else(|| unreadable(e), str::to_string))?;
+        }
+        let flat = composite(target.width, target.height, pixels, bg);
+        Ok(if self.orientation == Orientation::UPRIGHT { flat } else { self.orientation.apply(&flat) })
+    }
+}

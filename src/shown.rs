@@ -1,0 +1,189 @@
+//! The shown file: the file a Preview is on, its document, and whether it is pinned.
+//!
+//! The Viewer turns window messages into calls here and does the Windows side itself (the
+//! Viewer mutex, telling the Helper, watching the file, timers, raising the window). This
+//! module owns the rules: what a swap, a reload, a pin and an unpin do to the document, and
+//! what a pinned window ignores.
+//!
+//! Every open goes through [`ShownFile::open_doc`], so the copy-vs-map choice comes from one
+//! place: a pinned window reads files of up to [`documents::COPY_LIMIT`] into memory, so the
+//! user's editor can still save them in place.
+
+use std::path::{Path, PathBuf};
+
+use crate::{
+    documents::{self, file_card, Document, OpenContext},
+    handover::{self, Unpin},
+    preview::Preview,
+};
+
+pub struct ShownFile {
+    preview: Preview,
+    path: PathBuf,
+    title: String,
+    ctx: OpenContext,
+    pinned: bool,
+    /// Files shown in this Preview so far.
+    previews: u32,
+}
+
+/// What pinning did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pin {
+    /// [`handover::MAX_PINNED`] windows are pinned already: nothing changed.
+    Refused,
+    /// Pinned. `reloaded`: the file was mapped, so it was opened again as a copy (the window
+    /// repaints, at the same position).
+    Pinned { reloaded: bool },
+}
+
+impl ShownFile {
+    /// Opens `path` for a new Preview. `failed`: the last Viewer died on this file, so show a
+    /// card saying so instead of trying it again.
+    pub fn open(path: &Path, ctx: OpenContext, failed: bool) -> Self {
+        let mut ctx = ctx;
+        ctx.copy_files = false;
+        let doc = if failed { file_card::couldnt_preview(path) } else { Self::open_doc(path, &ctx) };
+        ShownFile {
+            preview: Preview::new(doc),
+            path: path.to_path_buf(),
+            title: title_of(path),
+            ctx,
+            pinned: false,
+            previews: 1,
+        }
+    }
+
+    fn open_doc(path: &Path, ctx: &OpenContext) -> Box<dyn Document> {
+        ctx.mapped.set(false);
+        documents::open(path, ctx)
+    }
+
+    pub fn preview(&self) -> &Preview {
+        &self.preview
+    }
+
+    pub fn preview_mut(&mut self) -> &mut Preview {
+        &mut self.preview
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The file's name.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The window's title bar text.
+    pub fn window_title(&self) -> String {
+        let pin = if self.pinned { "Pinned: " } else { "" };
+        format!("{pin}{} - qlite", self.title)
+    }
+
+    pub fn pinned(&self) -> bool {
+        self.pinned
+    }
+
+    pub fn previews(&self) -> u32 {
+        self.previews
+    }
+
+    /// A hand-over: shows `path` instead, at the top. A pinned window keeps its file and
+    /// returns false.
+    pub fn swap(&mut self, path: &Path) -> bool {
+        if self.pinned {
+            return false;
+        }
+        let doc = Self::open_doc(path, &self.ctx);
+        self.preview.swap(doc);
+        self.previews += 1;
+        self.title = title_of(path);
+        self.path = path.to_path_buf();
+        true
+    }
+
+    /// Opens the file again, keeping the scroll position and zoom (F5, or a pinned window's file
+    /// was saved). A file that is gone shows a card saying it was moved or deleted.
+    /// A workbook stays on the sheet it was on: the sheet of the same name, or else the same
+    /// place in the list.
+    pub fn reload(&mut self) {
+        let doc = self.preview.document();
+        let tab = doc.tabs().get(doc.active_tab()).cloned().map(|name| (name, doc.active_tab()));
+        // Dropped first: a reload never holds two copies of the document at once.
+        self.preview.reload(file_card::open(&self.path, Some("Reloading")));
+        let doc = if self.path.exists() {
+            Self::open_doc(&self.path, &self.ctx)
+        } else {
+            self.ctx.mapped.set(false);
+            file_card::moved_or_deleted(&self.path)
+        };
+        self.preview.reload(doc);
+        if let Some((name, index)) = tab {
+            let doc = self.preview.document_mut();
+            let tabs = doc.tabs();
+            let at = tabs.iter().position(|t| *t == name).unwrap_or(index);
+            if at != doc.active_tab() && at < tabs.len() {
+                doc.select_tab(at);
+            }
+        }
+    }
+
+    /// P or Pin in the window menu, given how many other windows are pinned. From now on
+    /// files are copied, not mapped; a file mapped now is opened again that way.
+    pub fn pin(&mut self, others_pinned: usize) -> Pin {
+        if self.pinned || !handover::pin_allowed(others_pinned) {
+            return Pin::Refused;
+        }
+        self.pinned = true;
+        self.ctx.copy_files = true;
+        let reloaded = self.ctx.mapped.get();
+        if reloaded {
+            self.reload();
+        }
+        Pin::Pinned { reloaded }
+    }
+
+    /// Unpinning, given whether a live Preview is open (or opening). On [`Unpin::Close`] the
+    /// window is to close and nothing changes here; on [`Unpin::BecomeLive`] this is the live
+    /// Preview again, keeping its file until the next hand-over. The document already open
+    /// stays a copy; files opened after this are mapped.
+    pub fn unpin(&mut self, live_open: bool) -> Unpin {
+        let what = handover::unpin(live_open);
+        if what == Unpin::BecomeLive {
+            self.pinned = false;
+            self.ctx.copy_files = false;
+        }
+        what
+    }
+
+    /// Space closes the live Preview; a pinned window stays open (Esc or the close box close it).
+    pub fn closes_on_space(&self) -> bool {
+        !self.pinned
+    }
+
+    /// The Helper asks pinned windows whether they show `path` before starting a Preview for it.
+    pub fn shows_pinned(&self, path: &Path) -> bool {
+        self.pinned && handover::same_file(&self.path, path)
+    }
+
+    /// The file changed on disk: a pinned window reloads it once the writes settle.
+    pub fn reloads_on_change(&self) -> bool {
+        self.pinned
+    }
+
+    /// A pinned window hands its pages back to Windows when the user leaves it.
+    pub fn trims_when_inactive(&self) -> bool {
+        self.pinned
+    }
+
+    /// Only the live Preview's place is remembered; a pinned window's isn't.
+    pub fn remembers_place(&self) -> bool {
+        !self.pinned
+    }
+}
+
+fn title_of(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}

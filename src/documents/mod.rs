@@ -1,0 +1,262 @@
+//! The document layer: the seam between file formats and the window.
+//!
+//! Every format loads into a [`Document`] that answers one question: given a [`Viewport`]
+//! (window size, scroll position, zoom, DPI scale), what should be drawn? It answers with a
+//! [`Frame`]: a display list in window pixels, the content's full extent and its scroll steps.
+//! The Win32 window only paints what the frame holds, so everything here except the PDF
+//! document (pdfium) is plain Rust and is tested on Linux through this interface.
+//!
+//! # Adding a format
+//!
+//! Each format lives in its own module in this directory and exports one [`Format`] constant:
+//! its name, the extensions it claims and its `open` function. Implement the module, fill in
+//! its `EXTENSIONS`, and add it to the registry below. Its name is also the switch in the
+//! settings file: add it to `settings::TYPES` and `settings::DEFAULT_FILE` (a test in
+//! `tests/settings.rs` fails until you do).
+//! A format whose `extensions` is empty is not yet implemented: its files get a File card.
+//! Tests go in `tests/<format>_document.rs`, generating their inputs (see `tests/support`).
+
+mod frame;
+mod tabs;
+mod view;
+
+pub use frame::{Align, Bitmap, Color, Family, FixedMeasure, Frame, Item, Measure, Rect, TextStyle, Wrapped};
+pub use tabs::{view_with_tabs, TabStrip};
+pub use select::Selectable;
+pub use view::{Nav, Size, Steps, ViewMode, Viewport, MAX_ZOOM, MIN_ZOOM, ZOOM_STEP};
+
+use std::path::{Path, PathBuf};
+use std::cell::Cell;
+
+pub mod archive;
+pub mod calendar;
+pub mod cards;
+pub mod codec;
+pub mod contact;
+pub mod csv;
+pub mod doc;
+pub mod docx;
+pub mod file_card;
+pub mod flow;
+pub mod folder;
+pub mod grid;
+pub mod image;
+pub mod mail;
+pub mod markdown;
+pub mod odt;
+pub mod ooxml;
+pub mod page_stack;
+#[cfg(windows)]
+pub mod pdf;
+pub mod platform;
+pub mod ppt;
+pub mod pptx;
+pub mod rich;
+pub mod rtf;
+pub mod row_index;
+pub mod select;
+pub mod sheet;
+pub mod syntax;
+pub mod text;
+pub mod toggle;
+pub mod vtext;
+pub mod wrap;
+
+/// The registry: every format, in the order they are tried. One line per format.
+static FORMATS: &[Format] = &[
+    #[cfg(windows)]
+    pdf::FORMAT,
+    sheet::FORMAT,
+    csv::FORMAT,
+    markdown::FORMAT,
+    text::FORMAT,
+    image::FORMAT,
+    docx::FORMAT,
+    doc::FORMAT,
+    rtf::FORMAT,
+    odt::FORMAT,
+    pptx::FORMAT,
+    ppt::FORMAT,
+    mail::FORMAT,
+    archive::FORMAT,
+    calendar::FORMAT,
+    contact::FORMAT,
+    folder::FORMAT,
+];
+
+/// A loaded file, ready to be viewed.
+pub trait Document {
+    /// Short stable name of the format ("sheet", "pdf", "file-card"...), for tracing and tests.
+    fn kind(&self) -> &'static str;
+
+    /// What is visible in `vp`. Called on every paint, so it should only lay out and decode
+    /// what falls inside the viewport (caching is the document's business, hence `&mut`).
+    /// `vp` may be scrolled past the end; the window clamps it with the returned extent.
+    fn view(&mut self, vp: &Viewport, measure: &dyn Measure) -> Frame;
+
+    /// Tabs to offer above the content (a workbook's sheets). Empty means no tab strip.
+    fn tabs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Index into [`tabs`](Self::tabs) of the tab being shown.
+    fn active_tab(&self) -> usize {
+        0
+    }
+
+    /// Switch to another tab. Returns false if the document has no such tab or cannot switch.
+    fn select_tab(&mut self, _index: usize) -> bool {
+        false
+    }
+
+    /// A click at window point (`x`, `y`) in `vp`, outside any tab strip. Returns where to
+    /// scroll to if the click was on something that moves the view (an email's attachment name).
+    fn click(&mut self, _vp: &Viewport, _measure: &dyn Measure, _x: i32, _y: i32) -> Option<Viewport> {
+        None
+    }
+
+    /// What the user can select and copy in it: its text (the default), a grid's cells, or
+    /// nothing. The Preview holds the selection (see [`select`]); the document only says this.
+    fn selectable(&mut self) -> Selectable<'_> {
+        Selectable::Text
+    }
+
+    /// True while the document has more to load near the viewport (an email's attachments):
+    /// the window paints again soon, and each paint loads a little more.
+    fn busy(&self) -> bool {
+        false
+    }
+
+    /// True if the document shows only part of the file because of a cap (a sheet past its row
+    /// limit), so a container can say so.
+    fn capped(&self) -> bool {
+        false
+    }
+
+    /// The settings key for this document's Fill/Fit choice ("pdf", "pptx", "tiff", "image"),
+    /// or `None` if it has no such choice and the Preview shows no toggle. It honours
+    /// [`Viewport::mode`] only when this is `Some`.
+    fn view_key(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// For a stack of pages: the page at the top of the window in `vp` (the last one whose
+    /// top is at or above the window's top). `None` for other documents.
+    fn page_at(&self, _vp: &Viewport) -> Option<usize> {
+        None
+    }
+
+    /// For a stack of pages: the scroll position that puts page `page` at the top of the
+    /// window in `vp`'s mode and zoom (its margin showing above it). `None` past the last page.
+    fn page_scroll(&self, _vp: &Viewport, _page: usize) -> Option<i32> {
+        None
+    }
+}
+
+/// Settings a document needs when it opens. Filled from the settings file by the Viewer.
+#[derive(Clone, Debug)]
+pub struct OpenContext {
+    /// Sheet/grid caps.
+    pub max_rows: usize,
+    pub max_cols: usize,
+    /// pdfium.dll to load; `None` = next to the exe.
+    pub pdfium: Option<PathBuf>,
+    /// Render Markdown; off, .md files show as plain text.
+    pub markdown: bool,
+    /// Read files of up to [`COPY_LIMIT`] into memory instead of mapping them. Set while the
+    /// Preview is pinned: a mapped view stops the user's editor from saving the file in place
+    /// (Windows refuses to truncate a file with a mapped section open), and a pinned window is
+    /// usually on a file being worked on.
+    pub copy_files: bool,
+    /// Set by [`map_file`] whenever it maps a file rather than copying it. The shown file
+    /// clears it before each open and checks it after pinning.
+    pub mapped: Cell<bool>,
+    /// Set for documents shown inside another (an email's attachments): a CSV shows at most
+    /// this many rows, says so through [`Document::capped`], and stops there. Sheets are
+    /// capped by `max_rows`, which the outer document lowers to the same number.
+    pub embedded_rows: Option<usize>,
+}
+
+impl Default for OpenContext {
+    fn default() -> Self {
+        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, markdown: true, copy_files: false, mapped: Cell::new(false), embedded_rows: None }
+    }
+}
+
+pub type OpenFn = fn(&Path, &OpenContext) -> Result<Box<dyn Document>, String>;
+
+/// Files larger than this are mapped even while pinned: copying them would cost their whole
+/// size in RAM.
+pub const COPY_LIMIT: u64 = 32 * 1024 * 1024;
+
+/// A read-only view of the whole file: mapped, or (with [`OpenContext::copy_files`] on, for
+/// files up to [`COPY_LIMIT`]) read into anonymous memory that holds nothing open on the file.
+pub fn map_file(file: &std::fs::File, ctx: &OpenContext) -> std::io::Result<memmap2::Mmap> {
+    use std::io::{Read, Seek};
+    let len = file.metadata()?.len();
+    if ctx.copy_files && len > 0 && len <= COPY_LIMIT {
+        let mut copy = memmap2::MmapMut::map_anon(len as usize)?;
+        let mut f = file;
+        f.seek(std::io::SeekFrom::Start(0))?;
+        f.read_exact(&mut copy[..])?;
+        return copy.make_read_only();
+    }
+    ctx.mapped.set(true);
+    // SAFETY: as at every call site before: the file may change under the map; the
+    // documents only read it and treat the bytes as untrusted.
+    unsafe { memmap2::Mmap::map(file) }
+}
+
+/// One entry in the registry.
+pub struct Format {
+    pub name: &'static str,
+    /// Lower-case extensions without the dot.
+    pub extensions: &'static [&'static str],
+    /// True for the format that previews folders.
+    pub folders: bool,
+    /// Loads the file. An `Err` is shown to the user on a File card.
+    pub open: OpenFn,
+}
+
+pub fn formats() -> &'static [Format] {
+    FORMATS
+}
+
+fn extension(path: &Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// The format that would preview `path`, if any.
+pub fn format_for(path: &Path) -> Option<&'static Format> {
+    if path.is_dir() {
+        return FORMATS.iter().find(|f| f.folders);
+    }
+    let ext = extension(path);
+    if ext.is_empty() {
+        return None;
+    }
+    FORMATS.iter().find(|f| f.extensions.contains(&ext.as_str()))
+}
+
+/// The type name settings switch on and off: the format's name, or `other` for files
+/// that would get a File card.
+pub fn type_of(path: &Path) -> &'static str {
+    if path.is_dir() {
+        return "folder";
+    }
+    format_for(path).map_or("other", |f| f.name)
+}
+
+/// True if `path` gets a real preview rather than a File card.
+pub fn handles(path: &Path) -> bool {
+    format_for(path).is_some()
+}
+
+/// Opens `path` with its format. Never fails: anything that cannot be previewed (unknown
+/// type, missing, locked, corrupt) comes back as a File card saying why.
+pub fn open(path: &Path, ctx: &OpenContext) -> Box<dyn Document> {
+    match format_for(path) {
+        Some(f) => (f.open)(path, ctx).unwrap_or_else(|reason| file_card::open(path, Some(&reason))),
+        None => file_card::open(path, None),
+    }
+}

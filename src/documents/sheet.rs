@@ -1,0 +1,532 @@
+//! Spreadsheets (xlsx/xlsm/xlsb/xls/ods) via calamine: every visible sheet is a tab (hidden
+//! ones are left out, as in Excel), only the active one is read, capped, showing the values last saved (no recalculation) in each cell's
+//! number format where the reader exposes it (xlsx/xlsm), otherwise General. xlsx/xlsm also
+//! keep the sheet's column widths and row heights, hidden rows and columns included.
+//!
+//! xlsx/xlsm/xlsb are streamed cell by cell and reading stops at the row cap. Only the first
+//! [`FIRST_ROWS`] rows are read before the first paint; the rest, up to the cap, are read on
+//! a background thread and taken over when they are ready (or waited for when the user
+//! scrolls past the first rows before then). calamine reads
+//! xls and ods whole (every sheet, uncapped) when they open, so those are refused beyond
+//! [`MAX_WHOLE_READ`] to keep the Viewer inside its RAM budget.
+
+mod cond;
+mod numfmt;
+mod xlsx_formats;
+
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::BufReader,
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver},
+};
+
+use calamine::{
+    open_workbook, open_workbook_auto, Cell, Data, DataRef, ExcelDateTime, ExcelDateTimeType, Reader, Xlsb, Xlsx,
+};
+
+use super::grid::{self, Axis, CellStyle, CondLook, GridCell, GridSource, Merge, Run, VAlign};
+use super::{Align, Color, Document, Format, Frame, Measure, OpenContext, Selectable, Viewport};
+use numfmt::NumFmt;
+use xlsx_formats::Xf;
+
+pub const EXTENSIONS: &[&str] = &["xlsx", "xlsm", "xlsb", "xls", "ods"];
+
+/// Excel shows built-in dates in the user's short date: see [`numfmt::set_date_locale`].
+pub use numfmt::set_date_locale;
+
+pub const FORMAT: Format = Format { name: "sheet", extensions: EXTENSIONS, folders: false, open };
+
+pub struct SheetDocument {
+    path: PathBuf,
+    max_rows: usize,
+    max_cols: usize,
+    sheets: Vec<String>,
+    active: usize,
+    cells: Cells,
+}
+
+/// Rows read before the first paint: a few screens, so a big sheet shows straight away.
+pub const FIRST_ROWS: usize = 200;
+
+/// The capped, formatted cells of the active sheet, row-major from A1.
+/// One cell's shown text and how it sits.
+/// Packed to 32 bytes: a capped sheet holds up to hundreds of thousands of these.
+struct CellText {
+    text: String,
+    /// Alignment and flags, see [`CellText::pack`].
+    bits: u8,
+    indent: u8,
+    angle: i8,
+    /// From the number format (`[Red]`).
+    color: Option<Color>,
+}
+
+const _: () = assert!(std::mem::size_of::<CellText>() == 32);
+
+const WRAP: u8 = 1 << 4;
+const SHRINK: u8 = 1 << 5;
+const NUMBER: u8 = 1 << 6;
+
+impl CellText {
+    fn pack(align: Align, valign: VAlign, flags: u8) -> u8 {
+        let a = match align {
+            Align::Left => 0,
+            Align::Center => 1,
+            Align::Right => 2,
+        };
+        let v = match valign {
+            VAlign::Bottom => 0,
+            VAlign::Center => 1,
+            VAlign::Top => 2,
+        };
+        a | v << 2 | flags
+    }
+    fn align(&self) -> Align {
+        match self.bits & 3 {
+            1 => Align::Center,
+            2 => Align::Right,
+            _ => Align::Left,
+        }
+    }
+    fn valign(&self) -> VAlign {
+        match self.bits >> 2 & 3 {
+            1 => VAlign::Center,
+            2 => VAlign::Top,
+            _ => VAlign::Bottom,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Cells {
+    rows: Vec<Vec<Option<CellText>>>,
+    cols: usize,
+    merges: Vec<Merge>,
+    /// Rows and columns frozen at the top and left.
+    frozen: (usize, usize),
+    /// Cells whose text mixes fonts, with its runs.
+    rich: HashMap<(u32, u32), Box<[Run]>>,
+    /// Colour-scale fills and data bars.
+    cond: HashMap<(u32, u32), CondLook>,
+    /// Each cell's style index by row then column, and each style's fill, font and borders;
+    /// both empty when no style has any.
+    cell_xf: Vec<Vec<u16>>,
+    looks: Vec<Option<CellStyle>>,
+    /// Column widths and row heights; `None` for the grid's defaults (formats that do not
+    /// say, or a package that could not be read for them).
+    layout: Option<(Axis, Axis)>,
+    /// The same sheet read up to the cap, while a background thread is still reading it.
+    rest: Option<Receiver<Cells>>,
+}
+
+impl Cells {
+    fn put(&mut self, row: usize, col: usize, cell: CellText) {
+        if cell.text.is_empty() {
+            return;
+        }
+        if self.rows.len() <= row {
+            self.rows.resize_with(row + 1, Vec::new);
+        }
+        let r = &mut self.rows[row];
+        if r.len() <= col {
+            r.resize_with(col + 1, || None);
+        }
+        r[col] = Some(cell);
+        self.cols = self.cols.max(col + 1);
+    }
+}
+
+impl Cells {
+    /// Swaps in the rows read in the background, if they are ready, or with `wait`, once they
+    /// are. A failed read keeps what is here.
+    fn take_rest(&mut self, wait: bool) {
+        let Some(rest) = &self.rest else { return };
+        let got = if wait { rest.recv().ok() } else { rest.try_recv().ok() };
+        if let Some(cells) = got {
+            *self = cells;
+        } else if wait {
+            self.rest = None;
+        }
+    }
+}
+
+impl GridSource for Cells {
+    fn settle(&mut self) {
+        // Copy everything up to the cap, not just the rows read before the first paint.
+        self.take_rest(true);
+    }
+    fn rows(&self) -> usize {
+        self.rows.len()
+    }
+    fn cols(&self) -> usize {
+        self.cols
+    }
+    fn cell(&mut self, row: usize, col: usize) -> Option<GridCell<'_>> {
+        let c = self.rows.get(row)?.get(col)?.as_ref()?;
+        Some(GridCell {
+            text: &c.text,
+            align: c.align(),
+            valign: c.valign(),
+            wrap: c.bits & WRAP != 0,
+            color: c.color,
+            indent: c.indent,
+            angle: c.angle,
+            shrink: c.bits & SHRINK != 0,
+            number: c.bits & NUMBER != 0,
+        })
+    }
+    fn col_axis(&self) -> &Axis {
+        match &self.layout {
+            Some((cols, _)) => cols,
+            None => &grid::DEFAULT_COLS,
+        }
+    }
+    fn row_axis(&self) -> &Axis {
+        match &self.layout {
+            Some((_, rows)) => rows,
+            None => &grid::DEFAULT_ROWS,
+        }
+    }
+    fn merges(&self) -> &[Merge] {
+        &self.merges
+    }
+    fn style(&self, row: usize, col: usize) -> Option<&CellStyle> {
+        let i = *self.cell_xf.get(row)?.get(col)?;
+        self.looks.get(i as usize)?.as_ref()
+    }
+    fn frozen(&self) -> (usize, usize) {
+        self.frozen
+    }
+    fn cond(&self, row: usize, col: usize) -> Option<CondLook> {
+        if self.cond.is_empty() {
+            return None;
+        }
+        self.cond.get(&(row as u32, col as u32)).copied()
+    }
+    fn runs(&self, row: usize, col: usize) -> Option<&[Run]> {
+        if self.rich.is_empty() {
+            return None;
+        }
+        self.rich.get(&(row as u32, col as u32)).map(|r| &r[..])
+    }
+}
+
+/// Sheet XML read past the first rows, before the first paint, looking for merged cells
+/// (which Excel stores after all the rows). A sheet longer than this shows its merges once
+/// the background read of the rest gets there.
+const FIRST_MERGE_BUDGET: u64 = 2 << 20;
+
+/// Largest xls or ods file read: calamine loads those whole, so a bigger one could take the
+/// Viewer far past its RAM budget. Bigger ones get a File card.
+pub const MAX_WHOLE_READ: u64 = 5 << 20;
+
+fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+    let (sheets, cells) = load_first(path, None, ctx.max_rows, ctx.max_cols)?;
+    Ok(Box::new(SheetDocument {
+        path: path.to_path_buf(),
+        max_rows: ctx.max_rows,
+        max_cols: ctx.max_cols,
+        sheets,
+        active: 0,
+        cells,
+    }))
+}
+
+/// [`load`] for the first paint: up to [`FIRST_ROWS`] rows now and, if the sheet may go on
+/// past them, the rest (up to `max_rows`) from a background thread.
+/// Sheet names, and the first rows with the rest of the rows still being read (if any) in
+/// [`Cells::rest`].
+type FirstLoad = (Vec<String>, Cells);
+
+fn load_first(path: &Path, name: Option<&str>, max_rows: usize, max_cols: usize) -> Result<FirstLoad, String> {
+    if max_rows <= FIRST_ROWS || matches!(kind(path), Kind::Whole) {
+        return load(path, name, max_rows, max_cols, u64::MAX);
+    }
+    let (sheets, mut cells) = load(path, name, FIRST_ROWS, max_cols, FIRST_MERGE_BUDGET)?;
+    if cells.rows.len() < FIRST_ROWS {
+        return Ok((sheets, cells));
+    }
+    let name = name.map(str::to_string).or_else(|| sheets.first().cloned());
+    let (tx, rx) = mpsc::channel();
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        if let Ok((_, cells)) = load(&path, name.as_deref(), max_rows, max_cols, u64::MAX) {
+            // The document may have gone (another file, another tab): nobody to tell.
+            let _ = tx.send(cells);
+        }
+    });
+    cells.rest = Some(rx);
+    Ok((sheets, cells))
+}
+
+/// How calamine reads a workbook.
+enum Kind {
+    /// Cell by cell, with each cell's number format (xlsx, xlsm).
+    Xlsx,
+    /// Cell by cell (xlsb).
+    Xlsb,
+    /// The whole workbook at once (xls, ods).
+    Whole,
+}
+
+fn kind(path: &Path) -> Kind {
+    match super::extension(path).as_str() {
+        "xlsx" | "xlsm" => Kind::Xlsx,
+        "xlsb" => Kind::Xlsb,
+        _ => Kind::Whole,
+    }
+}
+
+/// Opens the workbook once and reads sheet `name` (the first sheet if `None`), keeping at
+/// most `max_rows` by `max_cols` cells from A1. Returns every sheet's name too.
+/// Up to `merge_budget` bytes of sheet XML past the cap are read looking for merged cells.
+fn load(
+    path: &Path,
+    name: Option<&str>,
+    max_rows: usize,
+    max_cols: usize,
+    merge_budget: u64,
+) -> Result<(Vec<String>, Cells), String> {
+    fn pick(sheets: &[String], name: Option<&str>) -> Result<String, String> {
+        name.or(sheets.first().map(String::as_str)).map(str::to_string).ok_or_else(|| "Workbook has no sheets".to_string())
+    }
+    /// The sheets Excel shows as tabs: all but the hidden ones (all, if every one is hidden).
+    fn visible(meta: &[calamine::Sheet]) -> Vec<String> {
+        let shown: Vec<String> =
+            meta.iter().filter(|s| s.visible == calamine::SheetVisible::Visible).map(|s| s.name.clone()).collect();
+        if shown.is_empty() {
+            meta.iter().map(|s| s.name.clone()).collect()
+        } else {
+            shown
+        }
+    }
+    match kind(path) {
+        Kind::Xlsx => {
+            let mut wb: Xlsx<BufReader<File>> = open_workbook(path).map_err(|e: calamine::XlsxError| e.to_string())?;
+            let sheets = visible(wb.sheets_metadata());
+            let name = pick(&sheets, name)?;
+            let formats = xlsx_formats::read(path, &name, max_rows, max_cols, merge_budget);
+            let mut reader = wb.worksheet_cells_reader(&name).map_err(|e| e.to_string())?;
+            // Numbers in cells that colour scales and data bars cover, for working out their looks.
+            let ranges: Vec<Merge> = formats.iter().flat_map(|f| f.cond.iter().flat_map(|c| c.ranges.iter().copied())).collect();
+            let mut values: HashMap<(u32, u32), f64> = HashMap::new();
+            let mut cells = stream(
+                || reader.next_cell().map_err(|e| e.to_string()),
+                max_rows,
+                max_cols,
+                |r, c| formats.as_ref().and_then(|f| f.xf(r, c).map(|x| (x, f.date1904))),
+                |r, c, v| {
+                    if !ranges.is_empty() && ranges.iter().any(|m| m.contains(r as usize, c as usize)) {
+                        let n = match v {
+                            DataRef::Int(i) => Some(*i as f64),
+                            DataRef::Float(x) => Some(*x),
+                            DataRef::DateTime(d) => Some(d.as_f64()),
+                            _ => None,
+                        };
+                        if let Some(n) = n.filter(|n| n.is_finite()) {
+                            values.insert((r, c), n);
+                        }
+                    }
+                },
+            )?;
+            if let Some(f) = formats {
+                cells.layout = Some((f.cols, f.rows));
+                cells.merges = f.merges.unwrap_or_default();
+                cells.frozen = (f.frozen.0 as usize, f.frozen.1 as usize);
+                cells.rich = f.rich;
+                cells.cond = cond::looks(&f.cond, &values);
+                if f.xfs.iter().any(|x| x.look.is_some()) {
+                    cells.looks = f.xfs.iter().map(|x| x.look).collect();
+                    cells.cell_xf = f.cell_xf;
+                }
+            }
+            Ok((sheets, cells))
+        }
+        Kind::Xlsb => {
+            let mut wb: Xlsb<BufReader<File>> = open_workbook(path).map_err(|e: calamine::XlsbError| e.to_string())?;
+            let sheets = visible(wb.sheets_metadata());
+            let name = pick(&sheets, name)?;
+            let mut reader = wb.worksheet_cells_reader(&name).map_err(|e| e.to_string())?;
+            let cells = stream(|| reader.next_cell().map_err(|e| e.to_string()), max_rows, max_cols, |_, _| None, |_, _, _| {})?;
+            Ok((sheets, cells))
+        }
+        Kind::Whole => {
+            let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+            if size > MAX_WHOLE_READ {
+                return Err("This workbook is too large to preview".to_string());
+            }
+            let mut wb = open_workbook_auto(path).map_err(|e| e.to_string())?;
+            let sheets = visible(wb.sheets_metadata());
+            let name = pick(&sheets, name)?;
+            let range = wb.worksheet_range(&name).map_err(|e| e.to_string())?;
+            let mut cells = Cells::default();
+            let (r0, c0) = range.start().unwrap_or((0, 0));
+            for (r, c, v) in range.used_cells() {
+                let (r, c) = (r0 as usize + r, c0 as usize + c);
+                if r < max_rows && c < max_cols {
+                    cells.put(r, c, display(&data_ref(v), None));
+                }
+            }
+            Ok((sheets, cells))
+        }
+    }
+}
+
+/// Reads cells in row order from `next` until the row cap, formatting each with `format_of`.
+fn stream<'a, 'f>(
+    mut next: impl FnMut() -> Result<Option<Cell<DataRef<'a>>>, String>,
+    max_rows: usize,
+    max_cols: usize,
+    format_of: impl Fn(u32, u32) -> Option<(&'f Xf, bool)>,
+    mut seen: impl FnMut(u32, u32, &DataRef),
+) -> Result<Cells, String> {
+    let mut cells = Cells::default();
+    while let Some(cell) = next()? {
+        let (r, c) = cell.get_position();
+        if r as usize >= max_rows {
+            break;
+        }
+        if (c as usize) < max_cols {
+            seen(r, c, cell.get_value());
+            cells.put(r as usize, c as usize, display(cell.get_value(), format_of(r, c)));
+        }
+    }
+    Ok(cells)
+}
+
+fn data_ref(v: &Data) -> DataRef<'_> {
+    match v {
+        Data::Int(i) => DataRef::Int(*i),
+        Data::Float(x) => DataRef::Float(*x),
+        Data::String(s) => DataRef::SharedString(s),
+        Data::Bool(b) => DataRef::Bool(*b),
+        Data::DateTime(d) => DataRef::DateTime(*d),
+        Data::DateTimeIso(s) => DataRef::DateTimeIso(s.clone()),
+        Data::DurationIso(s) => DataRef::DurationIso(s.clone()),
+        Data::Error(e) => DataRef::Error(e.clone()),
+        Data::Empty => DataRef::Empty,
+    }
+}
+
+/// What Excel shows for a saved value in a cell of style `xf`, and where in the cell.
+fn display(v: &DataRef, xf: Option<(&Xf, bool)>) -> CellText {
+    let fmt = xf.and_then(|(x, date1904)| Some((x.fmt.as_deref()?, date1904)));
+    let (text, align, color) = shown(v, fmt);
+    let number = matches!(v, DataRef::Int(_) | DataRef::Float(_) | DataRef::DateTime(_));
+    let mut flags = if number { NUMBER } else { 0 };
+    let (align, valign, indent, angle) = match xf {
+        Some((x, _)) => {
+            flags |= if x.wrap { WRAP } else { 0 } | if x.shrink { SHRINK } else { 0 };
+            (x.halign.unwrap_or(align), x.valign, x.indent, x.angle)
+        }
+        None => (align, VAlign::Bottom, 0, 0),
+    };
+    CellText { text, bits: CellText::pack(align, valign, flags), indent, angle, color }
+}
+
+/// The text Excel shows for a saved value, where General alignment puts it (numbers right,
+/// text left, booleans and errors centred) and the colour its number format gives it.
+fn shown(v: &DataRef, fmt: Option<(&NumFmt, bool)>) -> (String, Align, Option<Color>) {
+    let number = |x: f64| match fmt {
+        Some((f, date1904)) => f.format_colored(x, date1904),
+        None => (numfmt::general(x), None),
+    };
+    let plain = |(text, align): (String, Align)| (text, align, None);
+    match v {
+        DataRef::Int(i) => {
+            let (t, c) = number(*i as f64);
+            (t, Align::Right, c)
+        }
+        DataRef::Float(x) => {
+            let (t, c) = number(*x);
+            (t, Align::Right, c)
+        }
+        _ => plain(shown_other(v, fmt)),
+    }
+}
+
+/// [`shown`] for anything but a plain number.
+fn shown_other(v: &DataRef, fmt: Option<(&NumFmt, bool)>) -> (String, Align) {
+    match v {
+        DataRef::Empty => (String::new(), Align::Left),
+        DataRef::String(s) => (s.clone(), Align::Left),
+        DataRef::SharedString(s) => (s.to_string(), Align::Left),
+        DataRef::Int(i) => (numfmt::general(*i as f64), Align::Right),
+        DataRef::Float(x) => (numfmt::general(*x), Align::Right),
+        DataRef::DateTime(dt) => {
+            let text = match fmt {
+                Some((f, date1904)) => f.format(dt.as_f64(), date1904),
+                None => default_datetime(dt),
+            };
+            (text, Align::Right)
+        }
+        DataRef::DateTimeIso(s) | DataRef::DurationIso(s) => (s.replace('T', " "), Align::Right),
+        DataRef::Bool(b) => ((if *b { "TRUE" } else { "FALSE" }).to_string(), Align::Center),
+        DataRef::Error(e) => (e.to_string(), Align::Center),
+    }
+}
+
+/// A date or time from a reader that says only that a cell is one (xls, xlsb): Excel's usual
+/// short date, time, or both; elapsed time for durations.
+fn default_datetime(dt: &ExcelDateTime) -> String {
+    let v = dt.as_f64();
+    let date1904 = *dt == ExcelDateTime::new(v, ExcelDateTimeType::DateTime, true)
+        || *dt == ExcelDateTime::new(v, ExcelDateTimeType::TimeDelta, true);
+    let duration = *dt == ExcelDateTime::new(v, ExcelDateTimeType::TimeDelta, date1904);
+    let code = if duration {
+        "[h]:mm:ss".to_string()
+    } else if v < 1.0 {
+        "h:mm:ss".to_string()
+    } else {
+        numfmt::builtin_local(if v.fract() == 0.0 { 14 } else { 22 }).unwrap_or_default()
+    };
+    NumFmt::parse(&code).format(v, date1904)
+}
+
+impl Document for SheetDocument {
+    fn selectable(&mut self) -> Selectable<'_> {
+        Selectable::Cells(&mut self.cells)
+    }
+
+    fn kind(&self) -> &'static str {
+        "sheet"
+    }
+
+    fn tabs(&self) -> Vec<String> {
+        self.sheets.clone()
+    }
+
+    fn active_tab(&self) -> usize {
+        self.active
+    }
+
+    fn capped(&self) -> bool {
+        self.cells.rows.len() >= self.max_rows
+    }
+
+    fn select_tab(&mut self, index: usize) -> bool {
+        let Some(name) = self.sheets.get(index) else { return false };
+        if index == self.active {
+            return true;
+        }
+        match load_first(&self.path, Some(name), self.max_rows, self.max_cols) {
+            Ok((_, cells)) => {
+                self.cells = cells;
+                self.active = index;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
+        if self.cells.rest.is_some() {
+            // Rows this view reaches (with a screen to spare): past what is read, wait.
+            let reach = grid::hit(&self.cells, vp, 0, vp.height * 2).0.unwrap_or(0);
+            self.cells.take_rest(reach >= self.cells.rows.len());
+        }
+        grid::view(&mut self.cells, vp, m)
+    }
+}

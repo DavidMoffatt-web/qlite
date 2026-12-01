@@ -1,0 +1,9 @@
+# `cargo test` runs on the host (Linux) target; Windows builds name the target explicitly:
+#   cargo win            -> release build of qlite.exe
+#   cargo wincheck       -> type-check the Windows build
+[alias]
+win = "build --release --target x86_64-pc-windows-gnu"
+wincheck = "check --target x86_64-pc-windows-gnu"
+
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"

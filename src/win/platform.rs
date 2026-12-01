@@ -1,0 +1,78 @@
+//! The real implementations of what the document layer asks of the OS
+//! (`qlite::documents::platform`): local time, the ANSI code page and WIC image decoding.
+
+use std::path::Path;
+
+use qlite::documents::{
+    image::Source,
+    platform::{self, CivilTime, Platform},
+    Bitmap, Color, Size,
+};
+use windows::Win32::{
+    Foundation::SYSTEMTIME,
+    Globalization::{MultiByteToWideChar, CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS},
+    System::Time::SystemTimeToTzSpecificLocalTime,
+};
+
+use super::wic;
+
+/// Hands the document layer the Windows implementations. Call before any document opens.
+pub fn install() {
+    platform::install(Platform {
+        local_time,
+        ansi_decode,
+        codepage_decode,
+        open_image,
+        decode_image,
+        spawn_photo_decoder: super::photo_child::spawn,
+        photo_decoded: super::photo_child::decoded,
+    });
+}
+
+fn local_time(utc: CivilTime) -> CivilTime {
+    let u = SYSTEMTIME {
+        wYear: utc.year as u16,
+        wMonth: utc.month as u16,
+        wDay: utc.day as u16,
+        wHour: utc.hour as u16,
+        wMinute: utc.minute as u16,
+        ..Default::default()
+    };
+    let mut l = SYSTEMTIME::default();
+    match unsafe { SystemTimeToTzSpecificLocalTime(None, &u, &mut l) } {
+        Ok(()) => CivilTime {
+            year: l.wYear as i64,
+            month: l.wMonth as u32,
+            day: l.wDay as u32,
+            hour: l.wHour as u32,
+            minute: l.wMinute as u32,
+        },
+        Err(_) => utc,
+    }
+}
+
+fn ansi_decode(bytes: &[u8]) -> String {
+    codepage_decode(CP_ACP, bytes).unwrap_or_default()
+}
+
+fn codepage_decode(cp: u32, bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    let flags = MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0);
+    let n = unsafe { MultiByteToWideChar(cp, flags, bytes, None) };
+    if n <= 0 {
+        return None;
+    }
+    let mut wide = vec![0u16; n as usize];
+    let n = unsafe { MultiByteToWideChar(cp, flags, bytes, Some(&mut wide)) };
+    Some(String::from_utf16_lossy(&wide[..n.max(0) as usize]))
+}
+
+fn open_image(path: &Path) -> Result<Box<dyn Source>, String> {
+    Ok(Box::new(wic::Image::from_file(path)?))
+}
+
+fn decode_image(bytes: &[u8], max: Size, bg: Color) -> Result<Bitmap, String> {
+    wic::Image::from_bytes(bytes)?.decode(max, bg)
+}

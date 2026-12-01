@@ -1,0 +1,293 @@
+//! Paints a document [`Frame`] with GDI, and measures text for the document layer.
+
+use std::{cell::{Cell, RefCell}, collections::HashMap, time::Instant};
+
+use qlite::documents::{Align, Color, Family, Frame, Item, Measure, Rect, TextStyle};
+use windows::{
+    core::{w, PCWSTR},
+    Win32::{
+        Foundation::{COLORREF, RECT, SIZE},
+        Graphics::Gdi::*,
+    },
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct FontKey {
+    size: i32,
+    family: Family,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+    angle: i16,
+}
+
+/// Fonts created on demand and kept for the life of the Viewer, plus a memory DC for measuring.
+pub struct Gdi {
+    fonts: RefCell<HashMap<FontKey, HFONT>>,
+    mdc: HDC,
+    /// Fonts created so far (debug mode reports how many each paint added).
+    pub fonts_created: Cell<u32>,
+}
+
+/// Where one paint's time went, for debug mode.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PaintStats {
+    pub fill_ms: f64,
+    pub text_ms: f64,
+    pub bitmap_ms: f64,
+    pub texts: u32,
+    pub fonts_created: u32,
+}
+
+impl Gdi {
+    pub fn new() -> Self {
+        Gdi { fonts: RefCell::new(HashMap::new()), mdc: unsafe { CreateCompatibleDC(None) }, fonts_created: Cell::new(0) }
+    }
+
+    fn font(&self, s: &TextStyle) -> HFONT {
+        let key = FontKey {
+            size: s.size,
+            family: s.family,
+            bold: s.bold,
+            italic: s.italic,
+            underline: s.underline,
+            strike: s.strike,
+            angle: s.angle,
+        };
+        *self.fonts.borrow_mut().entry(key).or_insert_with(|| unsafe {
+            self.fonts_created.set(self.fonts_created.get() + 1);
+            let face = match s.family {
+                Family::Sans => w!("Segoe UI"),
+                Family::Serif => w!("Cambria"),
+                Family::Mono => w!("Consolas"),
+            };
+            CreateFontW(
+                -s.size.max(1),
+                0,
+                s.angle as i32 * 10,
+                s.angle as i32 * 10,
+                if s.bold { FW_BOLD.0 as i32 } else { FW_NORMAL.0 as i32 },
+                s.italic as u32,
+                s.underline as u32,
+                s.strike as u32,
+                DEFAULT_CHARSET.0 as u32,
+                OUT_DEFAULT_PRECIS.0 as u32,
+                CLIP_DEFAULT_PRECIS.0 as u32,
+                CLEARTYPE_QUALITY.0 as u32,
+                0,
+                face,
+            )
+        })
+    }
+
+    fn extent(&self, hdc: HDC, text: &[u16], s: &TextStyle) -> SIZE {
+        let mut sz = SIZE::default();
+        unsafe {
+            let old = SelectObject(hdc, self.font(s));
+            let _ = GetTextExtentPoint32W(hdc, text, &mut sz);
+            SelectObject(hdc, old);
+        }
+        sz
+    }
+}
+
+impl Drop for Gdi {
+    fn drop(&mut self) {
+        unsafe {
+            for f in self.fonts.borrow().values() {
+                let _ = DeleteObject(*f);
+            }
+            let _ = DeleteDC(self.mdc);
+        }
+    }
+}
+
+impl Measure for Gdi {
+    fn text_width(&self, text: &str, style: &TextStyle) -> i32 {
+        let t: Vec<u16> = text.encode_utf16().collect();
+        self.extent(self.mdc, &t, style).cx
+    }
+    fn line_height(&self, style: &TextStyle) -> i32 {
+        let mut tm = TEXTMETRICW::default();
+        unsafe {
+            let old = SelectObject(self.mdc, self.font(style));
+            let _ = GetTextMetricsW(self.mdc, &mut tm);
+            SelectObject(self.mdc, old);
+        }
+        tm.tmHeight + tm.tmExternalLeading
+    }
+}
+
+fn colorref(c: Color) -> COLORREF {
+    COLORREF(c.r as u32 | (c.g as u32) << 8 | (c.b as u32) << 16)
+}
+
+fn rect(r: Rect) -> RECT {
+    RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }
+}
+
+/// Paints `frame` onto `hdc` through an off-screen bitmap the size of `client`, copied to the
+/// window in one step, so the screen never shows a half-drawn frame (the background filled
+/// but page tiles or the selection not drawn yet) while a drag repaints quickly. The bitmap
+/// lives only for this paint. If it can't be made, paints straight onto `hdc`.
+pub unsafe fn paint_buffered(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT) -> PaintStats {
+    let (w, h) = (client.right - client.left, client.bottom - client.top);
+    if w <= 0 || h <= 0 {
+        return paint_frame(hdc, gdi, frame, client);
+    }
+    let mem = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, w, h);
+    if mem.is_invalid() || bmp.is_invalid() {
+        if !bmp.is_invalid() {
+            let _ = DeleteObject(bmp);
+        }
+        if !mem.is_invalid() {
+            let _ = DeleteDC(mem);
+        }
+        return paint_frame(hdc, gdi, frame, client);
+    }
+    let old = SelectObject(mem, bmp);
+    let st = paint_frame(mem, gdi, frame, client);
+    let _ = BitBlt(hdc, client.left, client.top, w, h, mem, client.left, client.top, SRCCOPY);
+    SelectObject(mem, old);
+    let _ = DeleteObject(bmp);
+    let _ = DeleteDC(mem);
+    st
+}
+
+/// Paints `frame` onto `hdc`, whose client area is `client`.
+pub unsafe fn paint_frame(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT) -> PaintStats {
+    let fonts_before = gdi.fonts_created.get();
+    let mut st = PaintStats::default();
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    let mut brushes: HashMap<Color, HBRUSH> = HashMap::new();
+    let mut brush = |c: Color| *brushes.entry(c).or_insert_with(|| CreateSolidBrush(colorref(c)));
+    FillRect(hdc, &client, brush(frame.background));
+    SetBkMode(hdc, TRANSPARENT);
+    let old_font = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
+    for item in &frame.items {
+        let t = Instant::now();
+        match item {
+            Item::Fill { rect: r, color } => {
+                FillRect(hdc, &rect(*r), brush(*color));
+                st.fill_ms += ms(t);
+            }
+            Item::Text { style, .. } if style.hidden => {}
+            Item::Text { rect: r, text, style } => {
+                st.texts += 1;
+                let started = t;
+                let t: Vec<u16> = text.encode_utf16().collect();
+                SelectObject(hdc, gdi.font(style));
+                SetTextColor(hdc, colorref(style.color));
+                let (x, y) = if style.angle > 0 {
+                    // Rising from the bottom-left corner.
+                    let up = (style.size as f32 * (style.angle as f32).to_radians().cos()) as i32;
+                    (r.x, r.bottom() - up - 2)
+                } else if style.angle < 0 {
+                    (r.x + style.size / 2, r.y)
+                } else {
+                    let x = match style.align {
+                        Align::Left => r.x,
+                        Align::Center => r.x + (r.w - gdi.extent(hdc, &t, style).cx) / 2,
+                        Align::Right => r.right() - gdi.extent(hdc, &t, style).cx,
+                    };
+                    (x, r.y)
+                };
+                let clip = rect(*r);
+                let _ = ExtTextOutW(hdc, x, y, ETO_CLIPPED, Some(&clip), PCWSTR(t.as_ptr()), t.len() as u32, None);
+                st.text_ms += ms(started);
+            }
+            Item::Bitmap { rect: r, bitmap } => {
+                let bmi = bitmap_info(bitmap.width, bitmap.height);
+                if r.w == bitmap.width && r.h == bitmap.height {
+                    SetDIBitsToDevice(
+                        hdc,
+                        r.x,
+                        r.y,
+                        r.w as u32,
+                        r.h as u32,
+                        0,
+                        0,
+                        0,
+                        r.h as u32,
+                        bitmap.bgrx.as_ptr().cast(),
+                        &bmi,
+                        DIB_RGB_COLORS,
+                    );
+                } else {
+                    SetStretchBltMode(hdc, HALFTONE);
+                    StretchDIBits(
+                        hdc,
+                        r.x,
+                        r.y,
+                        r.w,
+                        r.h,
+                        0,
+                        0,
+                        bitmap.width,
+                        bitmap.height,
+                        Some(bitmap.bgrx.as_ptr().cast()),
+                        &bmi,
+                        DIB_RGB_COLORS,
+                        SRCCOPY,
+                    );
+                }
+                st.bitmap_ms += ms(t);
+            }
+        }
+    }
+    SelectObject(hdc, old_font);
+    if !frame.marks.is_empty() {
+        paint_marks(hdc, &frame.marks);
+    }
+    for b in brushes.into_values() {
+        let _ = DeleteObject(b);
+    }
+    st.fonts_created = gdi.fonts_created.get() - fonts_before;
+    st
+}
+
+/// Selected text: the system highlight colour laid over the rects, see-through so text and
+/// page images under it still show.
+unsafe fn paint_marks(hdc: HDC, marks: &[Rect]) {
+    let c = GetSysColor(COLOR_HIGHLIGHT);
+    // One premultiplied BGRA pixel, stretched over each rect.
+    const ALPHA: u32 = 0x60;
+    let (r, g, b) = (c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF);
+    let px: u32 = (ALPHA << 24) | ((r * ALPHA / 255) << 16) | ((g * ALPHA / 255) << 8) | (b * ALPHA / 255);
+    let mdc = CreateCompatibleDC(hdc);
+    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+    let Ok(bmp) = CreateDIBSection(hdc, &bitmap_info(1, 1), DIB_RGB_COLORS, &mut bits, None, 0) else {
+        let _ = DeleteDC(mdc);
+        return;
+    };
+    if !bits.is_null() {
+        *(bits as *mut u32) = px;
+    }
+    let old = SelectObject(mdc, bmp);
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    for m in marks {
+        if m.w > 0 && m.h > 0 {
+            let _ = AlphaBlend(hdc, m.x, m.y, m.w, m.h, mdc, 0, 0, 1, 1, blend);
+        }
+    }
+    SelectObject(mdc, old);
+    let _ = DeleteObject(bmp);
+    let _ = DeleteDC(mdc);
+}
+
+fn bitmap_info(w: i32, h: i32) -> BITMAPINFO {
+    BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}

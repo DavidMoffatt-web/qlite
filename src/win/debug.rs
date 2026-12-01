@@ -1,0 +1,145 @@
+//! Debug mode, Windows side: stamps `qlite::debug` events with the time, process and role,
+//! gathers this process's numbers for the events that carry them, and appends the lines to
+//! qlite-debug.log.
+//!
+//! Call sites write `debug::emit(|| Event::..)`. While debug mode is off that is one relaxed
+//! atomic load and a branch: the closure never runs, so nothing is formatted or allocated.
+//!
+//! Lines are written straight to the file (one small append each, no buffer), so nothing is
+//! lost when the process exits or dies; the Helper and its Viewers share the file.
+
+use std::{
+    fs::{File, OpenOptions},
+    io::Write,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, OnceLock,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use qlite::debug::{Event, Metrics, Stamp, LOG_FILE};
+use windows::Win32::{
+    Foundation::FILETIME,
+    System::{
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX},
+        RemoteDesktop::ProcessIdToSessionId,
+        Threading::{
+            GetCurrentProcess, GetCurrentProcessId, GetGuiResources, GetProcessHandleCount, GetProcessTimes,
+            GR_GDIOBJECTS, GR_USEROBJECTS,
+        },
+    },
+    UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS, SM_REMOTESESSION},
+};
+
+static ON: AtomicBool = AtomicBool::new(false);
+static ROLE: OnceLock<&'static str> = OnceLock::new();
+static FILE: Mutex<Option<File>> = Mutex::new(None);
+
+/// Turns debug mode on for this process and logs a `start` event with the machine facts
+/// that matter on a Shared host.
+pub fn init(role: &'static str, on: bool) {
+    let _ = ROLE.set(role);
+    if !on {
+        return;
+    }
+    let file = OpenOptions::new().create(true).append(true).open(super::log_path(LOG_FILE));
+    let Ok(file) = file else { return };
+    *FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+    ON.store(true, Ordering::Relaxed);
+
+    let mut session = 0u32;
+    unsafe {
+        let _ = ProcessIdToSessionId(GetCurrentProcessId(), &mut session);
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    emit(|| Event::Start {
+        version: env!("CARGO_PKG_VERSION"),
+        args: &args,
+        session,
+        remote_session: unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0,
+        monitors: unsafe { GetSystemMetrics(SM_CMONITORS) },
+        exe: &exe,
+    });
+}
+
+#[inline]
+pub fn on() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+/// Logs the event `make` builds, only in debug mode. `make` does not run while debug mode is
+/// off, so put every bit of work the record needs (formatting, metadata, timing) inside it.
+#[inline]
+pub fn emit<'a>(make: impl FnOnce() -> Event<'a>) {
+    if on() {
+        write(&make());
+    }
+}
+
+/// Kept out of line so `emit` stays a load and a branch at every call site.
+#[inline(never)]
+fn write(event: &Event) {
+    let stamp = Stamp {
+        t: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0),
+        pid: std::process::id(),
+        role: ROLE.get().copied().unwrap_or("?"),
+        ms: super::start_time().elapsed().as_secs_f64() * 1000.0,
+    };
+    let m = event.carries_metrics().then(metrics);
+    let line = event.line(&stamp, m.as_ref());
+    if let Some(f) = FILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+/// Logs the process numbers every `every` on a background thread (the Helper's idle check).
+pub fn heartbeat(every: Duration) {
+    if !on() {
+        return;
+    }
+    std::thread::spawn(move || loop {
+        std::thread::sleep(every);
+        emit(|| Event::Heartbeat);
+    });
+}
+
+/// This process's memory, handle and CPU numbers now.
+pub fn metrics() -> Metrics {
+    unsafe {
+        let process = GetCurrentProcess();
+        let mut c = PROCESS_MEMORY_COUNTERS_EX {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            ..Default::default()
+        };
+        let _ = GetProcessMemoryInfo(
+            process,
+            (&mut c as *mut PROCESS_MEMORY_COUNTERS_EX).cast::<PROCESS_MEMORY_COUNTERS>(),
+            c.cb,
+        );
+        let mut handles = 0u32;
+        let _ = GetProcessHandleCount(process, &mut handles);
+        let (mut created, mut exited, mut kernel, mut user) =
+            (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let cpu_ms = match GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) {
+            Ok(()) => (ticks(kernel) + ticks(user)) as f64 / 10_000.0,
+            Err(_) => 0.0,
+        };
+        Metrics {
+            working_set: c.WorkingSetSize as u64,
+            peak_working_set: c.PeakWorkingSetSize as u64,
+            private: c.PrivateUsage as u64,
+            page_faults: c.PageFaultCount,
+            handles,
+            gdi_objects: GetGuiResources(process, GR_GDIOBJECTS),
+            user_objects: GetGuiResources(process, GR_USEROBJECTS),
+            cpu_ms,
+        }
+    }
+}
+
+/// 100 ns units.
+fn ticks(t: FILETIME) -> u64 {
+    (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
+}

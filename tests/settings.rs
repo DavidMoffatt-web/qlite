@@ -1,0 +1,210 @@
+//! The settings file: defaults, parsing, per-value fallback, and the Preview's saved placement.
+
+mod support;
+
+use qlite::settings::{load_or_create, save_window, with_window, Settings, WindowRect, DEFAULT_FILE};
+use support::TempDir;
+
+const LEFT: WindowRect = WindowRect { x: 120, y: -40, width: 900, height: 700 };
+
+#[test]
+fn a_saved_window_reads_back_and_the_rest_of_the_file_is_kept() {
+    let mine = DEFAULT_FILE.replace("csv = true ", "csv = false").replace("max_cols = 60", "max_cols = 12 # wide");
+    let saved = with_window(&mine, LEFT);
+    let s = Settings::parse(&saved);
+    assert!(s.problems.is_empty(), "{:?}", s.problems);
+    assert_eq!(s.settings.window, Some(LEFT));
+    assert!(!s.settings.type_enabled("csv"));
+    assert!(saved.contains("max_cols = 12 # wide"), "user's own lines and comments survive");
+
+    // Saving again replaces the old placement instead of adding a second one.
+    let moved = WindowRect { x: 5, ..LEFT };
+    let again = with_window(&saved, moved);
+    assert_eq!(Settings::parse(&again).settings.window, Some(moved));
+    assert_eq!(again.matches("width =").count(), 1);
+}
+
+#[test]
+fn a_file_without_a_window_section_gets_one() {
+    let saved = with_window("[sheet]\nmax_rows = 10", LEFT);
+    let s = Settings::parse(&saved).settings;
+    assert_eq!((s.window, s.max_rows), (Some(LEFT), 10));
+}
+
+#[test]
+fn a_partial_window_means_no_saved_placement() {
+    let s = Settings::parse("[window]\nx = 1\ny = 2\nwidth = 300\n").settings;
+    assert_eq!(s.window, None);
+}
+
+#[test]
+fn first_run_creates_the_file_with_defaults_and_comments() {
+    let dir = TempDir::new("settings");
+    let path = dir.path().join("qlite").join("settings.toml");
+    let loaded = load_or_create(&path);
+    assert_eq!(loaded.settings, Settings::default());
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(written, DEFAULT_FILE);
+    assert!(written.contains("# Set a type to false"));
+
+    // An existing file is read, never overwritten.
+    std::fs::write(&path, "[types]\npptx = false\n").unwrap();
+    assert!(!load_or_create(&path).settings.type_enabled("pptx"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[types]\npptx = false\n");
+
+    save_window(&path, LEFT).unwrap();
+    let s = load_or_create(&path).settings;
+    assert_eq!(s.window, Some(LEFT));
+    assert!(!s.type_enabled("pptx"));
+}
+
+#[test]
+fn the_default_file_reads_back_as_the_defaults_with_no_problems() {
+    let loaded = Settings::parse(DEFAULT_FILE);
+    assert_eq!(loaded.settings, Settings::default());
+    assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+    let s = loaded.settings;
+    assert_eq!((s.max_rows, s.max_cols), (5_000, 60));
+    assert_eq!(s.window, None);
+    assert!(s.type_enabled("sheet") && s.type_enabled("pdf") && s.type_enabled("other"));
+}
+
+#[test]
+fn a_typo_in_one_value_falls_back_to_that_default_and_keeps_the_rest() {
+    let text = "[types]\nsheet = flase\ncsv = false\n\n[sheet]\nmax_rows = 12O\nmax_cols = 30\n";
+    let loaded = Settings::parse(text);
+    let s = &loaded.settings;
+    assert!(s.type_enabled("sheet"), "bad value falls back to on");
+    assert!(!s.type_enabled("csv"));
+    assert_eq!(s.max_rows, 5_000);
+    assert_eq!(s.max_cols, 30);
+    assert_eq!(loaded.problems.len(), 2, "{:?}", loaded.problems);
+    assert!(loaded.problems[0].contains("line 2") && loaded.problems[0].contains("sheet"));
+    assert!(loaded.problems[1].contains("max_rows"));
+}
+
+#[test]
+fn a_broken_line_does_not_stop_the_lines_after_it() {
+    let text = "[sheet\nmax_rows = 10\n[types]\npdf = \"yes\nimage = false # no images\n[sheet]\nmax_cols = 7\n";
+    let loaded = Settings::parse(text);
+    assert!(!loaded.settings.type_enabled("image"));
+    assert!(loaded.settings.type_enabled("pdf"));
+    assert_eq!(loaded.settings.max_cols, 7);
+    // `max_rows` sat under the broken header, so it is reported rather than guessed at.
+    assert_eq!(loaded.settings.max_rows, 5_000);
+    assert_eq!(loaded.problems.len(), 3, "{:?}", loaded.problems);
+}
+
+#[test]
+fn zero_or_negative_caps_and_unknown_names_are_reported() {
+    let loaded = Settings::parse("[sheet]\nmax_rows = 0\nmax_cols = -4\nmax_colz = 9\n[types]\nmp4 = false\n");
+    assert_eq!((loaded.settings.max_rows, loaded.settings.max_cols), (5_000, 60));
+    assert_eq!(loaded.problems.len(), 4, "{:?}", loaded.problems);
+}
+
+#[test]
+fn sheet_caps_reach_the_documents_a_viewer_opens() {
+    let s = Settings::parse("[sheet]\nmax_rows = 250\nmax_cols = 8\n").settings;
+    let ctx = s.open_context(Some("C:\\qlite\\pdfium.dll".into()));
+    assert_eq!((ctx.max_rows, ctx.max_cols), (250, 8));
+    assert_eq!(ctx.pdfium.as_deref(), Some(std::path::Path::new("C:\\qlite\\pdfium.dll")));
+}
+
+#[test]
+fn toml_number_underscores_are_accepted() {
+    let s = Settings::parse("[sheet]\nmax_rows = 20_000\n").settings;
+    assert_eq!(s.max_rows, 20_000);
+}
+
+#[test]
+fn every_registered_format_can_be_switched_off_in_a_fresh_settings_file() {
+    // A new format needs its name in settings::TYPES and a line in DEFAULT_FILE.
+    for f in qlite::documents::formats() {
+        let off = DEFAULT_FILE.replace(&format!("\n{} = true", f.name), &format!("\n{} = false", f.name));
+        assert_ne!(off, DEFAULT_FILE, "no `{} = true` line in DEFAULT_FILE", f.name);
+        let loaded = Settings::parse(&off);
+        assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+        if f.name == "markdown" {
+            // Off means plain text, not no preview.
+            assert!(!loaded.settings.open_context(None).markdown);
+            continue;
+        }
+        assert!(!loaded.settings.type_enabled(f.name), "{} can't be switched off", f.name);
+    }
+}
+
+#[test]
+fn every_settings_type_switches_a_registered_format() {
+    // The reverse of the test above: a format renamed or removed from the registry must not
+    // leave a switch in TYPES that quietly does nothing. `other` is the File card; `pdf` is
+    // only registered on Windows.
+    let names: Vec<&str> = qlite::documents::formats().iter().map(|f| f.name).collect();
+    for &t in qlite::settings::TYPES {
+        assert!(names.contains(&t) || t == "other" || t == "pdf", "settings type `{t}` matches no registered format");
+    }
+}
+
+#[test]
+fn markdown_off_previews_md_as_text_unless_text_is_off_too() {
+    let off = DEFAULT_FILE.replace("\nmarkdown = true", "\nmarkdown = false");
+    let s = Settings::parse(&off).settings;
+    assert!(s.type_enabled("markdown"));
+    assert!(!s.open_context(None).markdown);
+    let both = off.replace("\ntext = true", "\ntext = false");
+    assert!(!Settings::parse(&both).settings.type_enabled("markdown"));
+    assert!(Settings::parse(DEFAULT_FILE).settings.open_context(None).markdown);
+}
+
+#[test]
+fn debug_mode_is_off_by_default_and_can_be_switched_on() {
+    assert!(!Settings::parse(DEFAULT_FILE).settings.debug);
+    let on = DEFAULT_FILE.replace("enabled = false", "enabled = true");
+    let loaded = Settings::parse(&on);
+    assert!(loaded.settings.debug);
+    assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+    let bad = Settings::parse("[debug]\nenabled = maybe\n");
+    assert!(!bad.settings.debug);
+    assert_eq!(bad.problems.len(), 1);
+}
+
+#[test]
+fn view_choices_default_per_kind_and_save_in_place() {
+    use qlite::documents::ViewMode;
+    use qlite::settings::with_view;
+    let s = Settings::default();
+    assert_eq!(
+        ["pdf", "pptx", "tiff", "image"].map(|k| s.view_mode(k)),
+        [ViewMode::Fill, ViewMode::Fit, ViewMode::Fill, ViewMode::Fit]
+    );
+    let saved = with_view(DEFAULT_FILE, "tiff", ViewMode::Fit);
+    let loaded = Settings::parse(&saved);
+    assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+    assert_eq!(loaded.settings.view_mode("tiff"), ViewMode::Fit);
+    assert_eq!(loaded.settings.view_mode("pdf"), ViewMode::Fill);
+    assert!(saved.contains("tiff = \"fit\"   # multi-page TIFF"), "changed where it stands, comment kept");
+    assert_eq!(saved.lines().count(), DEFAULT_FILE.lines().count());
+
+    // An older file without a [view] section gets one.
+    let old = "[sheet]\nmax_rows = 10\n";
+    let saved = with_view(old, "pdf", ViewMode::Fit);
+    let s = Settings::parse(&saved).settings;
+    assert_eq!((s.view_mode("pdf"), s.max_rows), (ViewMode::Fit, 10));
+}
+
+#[test]
+fn a_bad_view_value_falls_back_to_the_default() {
+    use qlite::documents::ViewMode;
+    let loaded = Settings::parse("[view]\npdf = \"wide\"\nimage = fill\n");
+    assert_eq!(loaded.problems.len(), 1, "{:?}", loaded.problems);
+    assert_eq!(loaded.settings.view_mode("pdf"), ViewMode::Fill);
+    assert_eq!(loaded.settings.view_mode("image"), ViewMode::Fill, "bare word accepted");
+}
+
+#[test]
+fn a_byte_order_mark_from_an_editor_is_ignored() {
+    let loaded = Settings::parse("\u{feff}[sheet]\nmax_rows = 10\n");
+    assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+    assert_eq!(loaded.settings.max_rows, 10);
+    let loaded = Settings::parse(&format!("\u{feff}{DEFAULT_FILE}"));
+    assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+}

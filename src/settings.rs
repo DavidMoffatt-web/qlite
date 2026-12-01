@@ -1,0 +1,398 @@
+//! The settings file: plain TOML in the user's AppData folder, created with defaults and
+//! comments on first run, read by the Helper at start and by each Viewer when it opens.
+//!
+//! The file is read line by line rather than as one TOML document, so one bad line (a typo,
+//! a missing quote) only costs that value: it falls back to its default and is reported in
+//! [`Loaded::problems`], and every other value still applies. The Viewer writes the Preview's
+//! last placement back with [`with_window`], which edits only the `[window]` lines and keeps
+//! everything else the user wrote.
+
+use std::{
+    collections::BTreeSet,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
+
+use crate::documents::{OpenContext, ViewMode};
+
+/// File types that can be switched off, by format name (see `documents::formats`), plus
+/// `other` for everything that would get a File card.
+pub const TYPES: &[&str] = &["pdf", "sheet", "csv", "text", "markdown", "image", "docx", "doc", "rtf", "odt", "pptx", "ppt", "mail", "zip", "ics", "vcf", "folder", "other"];
+
+/// Documents with a Fill/Fit toggle, by [view key](crate::documents::Document::view_key), and
+/// how each opens until the user picks.
+pub const VIEWS: &[(&str, ViewMode)] =
+    &[("pdf", ViewMode::Fill), ("pptx", ViewMode::Fit), ("tiff", ViewMode::Fill), ("image", ViewMode::Fit)];
+
+/// What a fresh settings file says. Parsing it gives [`Settings::default`].
+pub const DEFAULT_FILE: &str = r#"# qlite settings. Edit with any text editor; changes apply to the next Preview
+# (file types: the next time the Helper starts). A value qlite can't read falls back to
+# its default, and the tray says so once.
+
+[types]
+# Set a type to false to leave it alone: Space on such a file then does nothing.
+pdf = true
+sheet = true    # xlsx, xlsm, xlsb, xls, ods
+csv = true      # csv, tsv
+text = true     # txt, log, code and other plain text; JSON and XML are coloured
+markdown = true # .md formatted; false shows it as plain text
+image = true    # png, jpg, gif, bmp, tiff, webp, heic
+docx = true
+doc = true      # Word 97-2003
+rtf = true
+odt = true      # OpenDocument text (.odt, .ott); .ods opens as a sheet
+pptx = true
+ppt = true      # PowerPoint 97-2003: the text of each slide
+mail = true     # Outlook msg and eml emails, with their attachments
+zip = true      # the list of files inside; nothing is extracted
+ics = true      # calendar events and meeting invitations
+vcf = true      # contact cards
+folder = true
+other = true    # anything else, shown as a File card
+
+[sheet]
+# Spreadsheets and CSV grids show at most this many rows and columns.
+max_rows = 5000
+max_cols = 60
+
+[view]
+# How each kind of preview is sized: "fill" (as wide as the window) or "fit" (a whole page
+# or picture in view). The Fill / Fit button at the top right of a Preview (or F) changes
+# these.
+pdf = "fill"
+pptx = "fit"
+tiff = "fill"   # multi-page TIFF scans and faxes
+image = "fit"   # single pictures; fill scrolls a tall screenshot at window width
+
+[debug]
+# Log every event and metric (timings, memory, handles, key presses, selections) to
+# qlite-debug.log in %LOCALAPPDATA%\qlite. Applies when the Helper next starts.
+enabled = false
+
+[window]
+# Where the Preview was last left, in screen pixels. qlite writes these when a Preview
+# closes; delete them to have the next Preview open beside Explorer again.
+"#;
+
+/// The Preview's outer window rectangle, in physical screen pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// Names from [`TYPES`] that are switched off.
+    pub disabled: BTreeSet<String>,
+    pub max_rows: usize,
+    pub max_cols: usize,
+    /// Last placement of the Preview; `None` before the first Preview has closed.
+    pub window: Option<WindowRect>,
+    /// Debug mode (see `crate::debug`).
+    pub debug: bool,
+    /// Fill/Fit choices that differ from [`VIEWS`]' defaults, by view key.
+    pub views: Vec<(&'static str, ViewMode)>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { disabled: BTreeSet::new(), max_rows: 5_000, max_cols: 60, window: None, debug: false, views: Vec::new() }
+    }
+}
+
+/// The settings, and what could not be read (each one fell back to its default).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loaded {
+    pub settings: Settings,
+    /// One line per value that fell back, for the one-time notice. Empty when all is well.
+    pub problems: Vec<String>,
+}
+
+impl Settings {
+    /// Whether Space previews files of this type (a name from [`TYPES`]).
+    pub fn type_enabled(&self, name: &str) -> bool {
+        // Markdown switched off still previews, as plain text.
+        if name == "markdown" && self.disabled.contains(name) {
+            return !self.disabled.contains("text");
+        }
+        !self.disabled.contains(name)
+    }
+
+    /// How documents with view key `key` open (Fill for an unknown key).
+    pub fn view_mode(&self, key: &str) -> ViewMode {
+        let set = self.views.iter().find(|(k, _)| *k == key);
+        let default = VIEWS.iter().find(|(k, _)| *k == key);
+        set.or(default).map_or(ViewMode::Fill, |(_, m)| *m)
+    }
+
+    /// Records `mode` for `key`, as the file would after [`save_view`].
+    pub fn set_view_mode(&mut self, key: &str, mode: ViewMode) {
+        let Some(&(key, _)) = VIEWS.iter().find(|(k, _)| *k == key) else { return };
+        self.views.retain(|(k, _)| *k != key);
+        // Only choices that differ from the default are kept, so the defaults compare equal.
+        if VIEWS.iter().any(|&(k, m)| k == key && m != mode) {
+            self.views.push((key, mode));
+        }
+    }
+
+    /// What a Viewer passes to every document it opens.
+    pub fn open_context(&self, pdfium: Option<PathBuf>) -> OpenContext {
+        OpenContext {
+            max_rows: self.max_rows,
+            max_cols: self.max_cols,
+            pdfium,
+            markdown: !self.disabled.contains("markdown"),
+            ..OpenContext::default()
+        }
+    }
+
+    pub fn parse(text: &str) -> Loaded {
+        let mut s = Settings::default();
+        let mut problems = Vec::new();
+        let mut section = String::new();
+        let (mut wx, mut wy, mut ww, mut wh) = (None, None, None, None);
+
+        // Some editors (Notepad's "UTF-8 with BOM") start the file with a byte order mark.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        for (n, raw) in text.lines().enumerate() {
+            let line = strip_comment(raw).trim();
+            if line.is_empty() {
+                continue;
+            }
+            let mut bad = |what: String| problems.push(format!("line {}: {what}", n + 1));
+            if let Some(name) = line.strip_prefix('[') {
+                match name.strip_suffix(']').map(str::trim) {
+                    Some(name) => section = name.to_string(),
+                    None => {
+                        bad(format!("can't read section header {line:?}"));
+                        section.clear();
+                    }
+                }
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                bad(format!("expected `name = value`, found {line:?}"));
+                continue;
+            };
+            let (key, value) = (key.trim(), value.trim());
+            match (section.as_str(), key) {
+                ("types", name) if TYPES.contains(&name) => match parse_bool(value) {
+                    Some(true) => {
+                        s.disabled.remove(name);
+                    }
+                    Some(false) => {
+                        s.disabled.insert(name.to_string());
+                    }
+                    None => bad(format!("types.{name} should be true or false, found {value:?}; using true")),
+                },
+                ("sheet", "max_rows") => match parse_count(value) {
+                    Some(v) => s.max_rows = v,
+                    None => bad(format!("sheet.max_rows should be a whole number above 0, found {value:?}; using 5000")),
+                },
+                ("sheet", "max_cols") => match parse_count(value) {
+                    Some(v) => s.max_cols = v,
+                    None => bad(format!("sheet.max_cols should be a whole number above 0, found {value:?}; using 60")),
+                },
+                ("debug", "enabled") => match parse_bool(value) {
+                    Some(v) => s.debug = v,
+                    None => bad(format!("debug.enabled should be true or false, found {value:?}; using false")),
+                },
+                ("view", name) if VIEWS.iter().any(|(k, _)| *k == name) => {
+                    match ViewMode::from_name(value.trim_matches('"')) {
+                        Some(mode) => s.set_view_mode(name, mode),
+                        None => {
+                            let default = s.view_mode(name).name();
+                            bad(format!("view.{name} should be \"fill\" or \"fit\", found {value:?}; using {default}"))
+                        }
+                    }
+                }
+                ("window", k @ ("x" | "y" | "width" | "height")) => match value.parse::<i32>() {
+                    Ok(v) => match k {
+                        "x" => wx = Some(v),
+                        "y" => wy = Some(v),
+                        "width" => ww = Some(v),
+                        _ => wh = Some(v),
+                    },
+                    Err(_) => bad(format!("window.{k} should be a whole number, found {value:?}")),
+                },
+                (sec, key) => {
+                    let full = if sec.is_empty() { key.to_string() } else { format!("{sec}.{key}") };
+                    bad(format!("unknown setting {full:?}, ignored"));
+                }
+            }
+        }
+
+        // A placement is all or nothing; a partial one means "open beside Explorer".
+        if let (Some(x), Some(y), Some(width), Some(height)) = (wx, wy, ww, wh) {
+            if width > 0 && height > 0 {
+                s.window = Some(WindowRect { x, y, width, height });
+            }
+        }
+        Loaded { settings: s, problems }
+    }
+}
+
+/// `%APPDATA%\qlite\settings.toml` (roaming, so it follows the user between Shared hosts).
+pub fn default_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("qlite").join("settings.toml"))
+}
+
+/// `%LOCALAPPDATA%\qlite`: the user's own folder for the trace log, the error log and the
+/// bench CSV. The exe's folder is shared (and often read-only) on a Shared host.
+pub fn log_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("qlite"))
+}
+
+/// Reads the settings file, creating it with [`DEFAULT_FILE`] if there is none. Never fails:
+/// a file that can't be read gives the defaults and says why in `problems`.
+pub fn load_or_create(path: &Path) -> Loaded {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Settings::parse(&text),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(path, DEFAULT_FILE);
+            Settings::parse(DEFAULT_FILE)
+        }
+        Err(e) => Loaded {
+            settings: Settings::default(),
+            problems: vec![format!("can't read {}: {e}; using the defaults", path.display())],
+        },
+    }
+}
+
+/// Records the Preview's placement in the settings file, keeping everything else in it.
+pub fn save_window(path: &Path, rect: WindowRect) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == ErrorKind::NotFound => DEFAULT_FILE.to_string(),
+        Err(e) => return Err(e),
+    };
+    std::fs::write(path, with_window(&text, rect))
+}
+
+/// `text` with its `[window]` placement replaced by `rect`. Every other line, comments
+/// included, is kept as the user wrote it; a missing `[window]` section is added at the end.
+pub fn with_window(text: &str, rect: WindowRect) -> String {
+    let values = [("x", rect.x.to_string()), ("y", rect.y.to_string()), ("width", rect.width.to_string()), ("height", rect.height.to_string())];
+    with_values(text, "window", &values)
+}
+
+/// Records the Fill/Fit choice for view key `key` in the settings file, keeping everything
+/// else in it.
+pub fn save_view(path: &Path, key: &str, mode: ViewMode) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == ErrorKind::NotFound => DEFAULT_FILE.to_string(),
+        Err(e) => return Err(e),
+    };
+    std::fs::write(path, with_view(&text, key, mode))
+}
+
+/// `text` with `[view]`'s `key` set to `mode`, every other line kept as the user wrote it.
+pub fn with_view(text: &str, key: &str, mode: ViewMode) -> String {
+    with_values(text, "view", &[(key, format!("\"{}\"", mode.name()))])
+}
+
+/// `text` with `section`'s `values` set. A value already in the section is changed where it
+/// stands (keeping its trailing comment, dropping any repeat of it); the rest go after the
+/// first `[section]` header and the comments directly under it, and a missing section is
+/// added at the end. Every other line, comments included, is kept as the user wrote it.
+fn with_values(text: &str, section: &str, values: &[(&str, String)]) -> String {
+    let mut done = vec![false; values.len()];
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut current = String::new();
+    // Where the first `[section]` header's comments end, for values not already there.
+    let mut insert_at = None;
+    let mut in_header_comments = false;
+    for raw in text.lines() {
+        let line = strip_comment(raw).trim();
+        if let Some(name) = header(line) {
+            current = name.to_string();
+            out.push_str(raw);
+            out.push('\n');
+            in_header_comments = current == section && insert_at.is_none();
+            if in_header_comments {
+                insert_at = Some(out.len());
+            }
+            continue;
+        }
+        if in_header_comments && raw.trim_start().starts_with('#') {
+            out.push_str(raw);
+            out.push('\n');
+            insert_at = Some(out.len());
+            continue;
+        }
+        in_header_comments = false;
+        let found = (current == section)
+            .then(|| line.split_once('=').and_then(|(k, _)| values.iter().position(|(name, _)| *name == k.trim())))
+            .flatten();
+        match found {
+            Some(i) if done[i] => continue, // a repeat: the first one now holds the value
+            Some(i) => {
+                done[i] = true;
+                let comment = &raw[strip_comment(raw).len()..];
+                let (k, v) = &values[i];
+                let spacer = if comment.is_empty() { "" } else { "   " };
+                out.push_str(&format!("{k} = {v}{spacer}{}\n", comment.trim_start()));
+            }
+            None => {
+                out.push_str(raw);
+                out.push('\n');
+            }
+        }
+    }
+    let mut rest = String::new();
+    for (i, (k, v)) in values.iter().enumerate() {
+        if !done[i] {
+            rest.push_str(&format!("{k} = {v}\n"));
+        }
+    }
+    match insert_at {
+        Some(at) => out.insert_str(at, &rest),
+        None if !rest.is_empty() => {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&format!("[{section}]\n"));
+            out.push_str(&rest);
+        }
+        None => {}
+    }
+    out
+}
+
+/// The section name, if `line` (comment already stripped) is a `[section]` header.
+fn header(line: &str) -> Option<&str> {
+    line.strip_prefix('[')?.strip_suffix(']').map(str::trim)
+}
+
+/// The line without a trailing `# comment` (a `#` inside a quoted string is kept).
+fn strip_comment(line: &str) -> &str {
+    let mut quoted = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '#' if !quoted => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn parse_bool(v: &str) -> Option<bool> {
+    match v {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// A positive whole number; TOML allows `_` between digits (`5_000`).
+fn parse_count(v: &str) -> Option<usize> {
+    v.replace('_', "").parse::<usize>().ok().filter(|&n| n > 0)
+}

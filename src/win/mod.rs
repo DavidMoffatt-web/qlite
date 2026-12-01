@@ -1,0 +1,121 @@
+//! Windows-only: the Viewer window, the Helper, tracing and bench reporting.
+
+pub mod debug;
+mod helper;
+mod icon;
+mod instance;
+mod paint;
+mod photo_child;
+mod placement;
+mod platform;
+mod tray;
+mod viewer;
+mod watch;
+mod wic;
+
+use std::{
+    fs::OpenOptions,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
+    time::Instant,
+};
+
+use qlite::cli::Role;
+use qlite::debug::Event;
+
+pub fn run(role: Role) {
+    let _ = T0.set(Instant::now());
+    // DLLs loaded at run time by bare name come from System32 only, never from the exe's or
+    // the current folder (DLL planting). pdfium.dll is loaded by its full path, so it is
+    // unaffected.
+    unsafe {
+        use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    // A photo decoder only decodes: no settings, DPI or debug log of its own.
+    if let Role::DecodePhoto(input) = &role {
+        photo_child::serve(input);
+        return;
+    }
+    platform::install();
+    // Per-monitor DPI awareness (v2), before any window exists: the Preview gets real device
+    // pixels on a scaled display (sharp text) and WM_DPICHANGED when dragged to a monitor
+    // with different scaling. Set here rather than in a manifest so the exe needs no
+    // resource compiler on either toolchain; the effect is the same.
+    unsafe {
+        let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+    // Debug mode: `--debug`, or `[debug] enabled = true` in the settings file.
+    let debug_on = qlite::debug::enabled(
+        qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>()),
+        load_settings().settings.debug,
+    );
+    debug::init(if matches!(role, Role::Helper) { "helper" } else { "viewer" }, debug_on);
+    // Windowless exe + panic=abort would otherwise die silently: log panics (see `log_path`).
+    std::panic::set_hook(Box::new(|info| {
+        let _ = std::fs::write(log_path("qlite-error.log"), format!("{info}\n"));
+        debug::emit(|| Event::Panic { message: info });
+    }));
+    match role {
+        Role::Helper => helper::run(),
+        Role::Viewer(args) => viewer::run(args),
+        Role::DecodePhoto(_) => {}
+    }
+}
+
+static TRACE_ON: AtomicBool = AtomicBool::new(false);
+static T0: OnceLock<Instant> = OnceLock::new();
+
+pub fn start_time() -> Instant {
+    *T0.get_or_init(Instant::now)
+}
+
+pub fn set_trace(on: bool) {
+    TRACE_ON.store(on, Ordering::Relaxed);
+}
+
+/// Appends "<ms> <msg>" to qlite-trace.log in the log folder (only with --bench/--trace),
+/// and a `trace` record to the debug log in debug mode.
+pub fn trace(msg: &str) {
+    debug::emit(|| Event::Trace { step: msg });
+    if !TRACE_ON.load(Ordering::Relaxed) {
+        return;
+    }
+    let ms = start_time().elapsed().as_secs_f64() * 1000.0;
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path("qlite-trace.log")) {
+        let _ = writeln!(f, "{ms:8.1} {msg}");
+    }
+}
+
+/// The settings file, read fresh (created with defaults on first run). Without %APPDATA%
+/// (very unusual) the defaults apply and nothing is written.
+pub fn load_settings() -> qlite::settings::Loaded {
+    match qlite::settings::default_path() {
+        Some(p) => qlite::settings::load_or_create(&p),
+        None => qlite::settings::Settings::parse(qlite::settings::DEFAULT_FILE),
+    }
+}
+
+/// Where the trace log, error log and bench CSV go: `%LOCALAPPDATA%\qlite` (created if
+/// needed), or next to the exe if there is no such folder.
+pub fn log_path(file: &str) -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| match qlite::settings::log_dir() {
+        Some(dir) if std::fs::create_dir_all(&dir).is_ok() => dir,
+        _ => exe_dir(),
+    })
+    .join(file)
+}
+
+pub fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_default()
+}

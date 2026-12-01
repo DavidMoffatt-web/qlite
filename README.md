@@ -1,0 +1,75 @@
+# qlite
+
+qlite is a small file previewer for Windows, inspired by [QuickLook](https://github.com/QL-Win/QuickLook).
+Select a file in Explorer and press Space to see what's in it.
+
+I wrote it because of how QuickLook behaves on our shared Citrix host. Everyone on the server runs
+it, and every preview of an Office document or PDF goes through the Windows preview handlers
+(prevhost.exe). That costs around 200 MB per user while a preview is open, and with dozens of people
+on one host the RAM balloons.
+
+qlite keeps one small process per user in the background, at a few MB, which only listens for Space.
+Each preview runs in its own process and exits when you close it. qlite draws every format itself,
+so Word, PowerPoint and Outlook files never load Office or prevhost.
+
+Built with AI assistance, reviewed and tested by me.
+
+## Benchmark
+
+On a Windows 11 PC, over 127 test files of 37 types (Office, PDF, mail, images, text, code), qlite
+showed a finished preview in a median 88 ms against QuickLook's 328 ms, using 5 MB of memory against
+392 MB. It was faster on every file both could preview. [BENCHMARKS.md](BENCHMARKS.md) has the method,
+every file, and where qlite is weaker.
+
+| | qlite | QuickLook 4.5 |
+|---|---:|---:|
+| Time to preview (median) | 88 ms | 328 ms |
+| CPU per preview (median) | 78 ms | 625 ms |
+| Peak RAM while previewing (median) | 5 MB | 392 MB |
+| Idle | 2.1 MB | 84 to 314 MB |
+
+## What it previews
+
+PDF, Excel and other spreadsheets (xlsx, xls, xlsb, ods, csv), Word (docx, doc, rtf, odt),
+PowerPoint (pptx, ppt), Outlook and email messages (msg, eml), pictures (including HEIC and
+multi-page TIFF), plain text, Markdown, JSON and XML, zip archives, calendar and contact files, and
+folders. Anything else gets a card with the file's name, type, size and date.
+
+Office documents won't look exactly as they do in Office. Text, formatting, tables and pictures come
+through, and charts and embedded objects show as a labelled box.
+
+## Using it
+
+Put `qlite.exe` and `pdfium.dll` in the same folder and run `qlite.exe`. It goes to the tray.
+From there you can pause it, make it start with Windows, or open the settings file.
+
+Press Space on a file in Explorer, on the desktop or in an Open/Save dialog to open a preview, and
+Space or Esc to close it. While it's open, the arrow keys still move through Explorer and the preview
+follows; clicking another file works too. Press P to pin a preview so it stays open while you look
+at other files.
+
+Settings live in `%APPDATA%\qlite\settings.toml`.
+
+If QuickLook is running too, both will open a preview, and qlite will tell you once.
+
+## Building
+
+    cargo build --release --target x86_64-pc-windows-gnu
+
+It also cross-compiles from Linux with mingw-w64. `pdfium.dll` comes from
+[bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) and goes next to `qlite.exe`.
+
+## Measuring it yourself
+
+    cd dist
+    .\bench.ps1 -Files C:\some\file.pdf,C:\some\file.xlsx -Runs 5
+
+This gives the median time to first paint and the peak memory for each file. Use real files,
+ideally from the network share your users open them from.
+
+## License
+
+GPL-3.0-or-later, see `LICENSE`.
+
+`THIRD-PARTY-NOTICES.txt` lists the licenses of the Rust crates and the libraries bundled in
+`pdfium.dll`.

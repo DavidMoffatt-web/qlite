@@ -1,0 +1,128 @@
+//! The Viewer hand-over protocol: how the Helper and a second Viewer give a file to the
+//! open Preview instead of starting another one, and how the Helper learns that a Viewer is
+//! ready or gone. Both roles use these names; the Win32 plumbing is in `src/win/instance.rs`.
+//!
+//! The protocol, end to end:
+//! - A Viewer claims [`VIEWER_MUTEX`] as it starts and holds it until it exits, so "the
+//!   mutex is held" means a Preview is open or opening in this session.
+//! - Once its window ([`VIEWER_WINDOW_CLASS`]) exists, the Viewer sets [`VIEWER_READY_EVENT`].
+//!   The Helper waits on that event, never polls, when it has a file for a Viewer that is
+//!   still starting.
+//! - A file is handed over as a `WM_COPYDATA` tagged [`SHOW_PATH`], carrying the UTF-16 path.
+//! - The Helper watches the Viewer's process and reads its exit code: see [`ViewerExit`].
+
+/// Named objects under `Local\` live in the session's own namespace, so each user on a
+/// Shared host gets their own Viewer and never blocks anyone else's.
+pub const VIEWER_MUTEX: &str = "Local\\qlite-viewer";
+
+/// Set (auto-reset) by a Viewer once its Preview window exists and can take a hand-over.
+/// The Helper creates it; a Viewer started with no Helper running finds none and skips it.
+pub const VIEWER_READY_EVENT: &str = "Local\\qlite-viewer-ready";
+
+/// Window class of the Preview window. The Helper finds the Viewer by it, and a second
+/// Viewer hands its path to the first through it.
+pub const VIEWER_WINDOW_CLASS: &str = "qlite_window";
+
+/// `COPYDATASTRUCT::dwData` tag for "show this path" (the bytes are the UTF-16 path).
+pub const SHOW_PATH: usize = 0x716c_7368; // "qlsh"
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewerStart {
+    /// Open a Preview window.
+    OwnWindow,
+    /// A Preview is already open in this session: give it the file and exit.
+    HandOver,
+}
+
+/// What a starting Viewer does, given whether another Viewer already holds
+/// [`VIEWER_MUTEX`]. A bench run measures its own window regardless.
+pub fn viewer_start(another_running: bool, bench: bool) -> ViewerStart {
+    if another_running && !bench {
+        ViewerStart::HandOver
+    } else {
+        ViewerStart::OwnWindow
+    }
+}
+
+/// How a Viewer process ended, from its exit code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewerExit {
+    /// Exit code 0: the Preview was closed (Esc, the close box, or the Helper's Close), or
+    /// the Viewer handed its file over and left.
+    Closed,
+    /// An NTSTATUS error code (0xC0000000 and up): an access violation, a stack overflow, or
+    /// a Rust panic, which aborts with a fail-fast code. The file it was showing is to blame.
+    Crashed,
+    /// Any other code, or none could be read: ended from outside (Task Manager, logoff) or
+    /// refused its arguments. Nothing to blame on the file.
+    Killed,
+}
+
+impl ViewerExit {
+    pub fn from_code(code: Option<u32>) -> Self {
+        match code {
+            Some(0) => ViewerExit::Closed,
+            Some(c) if c >= 0xC000_0000 => ViewerExit::Crashed,
+            _ => ViewerExit::Killed,
+        }
+    }
+}
+
+// Pinned Previews.
+//
+// Pinning detaches the open Preview: its Viewer gives up [`VIEWER_MUTEX`], marks its window
+// with [`PINNED_PROP`] and stops taking hand-overs, so the next Space starts a fresh Viewer.
+// Pinned windows are found by enumerating [`VIEWER_WINDOW_CLASS`] windows and checking the
+// property; the live Preview is the one window of that class without it.
+
+/// Window property set on a pinned Preview's window.
+pub const PINNED_PROP: &str = "qlite_pinned";
+
+/// At most this many pinned windows per session: each is a whole Viewer (6-8 MB private,
+/// more at peak), and on a Shared host that is per user.
+pub const MAX_PINNED: usize = 3;
+
+/// Class of the Helper's message-only window, where Viewers report pin changes.
+pub const HELPER_WINDOW_CLASS: &str = "qlite_helper";
+
+/// `COPYDATASTRUCT::dwData` tags. To the Helper's window:
+/// - [`PINNED`]: the live Preview was pinned (no payload).
+/// - [`UNPINNED`]: a pinned window became the live Preview again (payload: its UTF-16 path).
+/// - [`PIN_REFUSED`]: a pin was refused, [`MAX_PINNED`] windows are already pinned.
+///
+/// To a pinned window, from the Helper:
+/// - [`RAISE_IF_SHOWING`]: payload is a UTF-16 path; a pinned window showing that file comes
+///   to the front and answers 1.
+pub const PINNED: usize = 0x716c_7070; // "qlpp"
+pub const UNPINNED: usize = 0x716c_7575; // "qluu"
+pub const PIN_REFUSED: usize = 0x716c_7072; // "qlpr"
+pub const RAISE_IF_SHOWING: usize = 0x716c_7266; // "qlrf"
+
+/// Whether a Preview may be pinned, given how many other windows are pinned already.
+pub fn pin_allowed(others_pinned: usize) -> bool {
+    others_pinned < MAX_PINNED
+}
+
+/// What unpinning a window does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unpin {
+    /// A live Preview is open (or opening): the unpinned window closes, so only one window
+    /// follows the selection.
+    Close,
+    /// No live Preview: the window becomes it, keeping its file until the next Space or arrow.
+    BecomeLive,
+}
+
+/// Unpinning, given whether a live Preview is open or opening. Other pinned windows don't count.
+pub fn unpin(live_open: bool) -> Unpin {
+    if live_open {
+        Unpin::Close
+    } else {
+        Unpin::BecomeLive
+    }
+}
+
+/// Whether two file paths name the same file, as Windows compares them (case-insensitive).
+pub fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
+}

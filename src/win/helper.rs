@@ -1,0 +1,765 @@
+//! The Helper (formerly qlited.exe), Win32 side: Space on a file in Explorer, the desktop or an Open/Save dialog previews it.
+//!
+//! Every decision is in `qlite::helper`, and its loop, settle timer, Viewer watch and
+//! hand-over are in `qlite::helper::runtime`. This file only implements the runtime's ports:
+//! - a low-level keyboard hook runs `hook_wants` (cheap, never blocks, never swallows a key)
+//!   and posts the key to the worker thread's inbox;
+//! - the worker thread (COM apartment) runs the runtime. Its one wait is a
+//!   `WaitForMultipleObjects` on the inbox's event, the watched Viewer's process handle and,
+//!   while a file waits for a starting Viewer, the Viewer-ready event. No polling: an idle
+//!   Helper is woken by nothing;
+//! - the tray icon (`super::tray`) posts menu picks to the same inbox and shows notices;
+//! - a message-only window on the hook thread takes the Viewers' pin reports (pinned,
+//!   unpinned, pin refused) and posts them to the same inbox.
+
+use std::{
+    os::windows::io::IntoRawHandle,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        atomic::{AtomicIsize, Ordering},
+        mpsc, OnceLock,
+    },
+    time::{Duration, Instant},
+};
+
+use qlite::file_dialog::{address, item_in_any, Address};
+use qlite::debug::{Event as DebugEvent, KeyFocus};
+use qlite::handover::{ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, UNPINNED, VIEWER_MUTEX};
+use qlite::helper::runtime::{Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
+use qlite::helper::{hook_check, Event, Focus, HookCheck, Key, Modifiers, PinCheck, Selection, HELPER_MUTEX};
+use windows::{
+    core::{Interface, GUID, VARIANT},
+    Win32::{
+        Foundation::{CloseHandle, BOOL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM},
+        System::{
+            Com::*,
+            LibraryLoader::GetModuleHandleW,
+            Threading::{
+                CreateEventW, GetExitCodeProcess, OpenProcess, SetEvent, WaitForMultipleObjects, INFINITE,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            },
+        },
+        UI::{Accessibility::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+    },
+};
+
+use super::{debug, instance as win_instance, tray};
+
+/// The inbox's sending end: the hook thread and the tray post here.
+static TX: OnceLock<mpsc::Sender<Event>> = OnceLock::new();
+/// The inbox's auto-reset event (a raw HANDLE), set after each send so the worker wakes.
+static INBOX_EVENT: OnceLock<isize> = OnceLock::new();
+/// The hook thread's message-only window (a raw HWND): Viewers' pin reports arrive there, and
+/// the worker asks it to hook or unhook the mouse.
+static PIN_WINDOW: OnceLock<isize> = OnceLock::new();
+/// The low-level mouse hook (a raw HHOOK; 0 = none), set and read on the hook thread only.
+static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
+/// Posted to [`PIN_WINDOW`]: WPARAM 1 hooks the mouse, 0 unhooks it.
+const WM_WATCH_CLICKS: u32 = WM_APP + 2;
+
+/// Posts an event to the worker thread. Cheap enough for the hook: a channel send and one
+/// `SetEvent`.
+fn post(event: Event) {
+    if let (Some(tx), Some(&h)) = (TX.get(), INBOX_EVENT.get()) {
+        if tx.send(event).is_ok() {
+            unsafe {
+                let _ = SetEvent(HANDLE(h as *mut _));
+            }
+        }
+    }
+}
+
+pub fn run() {
+    // One Helper per user session: a second qlite.exe just exits.
+    let (_mutex, already_running) = win_instance::claim(HELPER_MUTEX);
+    if already_running {
+        return;
+    }
+
+    let Ok(inbox_event) = (unsafe { CreateEventW(None, false, false, None) }) else {
+        debug::emit(|| DebugEvent::InboxEventFailed);
+        return;
+    };
+    let _ = INBOX_EVENT.set(inbox_event.0 as isize);
+    let (tx, rx) = mpsc::channel::<Event>();
+    let _ = TX.set(tx);
+    // The icon exists before the worker starts, so even a notice at start has somewhere to go.
+    tray::create(post);
+
+    // Debug mode: the Helper's own numbers once a minute (its 5 MB idle budget).
+    debug::heartbeat(Duration::from_secs(60));
+
+    // Worker thread owns COM (STA). The hook thread must never block on the shell.
+    let inbox_event = inbox_event.0 as isize;
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let ports = Win32 {
+            rx,
+            inbox_event: HANDLE(inbox_event as *mut _),
+            ready_event: win_instance::ready_event(),
+            viewer: None,
+        };
+        let mut runtime = Runtime::new(ports);
+        // Settings are read once at start (file types; a Viewer reads its own on open).
+        runtime.handle(Event::SettingsLoaded(super::load_settings()));
+        if tray::quicklook_running() {
+            runtime.handle(Event::QuickLookRunning);
+        }
+        runtime.run();
+    });
+
+    unsafe {
+        let hinst: HINSTANCE = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
+        create_pin_window(hinst);
+        let _hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), hinst, 0) {
+            Ok(h) => {
+                debug::emit(|| DebugEvent::HookInstalled);
+                h
+            }
+            Err(e) => {
+                debug::emit(|| DebugEvent::HookFailed { error: &e });
+                return;
+            }
+        };
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+/// The message-only window Viewers send their pin reports to (`qlite::handover`). It lives on
+/// the hook thread, whose message loop already runs, and only forwards to the inbox.
+unsafe fn create_pin_window(hinst: HINSTANCE) {
+    let class: Vec<u16> = HELPER_WINDOW_CLASS.encode_utf16().chain(Some(0)).collect();
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(pin_window_proc),
+        hInstance: hinst,
+        lpszClassName: windows::core::PCWSTR(class.as_ptr()),
+        ..Default::default()
+    };
+    RegisterClassExW(&wc);
+    let made = CreateWindowExW(
+        WINDOW_EX_STYLE(0),
+        windows::core::PCWSTR(class.as_ptr()),
+        windows::core::PCWSTR::null(),
+        WINDOW_STYLE(0),
+        0,
+        0,
+        0,
+        0,
+        HWND_MESSAGE,
+        None,
+        hinst,
+        None,
+    );
+    if let Ok(h) = made {
+        let _ = PIN_WINDOW.set(h.0 as isize);
+    }
+}
+
+extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_WATCH_CLICKS {
+        unsafe { set_mouse_hook(wparam.0 != 0) };
+        return LRESULT(0);
+    }
+    if msg == WM_COPYDATA {
+        let event = match unsafe { win_instance::received(lparam) } {
+            Some((PINNED, _)) => Some(Event::PreviewPinned),
+            Some((UNPINNED, Some(path))) => Some(Event::PreviewUnpinned(path)),
+            Some((PIN_REFUSED, _)) => Some(Event::PinRefused),
+            _ => None,
+        };
+        return match event {
+            Some(e) => {
+                post(e);
+                LRESULT(1)
+            }
+            None => LRESULT(0),
+        };
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// Hooks or unhooks the mouse, on the hook thread (a low-level hook runs on the thread that
+/// set it, through that thread's message loop). Hooked only while a Preview follows the
+/// selection, so an idle Helper sees no mouse input at all.
+unsafe fn set_mouse_hook(on: bool) {
+    let current = MOUSE_HOOK.load(Ordering::Relaxed);
+    if on && current == 0 {
+        let hinst: HINSTANCE = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
+        if let Ok(h) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), hinst, 0) {
+            MOUSE_HOOK.store(h.0 as isize, Ordering::Relaxed);
+        }
+    } else if !on && current != 0 {
+        let _ = UnhookWindowsHookEx(HHOOK(current as *mut _));
+        MOUSE_HOOK.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Every mouse event passes through here while hooked, so all but a left button release
+/// return at once. A release over an items view (Explorer, the desktop, an Open/Save dialog)
+/// is a click that may have moved the selection: the Preview follows it like an arrow, once
+/// the selection has settled, by asking the shell as it does for arrows.
+extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        if code >= 0 && wparam.0 as u32 == WM_LBUTTONUP {
+            // The window under the cursor, not the focus: a low-level hook runs before the
+            // click reaches Explorer, so the focus may not have moved there yet.
+            let m = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+            let under = WindowFromPoint(m.pt);
+            if !under.0.is_null() {
+                let (fg, focus) = (class_of(GetAncestor(under, GA_ROOT)), class_of(under));
+                let focus = Focus { foreground_class: &fg, focus_class: &focus };
+                let mods = modifiers();
+                let check = hook_check(Key::Click, mods, focus);
+                debug::emit(|| DebugEvent::Key {
+                    key: Key::Click,
+                    focus: Some(KeyFocus { check, foreground: &fg, focus: focus.focus_class, modifier: mods.any() }),
+                });
+                if check == HookCheck::Wanted {
+                    post(Event::Key(Key::Click));
+                }
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+}
+
+/// The runtime's ports, on the worker thread.
+struct Win32 {
+    rx: mpsc::Receiver<Event>,
+    inbox_event: HANDLE,
+    ready_event: Option<HANDLE>,
+    /// The Viewer last started or handed a file: its process id and a handle to wait on.
+    viewer: Option<(u32, HANDLE)>,
+}
+
+impl Win32 {
+    /// Watches this Viewer process from now on (and stops watching the previous one).
+    fn watch(&mut self, pid: u32, handle: HANDLE) {
+        if let Some((_, old)) = self.viewer.replace((pid, handle)) {
+            unsafe {
+                let _ = CloseHandle(old);
+            }
+        }
+    }
+
+    /// Watches the process behind the Preview window, unless it is the one watched already.
+    /// Works for a Viewer the Helper didn't start too (double-clicked, or one that kept a
+    /// hand-over), so its crash is seen the same way.
+    fn watch_window(&mut self, hwnd: HWND) {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == 0 || self.viewer.is_some_and(|(p, _)| p == pid) {
+            return;
+        }
+        let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        if let Ok(h) = unsafe { OpenProcess(access, false, pid) } {
+            self.watch(pid, h);
+        }
+    }
+
+    /// The watched Viewer ended: its exit code, and stop watching it.
+    fn viewer_exited(&mut self) -> Option<u32> {
+        let (pid, h) = self.viewer.take()?;
+        let mut code = 0u32;
+        let read = unsafe { GetExitCodeProcess(h, &mut code) }.is_ok();
+        unsafe {
+            let _ = CloseHandle(h);
+        }
+        let code = read.then_some(code);
+        debug::emit(|| DebugEvent::ViewerExit {
+            viewer_pid: pid,
+            code: code.map(|c| c as i32),
+            how: ViewerExit::from_code(code),
+        });
+        code
+    }
+}
+
+impl Inbox for Win32 {
+    fn wait(&mut self, deadline: Option<Instant>, ready: bool) -> Wake {
+        loop {
+            match self.rx.try_recv() {
+                Ok(event) => return Wake::Event(event),
+                Err(mpsc::TryRecvError::Disconnected) => return Wake::Closed,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            // Inbox first, so keys are never starved by a Viewer signal.
+            let mut handles = [self.inbox_event; 3];
+            let mut n = 1;
+            let viewer_at = self.viewer.map(|(_, h)| {
+                handles[n] = h;
+                n += 1;
+                n - 1
+            });
+            let ready_at = self.ready_event.filter(|_| ready).map(|h| {
+                handles[n] = h;
+                n += 1;
+                n - 1
+            });
+            let timeout = match deadline {
+                // Rounded up, so the runtime never wakes just before its deadline.
+                Some(at) => {
+                    let us = at.saturating_duration_since(Instant::now()).as_micros();
+                    us.div_ceil(1000).min(u128::from(INFINITE - 1)) as u32
+                }
+                None => INFINITE,
+            };
+            let r = unsafe { WaitForMultipleObjects(&handles[..n], false, timeout) };
+            if r == WAIT_TIMEOUT {
+                return Wake::Timeout;
+            }
+            let i = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+            if i == 0 {
+                continue; // something was posted: take it from the channel
+            }
+            if Some(i) == viewer_at {
+                return Wake::ViewerExited(self.viewer_exited());
+            }
+            if Some(i) == ready_at {
+                return Wake::ViewerReady;
+            }
+            // WAIT_FAILED: only a bad handle can cause it. Drop the Viewer's (as gone), then
+            // the ready event, rather than spin; with only the inbox left, stop.
+            debug::emit(|| DebugEvent::WaitFailed { result: r.0 });
+            if let Some((_, h)) = self.viewer.take() {
+                unsafe {
+                    let _ = CloseHandle(h);
+                }
+                return Wake::ViewerExited(None);
+            }
+            if self.ready_event.take().is_none() {
+                return Wake::Closed;
+            }
+        }
+    }
+}
+
+impl Clock for Win32 {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+impl Shell for Win32 {
+    fn selection(&mut self) -> Selection {
+        let asked = Instant::now();
+        let sel = selection();
+        debug::emit(|| DebugEvent::Selection { selection: &sel, lookup_ms: asked.elapsed().as_secs_f64() * 1000.0 });
+        sel
+    }
+
+    fn watch_clicks(&mut self, on: bool) {
+        if let Some(&w) = PIN_WINDOW.get() {
+            unsafe {
+                let _ = PostMessageW(HWND(w as *mut _), WM_WATCH_CLICKS, WPARAM(on as usize), LPARAM(0));
+            }
+        }
+    }
+}
+
+impl ViewerProcess for Win32 {
+    fn hand_over(&mut self, path: &Path) -> Delivery {
+        match win_instance::viewer_window() {
+            Some(hwnd) => {
+                if !win_instance::send_path(hwnd, path) {
+                    // Hung or going away: a fresh Viewer takes the file.
+                    return Delivery::NoViewer;
+                }
+                debug::emit(|| DebugEvent::Handover { file: path });
+                self.watch_window(hwnd);
+                Delivery::Delivered
+            }
+            // A Viewer that is still starting holds the mutex before its window exists.
+            None if win_instance::held(VIEWER_MUTEX) => Delivery::Starting,
+            None => Delivery::NoViewer,
+        }
+    }
+
+    fn start(&mut self, path: &Path, failed: bool) {
+        let Ok(exe) = std::env::current_exe() else { return };
+        let mut cmd = Command::new(exe);
+        cmd.arg(path);
+        if failed {
+            cmd.arg("--failed");
+        }
+        if debug::on() {
+            cmd.arg("--debug");
+        }
+        let started = Instant::now();
+        match cmd.spawn() {
+            Ok(child) => {
+                let pid = child.id();
+                debug::emit(|| DebugEvent::ViewerSpawn {
+                    viewer_pid: pid,
+                    file: path,
+                    failed,
+                    spawn_ms: started.elapsed().as_secs_f64() * 1000.0,
+                });
+                // Keep only the process handle (std already closed the thread handle).
+                self.watch(pid, HANDLE(child.into_raw_handle()));
+            }
+            Err(e) => debug::emit(|| DebugEvent::ViewerSpawnError { error: &e }),
+        }
+    }
+
+    fn close(&mut self) -> Delivery {
+        match win_instance::viewer_window() {
+            Some(hwnd) => {
+                win_instance::close(hwnd);
+                Delivery::Delivered
+            }
+            None if win_instance::held(VIEWER_MUTEX) => Delivery::Starting,
+            None => Delivery::NoViewer,
+        }
+    }
+
+    fn raise_pinned(&mut self, path: &Path) -> PinCheck {
+        let pinned = win_instance::pinned_windows();
+        let raised = pinned.iter().any(|&h| win_instance::send(h, RAISE_IF_SHOWING, Some(path)));
+        PinCheck { raised, any_open: !pinned.is_empty() }
+    }
+
+    fn forget(&mut self) {
+        if let Some((_, h)) = self.viewer.take() {
+            unsafe {
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+
+    fn adopt(&mut self) {
+        if let Some(hwnd) = win_instance::viewer_window() {
+            self.watch_window(hwnd);
+        }
+    }
+}
+
+impl Tray for Win32 {
+    fn notice(&mut self, text: &str) {
+        tray::notify(text);
+    }
+    fn set_paused(&mut self, paused: bool) {
+        tray::set_paused(paused);
+    }
+    fn set_startup(&mut self, command: Option<&str>) {
+        tray::set_startup(command);
+    }
+    fn open_settings(&mut self) {
+        // Read (and so created with defaults) at start; open whatever is there now.
+        if let Some(path) = qlite::settings::default_path() {
+            tray::open_in_notepad(&path);
+        }
+    }
+    fn exit(&mut self) {
+        tray::quit();
+    }
+}
+
+impl Log for Win32 {
+    fn debug_on(&self) -> bool {
+        debug::on()
+    }
+    fn log(&mut self, entry: Logged<'_>) {
+        debug::emit(|| match entry {
+            Logged::Event(what) => DebugEvent::Helper { what },
+            Logged::Action(action) => DebugEvent::Action { action },
+            Logged::HandOverWaiting(file) => DebugEvent::HandoverWaiting { file },
+            Logged::HandOverGaveUp(file) => DebugEvent::HandoverGaveUp { file },
+        });
+    }
+}
+
+extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        if code >= 0 && wparam.0 as u32 == WM_KEYDOWN {
+            let k = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            let key = match VIRTUAL_KEY(k.vkCode as u16) {
+                VK_SPACE => Some(Key::Space),
+                VK_ESCAPE => Some(Key::Escape),
+                // Never swallowed: Explorer moves the selection, the Helper reads it once settled.
+                VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT => Some(Key::Arrow),
+                _ => None,
+            };
+            if let Some(key) = key {
+                if let Some((fg, focus)) = focus_classes() {
+                    let focus = Focus { foreground_class: &fg, focus_class: &focus };
+                    let mods = modifiers();
+                    let check = hook_check(key, mods, focus);
+                    debug::emit(|| DebugEvent::Key {
+                        key,
+                        focus: Some(KeyFocus {
+                            check,
+                            foreground: &fg,
+                            focus: focus.focus_class,
+                            modifier: mods.any(),
+                        }),
+                    });
+                    if check == HookCheck::Wanted {
+                        post(Event::Key(key));
+                    }
+                } else {
+                    debug::emit(|| DebugEvent::Key { key, focus: None });
+                }
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+}
+
+unsafe fn modifiers() -> Modifiers {
+    let down = |k: VIRTUAL_KEY| GetAsyncKeyState(k.0 as i32) as u16 & 0x8000 != 0;
+    Modifiers {
+        ctrl: down(VK_CONTROL),
+        shift: down(VK_SHIFT),
+        alt: down(VK_MENU),
+        win: down(VK_LWIN) || down(VK_RWIN),
+    }
+}
+
+fn class_of(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
+/// The foreground window and the window with the keyboard focus inside it.
+unsafe fn focus_hwnds() -> Option<(HWND, HWND)> {
+    let fg = GetForegroundWindow();
+    if fg.0.is_null() {
+        return None;
+    }
+    let tid = GetWindowThreadProcessId(fg, None);
+    let mut gti = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    GetGUIThreadInfo(tid, &mut gti).ok()?;
+    if gti.hwndFocus.0.is_null() {
+        return None;
+    }
+    Some((fg, gti.hwndFocus))
+}
+
+unsafe fn focus_classes() -> Option<(String, String)> {
+    let (fg, focus) = focus_hwnds()?;
+    Some((class_of(fg), class_of(focus)))
+}
+
+/// Asks the shell what is selected in whichever Explorer view, desktop or Open/Save dialog
+/// has the focus.
+fn selection() -> Selection {
+    unsafe {
+        let Some((fg, focus)) = focus_hwnds() else { return Selection::Nothing };
+        if class_of(fg) == DIALOG_CLASS {
+            return dialog_selection(fg, focus);
+        }
+        let Ok(windows) = CoCreateInstance::<_, IShellWindows>(&ShellWindows, None, CLSCTX_ALL) else {
+            return Selection::Nothing;
+        };
+
+        // Candidate browsers: the desktop, then every open Explorer window/tab.
+        let mut candidates: Vec<IDispatch> = Vec::new();
+        let mut hwnd_out = 0i32;
+        let empty = VARIANT::default();
+        if let Ok(d) = windows.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut hwnd_out, SWFO_NEEDDISPATCH) {
+            candidates.push(d);
+        }
+        let count = windows.Count().unwrap_or(0);
+        for i in 0..count {
+            if let Ok(d) = windows.Item(&VARIANT::from(i)) {
+                candidates.push(d);
+            }
+        }
+
+        candidates
+            .iter()
+            .find_map(|disp| selection_if_focused(disp, focus))
+            .unwrap_or(Selection::Nothing)
+    }
+}
+
+/// The selection of this browser's active view, if that view contains the keyboard focus
+/// (which picks the right Win11 tab).
+unsafe fn selection_if_focused(disp: &IDispatch, focus: HWND) -> Option<Selection> {
+    let sp: IServiceProvider = disp.cast().ok()?;
+    let sb: IShellBrowser = sp.QueryService(&SID_STopLevelBrowser).ok()?;
+    let sv = sb.QueryActiveShellView().ok()?;
+    let view_hwnd = sv.GetWindow().ok()?;
+    if view_hwnd != focus && !IsChild(view_hwnd, focus).as_bool() {
+        return None;
+    }
+    let fv: IFolderView2 = sv.cast().ok()?;
+    let Ok(items) = fv.Items::<IShellItemArray>(SVGIO_SELECTION) else {
+        return Some(Selection::Nothing);
+    };
+    Some(match items.GetCount().unwrap_or(0) {
+        0 => Selection::Nothing,
+        1 => items.GetItemAt(0).ok().and_then(|i| file_path(&i)).map_or(Selection::Nothing, Selection::One),
+        _ => Selection::Many,
+    })
+}
+
+unsafe fn file_path(item: &IShellItem) -> Option<PathBuf> {
+    display_name(item, SIGDN_FILESYSPATH).map(PathBuf::from)
+}
+
+unsafe fn display_name(item: &IShellItem, form: SIGDN) -> Option<String> {
+    let name = item.GetDisplayName(form).ok()?;
+    let text = name.to_string().ok();
+    CoTaskMemFree(Some(name.0 as *const _));
+    text
+}
+
+/// Window class of the standard Open/Save dialogs (and of every other dialog box).
+const DIALOG_CLASS: &str = "#32770";
+
+/// What is selected in an Open/Save dialog. Its shell view lives in the app that opened it,
+/// out of reach of the Helper's COM, so this reads what the dialog shows instead: the
+/// folder from the address bar and the selected names through UI Automation.
+unsafe fn dialog_selection(dialog: HWND, focus: HWND) -> Selection {
+    // Only a dialog whose focus is inside a shell view is a file dialog.
+    if !inside_shell_view(dialog, focus) {
+        return Selection::Nothing;
+    }
+    let Some(shown) = dialog_address(dialog) else { return Selection::Nothing };
+    let names = (|| -> windows::core::Result<Vec<String>> {
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let view = uia.ElementFromHandle(focus)?;
+        let has_selection = uia.CreatePropertyCondition(UIA_IsSelectionPatternAvailablePropertyId, &VARIANT::from(true))?;
+        let list = view.FindFirst(TreeScope_Subtree, &has_selection)?;
+        let pattern: IUIAutomationSelectionPattern = list.GetCurrentPatternAs(UIA_SelectionPatternId)?;
+        let selected = pattern.GetCurrentSelection()?;
+        let n = selected.Length()?.min(2);
+        (0..n).map(|i| Ok(selected.GetElement(i)?.CurrentName()?.to_string())).collect()
+    })();
+    match names.as_deref() {
+        Ok([name]) => {
+            // Only now, on Space: nothing about known folders is kept between presses.
+            let found = match shown {
+                Address::Path(p) => item_in_any(&[p], name),
+                Address::Named(n) => {
+                    // The shell is asked only when the name matched no folder at all, not when
+                    // it matched one whose item is ambiguous ("download" for .png and .svg).
+                    let folders = named_folders(&n);
+                    let folders = if folders.is_empty() { shell_named_folders(&n) } else { folders };
+                    item_in_any(&folders, name)
+                }
+            };
+            found.map_or(Selection::Nothing, Selection::One)
+        }
+        Ok([_, _, ..]) => Selection::Many,
+        _ => Selection::Nothing,
+    }
+}
+
+/// Is `focus` a `SHELLDLL_DefView` or inside one, below `dialog`?
+unsafe fn inside_shell_view(dialog: HWND, mut focus: HWND) -> bool {
+    while !focus.0.is_null() && focus != dialog {
+        if class_of(focus) == "SHELLDLL_DefView" {
+            return true;
+        }
+        focus = GetParent(focus).unwrap_or_default();
+    }
+    false
+}
+
+/// What a dialog's address bar shows: the breadcrumb's toolbar carries it as its window
+/// text ("Address: C:\\..." or, for a known folder, "Address: Downloads").
+unsafe fn dialog_address(dialog: HWND) -> Option<Address> {
+    unsafe extern "system" fn visit(hwnd: HWND, found: LPARAM) -> BOOL {
+        let found = &mut *(found.0 as *mut Option<Address>);
+        if class_of(hwnd) == "ToolbarWindow32" {
+            let mut buf = [0u16; 1024];
+            let n = GetWindowTextW(hwnd, &mut buf) as usize;
+            let text = String::from_utf16_lossy(&buf[..n]);
+            // The other toolbars ("Navigation buttons", "Up band") have no ": ".
+            if text.contains(": ") {
+                *found = address(&text);
+            }
+        }
+        BOOL::from(found.is_none())
+    }
+    let mut found: Option<Address> = None;
+    let _ = EnumChildWindows(dialog, Some(visit), LPARAM(&mut found as *mut _ as isize));
+    found
+}
+
+/// Known folders a dialog's address bar can name instead of giving a path, each with the
+/// public folder its library also holds. "Libraries\\Documents" carries the same name as
+/// Documents, so a library is looked up as its two default folders, without loading the
+/// shell's library handler.
+const NAMED_FOLDERS: &[(GUID, Option<GUID>)] = &[
+    (FOLDERID_Desktop, None),
+    (FOLDERID_Downloads, None),
+    (FOLDERID_Documents, Some(FOLDERID_PublicDocuments)),
+    (FOLDERID_Pictures, Some(FOLDERID_PublicPictures)),
+    (FOLDERID_Music, Some(FOLDERID_PublicMusic)),
+    (FOLDERID_Videos, Some(FOLDERID_PublicVideos)),
+    (FOLDERID_Profile, None),
+    (FOLDERID_SkyDrive, None),
+];
+
+/// The file system folders a name in the address bar likely stands for, found the cheap
+/// way: a known folder whose path (a registry read) ends in the name, which covers English
+/// Windows and folders moved into OneDrive, and for an OneDrive root (shown as
+/// "<Name> - Personal" or "OneDrive - <Company>") the OneDrive folders from the environment.
+/// The caller still checks the selected file exists there; on an OneDrive-like name that
+/// isn't the OneDrive root, the file is simply not found. Asked only when Space is pressed.
+unsafe fn named_folders(name: &str) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = NAMED_FOLDERS
+        .iter()
+        .filter(|(id, _)| {
+            known_path(id).is_some_and(|p| p.file_name().is_some_and(|l| l.to_string_lossy().eq_ignore_ascii_case(name)))
+        })
+        .flat_map(with_public)
+        .collect();
+    if looks_like_onedrive_root(name) {
+        for var in ["OneDriveConsumer", "OneDriveCommercial", "OneDrive"] {
+            if let Some(p) = std::env::var_os(var).map(PathBuf::from) {
+                if !folders.contains(&p) {
+                    folders.push(p);
+                }
+            }
+        }
+    }
+    folders
+}
+
+/// The OneDrive root's address-bar names: "<Name> - Personal", "OneDrive - <Company>", "OneDrive".
+fn looks_like_onedrive_root(name: &str) -> bool {
+    name.contains(" - ") || name.eq_ignore_ascii_case("OneDrive")
+}
+
+fn with_public((id, public): &(GUID, Option<GUID>)) -> Vec<PathBuf> {
+    unsafe {
+        let mut v: Vec<PathBuf> = known_path(id).into_iter().collect();
+        v.extend(public.as_ref().and_then(|p| known_path(p)));
+        v
+    }
+}
+
+/// The slow way, when [`named_folders`] matched no folder: the known folders whose shell display
+/// name is the name (a localized Windows). This loads shell COM servers (~2 MB), which are
+/// let go afterwards.
+unsafe fn shell_named_folders(name: &str) -> Vec<PathBuf> {
+    let shown_as_name = |id: &GUID| -> bool {
+        let Ok(item) = SHGetKnownFolderItem::<_, IShellItem>(id, KF_FLAG_DEFAULT, HANDLE::default()) else {
+            return false;
+        };
+        display_name(&item, SIGDN_NORMALDISPLAY).is_some_and(|d| d.eq_ignore_ascii_case(name))
+    };
+    let folders = NAMED_FOLDERS.iter().filter(|(id, _)| shown_as_name(id)).flat_map(with_public).collect();
+    CoFreeUnusedLibraries();
+    folders
+}
+
+/// A known folder's path, without going through the shell namespace.
+unsafe fn known_path(id: &GUID) -> Option<PathBuf> {
+    let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, HANDLE::default()).ok()?;
+    let path = p.to_string().ok();
+    CoTaskMemFree(Some(p.0 as *const _));
+    path.map(PathBuf::from)
+}
