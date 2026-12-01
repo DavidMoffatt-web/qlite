@@ -4,14 +4,14 @@
 #   tab) uploads the zip as a run artifact, so anyone can build qlite from a fork without
 #   installing anything.
 # - A version tag (v0.1.1, v0.2.0, ...) pushed to DavidMoffatt-web/qlite also attaches the zip
-#   to a draft GitHub release.
+#   to its GitHub release, creating a draft release if there is none yet.
 #
 # Runs only in public repos (GitHub-hosted runners are free there). No build cache is used, so
 # every zip is built from the checked-out source alone, with a pinned Rust toolchain. Builds are
 # not code-signed.
 #
 # The build job has a read-only token and never sees GH_TOKEN; only the small publish job can
-# write, and it only touches draft releases.
+# write, and it never replaces a zip on a published release.
 name: Build
 
 on:
@@ -103,19 +103,23 @@ jobs:
         with:
           name: ${{ needs.build.outputs.name }}
 
-      # Creates a draft release, or replaces the zip on one that is still a draft. A published
-      # release is never changed.
-      - name: Attach to a draft release
+      # Creates a draft release for the tag. If a release already exists (for example one made
+      # on GitHub's "Draft a new release" page, which also creates the tag), the zip is added to
+      # it. A zip already on a published release is never replaced.
+      - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           ZIP: ${{ needs.build.outputs.name }}.zip
         run: |
           if draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)"; then
-            if [ "$draft" != "true" ]; then
-              echo "release $GITHUB_REF_NAME is already published; not changing it"; exit 1
+            if [ "$draft" = "true" ]; then
+              gh release upload "$GITHUB_REF_NAME" "$ZIP" --clobber
+            elif gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -qxF "$ZIP"; then
+              echo "published release $GITHUB_REF_NAME already has $ZIP; not replacing it"; exit 1
+            else
+              gh release upload "$GITHUB_REF_NAME" "$ZIP"
             fi
-            gh release upload "$GITHUB_REF_NAME" "$ZIP" --clobber
           else
             gh release create "$GITHUB_REF_NAME" "$ZIP" --draft --verify-tag \
               --title "qlite $GITHUB_REF_NAME" --generate-notes
