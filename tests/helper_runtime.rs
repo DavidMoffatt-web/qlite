@@ -444,3 +444,33 @@ fn pinning_stops_watching_clicks_and_a_closed_viewer_does_too() {
     let f = run(Viewer::Open, s);
     assert_eq!(f.clicks, vec![true, false]);
 }
+
+#[test]
+fn after_one_give_up_a_viewer_that_never_starts_stops_delaying_previews() {
+    // Something keeps the Viewer mutex alive with no Viewer behind it (a process Windows
+    // can't finish ending). The first Space waits it out once; later ones don't wait.
+    let mut s = script([space_on("a.pdf")]);
+    s.push(Step::Wake(Wake::Timeout));
+    // The Viewer the Helper started opens, then is closed and exits.
+    s.extend([Step::Viewer(Viewer::Open), Step::Key(Key::Escape)]);
+    s.extend([Step::Viewer(Viewer::Starting), Step::Wake(Wake::ViewerExited(Some(0)))]);
+    s.extend(space_on("b.pdf"));
+    let f = run(Viewer::Starting, s);
+    let starts: Vec<_> = f.calls.iter().filter(|c| matches!(c, Call::Start(..))).collect();
+    assert_eq!(starts, vec![&Call::Start(file("a.pdf"), false), &Call::Start(file("b.pdf"), false)], "{:?}", f.calls);
+    assert_eq!(f.waits.last(), Some(&IDLE), "b.pdf started at once");
+}
+
+#[test]
+fn a_viewer_the_helper_just_started_is_still_waited_for_after_a_give_up() {
+    let mut s = script([space_on("a.pdf")]);
+    s.push(Step::Wake(Wake::Timeout));
+    // Before the fresh Viewer has a window, the next file waits for it rather than
+    // starting another.
+    s.extend(space_on("b.pdf"));
+    s.extend([Step::Viewer(Viewer::Open), Step::Wake(Wake::ViewerReady)]);
+    let f = run(Viewer::Starting, s);
+    let starts = f.calls.iter().filter(|c| matches!(c, Call::Start(..))).count();
+    assert_eq!(starts, 1, "{:?}", f.calls);
+    assert_eq!(f.calls.last(), Some(&Call::HandOver(file("b.pdf"))));
+}
