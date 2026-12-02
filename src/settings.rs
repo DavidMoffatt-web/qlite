@@ -14,6 +14,7 @@ use std::{
 };
 
 use crate::documents::{theme::Choice, OpenContext, ViewMode};
+use crate::hotkey::Hotkey;
 
 /// File types that can be switched off, by format name (see `documents::formats`), plus
 /// `other` for everything that would get a File card.
@@ -68,6 +69,28 @@ pptx = "fit"
 tiff = "fill"   # multi-page TIFF scans and faxes
 image = "fit"   # single pictures; fill scrolls a tall screenshot at window width
 
+[keys]
+# The key that opens and closes a Preview: "space", or modifiers and one key joined by +,
+# such as "ctrl+space", "alt+q" or "f3". Applies when the Helper next starts.
+preview = "space"
+
+[apps]
+# Experimental, not yet tested with these apps: Space in other file managers. Turning one on
+# also turns on debug mode (see [debug]); if something goes wrong, please open an issue at
+# https://github.com/davidmoffatt-web/qlite/issues. Applies when the Helper next starts.
+# Everything (voidtools): Space, the arrow keys and clicks in its results.
+everything = false
+# File Pilot can't tell other programs which file is selected, so qlite presses its
+# copy-path keys (Ctrl+Shift+C), reads the path from the clipboard, then puts your clipboard
+# back. The path may show up in clipboard history (Win+V). Space only; arrows don't follow.
+filepilot = false
+# One Commander, the same way (its copy-path keys are also Ctrl+Shift+C).
+onecommander = false
+# Whether Space also reaches File Pilot or One Commander after qlite opens or closes a
+# preview there. Off, so their own Space actions (File Pilot's side panel, One Commander's
+# preview) don't open alongside qlite's; turn on to keep them.
+space_to_app = false
+
 [debug]
 # Log every event and metric (timings, memory, handles, key presses, selections) to
 # qlite-debug.log in %LOCALAPPDATA%\qlite. Applies when the Helper next starts.
@@ -110,6 +133,17 @@ pub struct Settings {
     pub theme: Choice,
     /// Whether a Viewer locks itself down before it opens a file.
     pub sandbox: bool,
+    /// The key that opens and closes a Preview.
+    pub preview_key: Hotkey,
+    /// Preview from Everything's results (experimental, off unless asked).
+    pub everything: bool,
+    /// Preview from File Pilot through its copy-path keys and the clipboard (experimental,
+    /// off unless asked).
+    pub filepilot: bool,
+    /// Preview from One Commander the same way (experimental, off unless asked).
+    pub onecommander: bool,
+    /// Let Space through to File Pilot and One Commander too, after qlite acts on it.
+    pub space_to_app: bool,
 }
 
 impl Default for Settings {
@@ -123,6 +157,11 @@ impl Default for Settings {
             views: Vec::new(),
             theme: Choice::System,
             sandbox: true,
+            preview_key: Hotkey::default(),
+            everything: false,
+            filepilot: false,
+            onecommander: false,
+            space_to_app: false,
         }
     }
 }
@@ -160,6 +199,16 @@ impl Settings {
         if VIEWS.iter().any(|&(k, m)| k == key && m != mode) {
             self.views.push((key, mode));
         }
+    }
+
+    /// The experimental file manager supports switched on, by name, for the notice.
+    pub fn experimental_apps(&self) -> Vec<&'static str> {
+        [(self.everything, "Everything"), (self.filepilot, "File Pilot"), (self.onecommander, "One Commander")].iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect()
+    }
+
+    /// Debug mode: asked for, or on because an experimental file manager support is.
+    pub fn debug_on(&self) -> bool {
+        self.debug || !self.experimental_apps().is_empty()
     }
 
     /// What a Viewer passes to every document it opens.
@@ -228,6 +277,26 @@ impl Settings {
                     Some(v) => s.sandbox = v,
                     None => bad(format!("security.sandbox should be true or false, found {value:?}; using true")),
                 },
+                ("apps", "everything") => match parse_bool(value) {
+                    Some(v) => s.everything = v,
+                    None => bad(format!("apps.everything should be true or false, found {value:?}; using false")),
+                },
+                ("apps", "filepilot") => match parse_bool(value) {
+                    Some(v) => s.filepilot = v,
+                    None => bad(format!("apps.filepilot should be true or false, found {value:?}; using false")),
+                },
+                ("apps", "onecommander") => match parse_bool(value) {
+                    Some(v) => s.onecommander = v,
+                    None => bad(format!("apps.onecommander should be true or false, found {value:?}; using false")),
+                },
+                ("apps", "space_to_app") => match parse_bool(value) {
+                    Some(v) => s.space_to_app = v,
+                    None => bad(format!("apps.space_to_app should be true or false, found {value:?}; using false")),
+                },
+                ("keys", "preview") => match Hotkey::parse(value.trim_matches('"')) {
+                    Ok(k) => s.preview_key = k,
+                    Err(why) => bad(format!("keys.preview: {why} (found {value:?}); using space")),
+                },
                 ("view", "theme") => match Choice::from_name(value.trim_matches('"')) {
                     Some(c) => s.theme = c,
                     None => bad(format!("view.theme should be \"system\", \"light\" or \"dark\", found {value:?}; using system")),
@@ -267,10 +336,37 @@ impl Settings {
     }
 }
 
-/// `%APPDATA%\qlite\settings.toml` (roaming, so it follows the user between Shared hosts).
+/// The settings file: `settings.toml` beside qlite.exe if there is one (portable use, say
+/// from a USB stick), else `%APPDATA%\qlite\settings.toml` (roaming, so it follows the user
+/// between Shared hosts).
+///
+/// Worked out once per process. The Helper passes its answer to the Viewers it starts in
+/// [`SETTINGS_ENV`], so a Viewer doesn't look in the exe's folder again: on a Shared host
+/// that folder is often a network share, and every Preview would pay the round trip.
 pub fn default_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("qlite").join("settings.toml"))
+    static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        if let Some(p) = std::env::var_os(SETTINGS_ENV).filter(|p| !p.is_empty()) {
+            return Some(PathBuf::from(p));
+        }
+        let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+        choose_path(exe_dir.as_deref(), std::env::var_os("APPDATA").map(PathBuf::from).as_deref())
+    })
+    .clone()
 }
+
+/// The environment variable the Helper sets on the Viewers it starts: the settings file's
+/// path, as [`default_path`] found it.
+pub const SETTINGS_ENV: &str = "QLITE_SETTINGS";
+
+/// [`default_path`], given qlite.exe's folder and `%APPDATA%`.
+pub fn choose_path(exe_dir: Option<&Path>, appdata: Option<&Path>) -> Option<PathBuf> {
+    let beside = exe_dir.map(|d| d.join(PORTABLE_FILE));
+    beside.filter(|p| p.is_file()).or_else(|| appdata.map(|d| d.join("qlite").join("settings.toml")))
+}
+
+/// The settings file's name beside qlite.exe that makes qlite portable.
+pub const PORTABLE_FILE: &str = "settings.toml";
 
 /// `%LOCALAPPDATA%\qlite`: the user's own folder for the trace log, the error log and the
 /// bench CSV. The exe's folder is shared (and often read-only) on a Shared host.

@@ -480,3 +480,69 @@ fn the_hook_takes_clicks_only_in_an_items_view() {
     // Ctrl or Shift+click builds a multi-selection: left to Explorer.
     assert_eq!(hook_check(Key::Click, Modifiers { ctrl: true, ..none }, items), HookCheck::Modifier);
 }
+
+#[test]
+fn everything_previews_from_its_result_list_only() {
+    use qlite::helper::{foreground_class, hook_wants, Focus, Key, Modifiers, EVERYTHING_RESULTS};
+    const NONE: Modifiers = Modifiers { ctrl: false, shift: false, alt: false, win: false };
+    assert_eq!(foreground_class("EVERYTHING_(1.5a)"), "EVERYTHING");
+    assert_eq!(foreground_class("CabinetWClass"), "CabinetWClass");
+    let list = Focus { foreground_class: foreground_class("EVERYTHING_(1.5a)"), focus_class: EVERYTHING_RESULTS };
+    let search = Focus { foreground_class: "EVERYTHING", focus_class: "Edit" };
+    for key in [Key::Space, Key::Arrow, Key::Click, Key::Escape] {
+        assert!(hook_wants(key, NONE, list), "{key:?}");
+    }
+    assert!(!hook_wants(Key::Space, NONE, search), "typing a space in the search box");
+    assert!(!hook_wants(Key::Escape, NONE, search));
+    // With the setting off the Win32 side passes Everything's own class, which is no browser.
+    assert!(!hook_wants(Key::Space, NONE, Focus { foreground_class: "EVERYTHING_(1.5a)", focus_class: EVERYTHING_RESULTS }));
+}
+
+#[test]
+fn file_pilot_previews_on_space_only_and_never_while_typing() {
+    use qlite::helper::{hook_wants, Focus, Key, Modifiers, COPY_PATH_CLASS, COPY_PATH_ITEMS};
+    const NONE: Modifiers = Modifiers { ctrl: false, shift: false, alt: false, win: false };
+    let list = Focus { foreground_class: COPY_PATH_CLASS, focus_class: COPY_PATH_ITEMS };
+    let typing = Focus { foreground_class: COPY_PATH_CLASS, focus_class: "Edit" };
+    assert!(hook_wants(Key::Space, NONE, list));
+    assert!(hook_wants(Key::Escape, NONE, list));
+    // Each read borrows the clipboard: arrows and clicks don't follow the selection here.
+    assert!(!hook_wants(Key::Arrow, NONE, list));
+    assert!(!hook_wants(Key::Click, NONE, list));
+    assert!(!hook_wants(Key::Space, NONE, typing));
+    assert!(!hook_wants(Key::Escape, NONE, typing));
+    // Without the setting the Win32 side reports File Pilot's real class, which is no browser.
+    assert!(!hook_wants(Key::Space, NONE, Focus { foreground_class: "FilePilotWindowClass", focus_class: "x" }));
+}
+
+#[test]
+fn an_experimental_file_manager_says_so_once_with_where_to_report() {
+    use qlite::helper::{Action, Event, Helper, ISSUES_URL};
+    use qlite::settings::Settings;
+    let mut h = Helper::default();
+    let loaded = Settings::parse("[apps]\neverything = true\n");
+    let actions = h.handle(Event::SettingsLoaded(loaded.clone()));
+    match actions.as_slice() {
+        [Action::Notice(text)] => {
+            assert!(text.contains("Everything") && text.contains("experimental") && text.contains(ISSUES_URL), "{text}");
+            assert!(!text.contains("File Pilot"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(h.handle(Event::SettingsLoaded(loaded)).is_empty(), "once per Helper run");
+    assert!(Helper::default().handle(Event::SettingsLoaded(Settings::parse(""))).is_empty());
+}
+
+#[test]
+fn space_is_kept_from_copy_path_apps_and_for_a_picked_key_only() {
+    use qlite::helper::{keep_from_app, Focus, Key, COPY_PATH_CLASS, COPY_PATH_ITEMS};
+    let explorer = Focus { foreground_class: "CabinetWClass", focus_class: "DirectUIHWND" };
+    let pilot = Focus { foreground_class: COPY_PATH_CLASS, focus_class: COPY_PATH_ITEMS };
+    assert!(!keep_from_app(Key::Space, true, false, explorer), "plain Space reaches Explorer as before");
+    assert!(keep_from_app(Key::Space, false, false, explorer), "a picked key is qlite's");
+    assert!(keep_from_app(Key::Space, true, false, pilot), "File Pilot's own Space panel stays shut");
+    assert!(!keep_from_app(Key::Space, true, true, pilot), "unless space_to_app lets it through");
+    assert!(keep_from_app(Key::Space, false, true, pilot), "a picked key stays qlite's either way");
+    assert!(!keep_from_app(Key::Escape, true, false, pilot));
+    assert!(!keep_from_app(Key::Arrow, false, false, explorer));
+}

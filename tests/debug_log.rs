@@ -108,6 +108,7 @@ fn every_event_writes_its_exact_line() {
             "\"event\":\"action\",\"action\":\"Show(\\\"C:\\\\\\\\x.txt\\\")\"".into(),
         ),
         (Event::HookInstalled, "\"event\":\"hook_installed\"".into()),
+        (Event::PreviewKey { name: "ctrl+space" }, "\"event\":\"preview_key\",\"key\":\"ctrl+space\"".into()),
         (Event::HookFailed { error: &error }, "\"event\":\"hook_failed\",\"error\":\"access denied\"".into()),
         (
             Event::Selection { selection: &one, lookup_ms: 4.44 },

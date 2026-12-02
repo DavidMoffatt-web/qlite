@@ -107,6 +107,8 @@ pub enum Event<'a> {
     /// An action the Helper asked for.
     Action { action: &'a helper::Action },
     HookInstalled,
+    /// The preview key the Helper's hook listens for, as the settings file writes it.
+    PreviewKey { name: &'a str },
     HookFailed { error: &'a dyn Display },
     /// The shell's answer to a selection lookup.
     Selection { selection: &'a Selection, lookup_ms: f64 },
@@ -189,6 +191,7 @@ impl Event<'_> {
             Event::Helper { .. } => "event",
             Event::Action { .. } => "action",
             Event::HookInstalled => "hook_installed",
+            Event::PreviewKey { .. } => "preview_key",
             Event::HookFailed { .. } => "hook_failed",
             Event::Selection { .. } => "selection",
             Event::ViewerExit { .. } => "viewer_exit",
@@ -253,6 +256,9 @@ impl Event<'_> {
                     .str("exe", exe);
             }
             Event::Heartbeat | Event::HookInstalled | Event::InboxEventFailed => {}
+            Event::PreviewKey { name } => {
+                w.str("key", name);
+            }
             Event::Panic { message } => {
                 w.display("message", message);
             }

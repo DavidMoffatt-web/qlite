@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        atomic::{AtomicIsize, Ordering},
+        atomic::{AtomicBool, AtomicIsize, Ordering},
         mpsc, OnceLock,
     },
     time::{Duration, Instant},
@@ -31,7 +31,11 @@ use qlite::handover::{
     ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, SAVE_VIEW, SAVE_WINDOW, THEME, UNPINNED, VIEWER_MUTEX,
 };
 use qlite::helper::runtime::{Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
-use qlite::helper::{hook_check, Event, Focus, HookCheck, Key, Modifiers, PinCheck, Selection, HELPER_MUTEX};
+use qlite::helper::{
+    foreground_class, hook_check, keep_from_app, Event, Focus, HookCheck, Key, Modifiers, PinCheck, Selection, EVERYTHING_CLASS, EVERYTHING_RESULTS,
+    COPY_PATH_CLASS, COPY_PATH_ITEMS, HELPER_MUTEX,
+};
+use qlite::hotkey::Hotkey;
 use windows::{
     core::{Interface, GUID, VARIANT},
     Win32::{
@@ -48,7 +52,7 @@ use windows::{
     },
 };
 
-use super::{debug, instance as win_instance, tray};
+use super::{debug, copy_path, instance as win_instance, tray};
 
 /// The inbox's sending end: the hook thread and the tray post here.
 static TX: OnceLock<mpsc::Sender<Event>> = OnceLock::new();
@@ -59,6 +63,12 @@ static INBOX_EVENT: OnceLock<isize> = OnceLock::new();
 static PIN_WINDOW: OnceLock<isize> = OnceLock::new();
 /// The low-level mouse hook (a raw HHOOK; 0 = none), set and read on the hook thread only.
 static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
+/// The preview key from the settings file, read once before the hook is installed.
+static PREVIEW_KEY: OnceLock<Hotkey> = OnceLock::new();
+/// `[apps] space_to_app`: plain Space also reaches File Pilot and One Commander.
+static SPACE_TO_APP: AtomicBool = AtomicBool::new(false);
+/// Whether `[apps] everything` is on (experimental, off unless asked for).
+static EVERYTHING_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Posted to [`PIN_WINDOW`]: WPARAM 1 hooks the mouse, 0 unhooks it.
 const WM_WATCH_CLICKS: u32 = WM_APP + 2;
 
@@ -94,6 +104,16 @@ pub fn run() {
     // Debug mode: the Helper's own numbers once a minute (its 5 MB idle budget).
     debug::heartbeat(Duration::from_secs(60));
 
+    // Settings are read once at start (file types and the preview key; a Viewer reads its
+    // own on open). The key is needed before the hook goes in.
+    let loaded = super::load_settings();
+    let _ = PREVIEW_KEY.set(loaded.settings.preview_key);
+    SPACE_TO_APP.store(loaded.settings.space_to_app, Ordering::Relaxed);
+    copy_path::enable(loaded.settings.filepilot, loaded.settings.onecommander);
+    EVERYTHING_ON.store(loaded.settings.everything, Ordering::Relaxed);
+    let key_name = loaded.settings.preview_key.name();
+    debug::emit(|| DebugEvent::PreviewKey { name: &key_name });
+
     // Worker thread owns COM (STA). The hook thread must never block on the shell.
     let inbox_event = inbox_event.0 as isize;
     std::thread::spawn(move || unsafe {
@@ -105,8 +125,6 @@ pub fn run() {
             viewer: None,
         };
         let mut runtime = Runtime::new(ports);
-        // Settings are read once at start (file types; a Viewer reads its own on open).
-        let loaded = super::load_settings();
         tray::set_theme(loaded.settings.theme);
         runtime.handle(Event::SettingsLoaded(loaded));
         if tray::quicklook_running() {
@@ -242,11 +260,11 @@ extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRES
             let m = &*(lparam.0 as *const MSLLHOOKSTRUCT);
             let under = WindowFromPoint(m.pt);
             if !under.0.is_null() {
-                let (fg, focus) = (class_of(GetAncestor(under, GA_ROOT)), class_of(under));
+                let (fg, focus) = classes(GetAncestor(under, GA_ROOT), under);
                 let focus = Focus { foreground_class: &fg, focus_class: &focus };
                 let mods = modifiers();
                 let check = hook_check(Key::Click, mods, focus);
-                debug::emit(|| DebugEvent::Key {
+                debug::emit_later(|| DebugEvent::Key {
                     key: Key::Click,
                     focus: Some(KeyFocus { check, foreground: &fg, focus: focus.focus_class, modifier: mods.any() }),
                 });
@@ -447,6 +465,9 @@ impl ViewerProcess for Win32 {
         if debug::on() {
             cmd.arg("--debug");
         }
+        if let Some(settings) = qlite::settings::default_path() {
+            cmd.env(qlite::settings::SETTINGS_ENV, settings);
+        }
         let started = Instant::now();
         match cmd.spawn() {
             Ok(child) => {
@@ -544,21 +565,34 @@ impl Log for Win32 {
 
 extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
-        if code >= 0 && wparam.0 as u32 == WM_KEYDOWN {
+        // Alt held turns a key press into WM_SYSKEYDOWN, so an Alt+ preview key comes as one.
+        if code >= 0 && matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
             let k = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-            let key = match VIRTUAL_KEY(k.vkCode as u16) {
-                VK_SPACE => Some(Key::Space),
-                VK_ESCAPE => Some(Key::Escape),
-                // Never swallowed: Explorer moves the selection, the Helper reads it once settled.
-                VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT => Some(Key::Arrow),
-                _ => None,
+            // The copy-path keys the Helper itself sends to File Pilot.
+            if k.dwExtraInfo == copy_path::INJECTED {
+                return CallNextHookEx(None, code, wparam, lparam);
+            }
+            let preview_key = PREVIEW_KEY.get().copied().unwrap_or_default();
+            let vk = VIRTUAL_KEY(k.vkCode as u16);
+            // The modifiers are read only for the keys the Helper cares about.
+            let key = if vk.0 == preview_key.vk {
+                let held = modifiers();
+                // The preview key's own modifiers are part of it, not "a modifier held".
+                preview_key.matches(vk.0, held).then_some((Key::Space, Modifiers::default()))
+            } else {
+                match vk {
+                    VK_ESCAPE => Some(Key::Escape),
+                    // Never swallowed: Explorer moves the selection, the Helper reads it once settled.
+                    VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT => Some(Key::Arrow),
+                    _ => None,
+                }
+                .map(|key| (key, modifiers()))
             };
-            if let Some(key) = key {
+            if let Some((key, mods)) = key {
                 if let Some((fg, focus)) = focus_classes() {
                     let focus = Focus { foreground_class: &fg, focus_class: &focus };
-                    let mods = modifiers();
                     let check = hook_check(key, mods, focus);
-                    debug::emit(|| DebugEvent::Key {
+                    debug::emit_later(|| DebugEvent::Key {
                         key,
                         focus: Some(KeyFocus {
                             check,
@@ -569,9 +603,12 @@ extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESU
                     });
                     if check == HookCheck::Wanted {
                         post(Event::Key(key));
+                        if keep_from_app(key, preview_key.is_plain_space(), SPACE_TO_APP.load(Ordering::Relaxed), focus) {
+                            return LRESULT(1);
+                        }
                     }
                 } else {
-                    debug::emit(|| DebugEvent::Key { key, focus: None });
+                    debug::emit_later(|| DebugEvent::Key { key, focus: None });
                 }
             }
         }
@@ -612,7 +649,51 @@ unsafe fn focus_hwnds() -> Option<(HWND, HWND)> {
 
 unsafe fn focus_classes() -> Option<(String, String)> {
     let (fg, focus) = focus_hwnds()?;
-    Some((class_of(fg), class_of(focus)))
+    Some(classes(fg, focus))
+}
+
+/// The classes the hook check goes by, for this top-level window and focused window.
+/// Everything is named [`EVERYTHING_CLASS`], and while its result list has the focus that
+/// focus is reported as [`EVERYTHING_RESULTS`].
+unsafe fn classes(fg: HWND, focus: HWND) -> (String, String) {
+    if copy_path::is_copy_path_app(fg) {
+        let focus = if copy_path::caret_showing(fg) { "Edit" } else { COPY_PATH_ITEMS };
+        return (COPY_PATH_CLASS.to_string(), focus.to_string());
+    }
+    let (fg_class, focus_class) = (class_of(fg), class_of(focus));
+    if foreground_class(&fg_class) != EVERYTHING_CLASS {
+        return (fg_class, focus_class);
+    }
+    // Everything is only a browser while its support is switched on.
+    if !EVERYTHING_ON.load(Ordering::Relaxed) {
+        return (fg_class, focus_class);
+    }
+    if focus_class != "Edit" && everything_results(fg).is_some() {
+        return (EVERYTHING_CLASS.to_string(), EVERYTHING_RESULTS.to_string());
+    }
+    (EVERYTHING_CLASS.to_string(), focus_class)
+}
+
+/// Everything's hidden "result list has the focus" window, a child of its search window.
+unsafe fn everything_results(everything: HWND) -> Option<HWND> {
+    let class: Vec<u16> = EVERYTHING_RESULTS.encode_utf16().chain(Some(0)).collect();
+    FindWindowExW(everything, None, windows::core::PCWSTR(class.as_ptr()), windows::core::PCWSTR::null())
+        .ok()
+        .filter(|h| !h.0.is_null())
+}
+
+/// The focused result in Everything: the text of its hidden window. No clipboard, no COM.
+unsafe fn everything_selection(everything: HWND) -> Selection {
+    let Some(results) = everything_results(everything) else { return Selection::Unknown };
+    let mut buf = vec![0u16; 32_768];
+    let n = GetWindowTextW(results, &mut buf).max(0) as usize;
+    let text = String::from_utf16_lossy(&buf[..n]);
+    let path = PathBuf::from(text.trim());
+    if path.as_os_str().is_empty() || !path.is_absolute() {
+        Selection::Nothing
+    } else {
+        Selection::One(path)
+    }
 }
 
 /// Asks the shell what is selected in whichever Explorer view, desktop or Open/Save dialog
@@ -620,8 +701,17 @@ unsafe fn focus_classes() -> Option<(String, String)> {
 fn selection() -> Selection {
     unsafe {
         let Some((fg, focus)) = focus_hwnds() else { return Selection::Unknown };
-        if class_of(fg) == DIALOG_CLASS {
+        let fg_class = class_of(fg);
+        if fg_class == DIALOG_CLASS {
             return dialog_selection(fg, focus);
+        }
+        if foreground_class(&fg_class) == EVERYTHING_CLASS && EVERYTHING_ON.load(Ordering::Relaxed) {
+            return everything_selection(fg);
+        }
+        if copy_path::is_copy_path_app(fg) {
+            // The clipboard's owner must pump messages: the hook thread's window does.
+            let Some(&owner) = PIN_WINDOW.get() else { return Selection::Unknown };
+            return copy_path::selection(HWND(owner as *mut _));
         }
         let Ok(windows) = CoCreateInstance::<_, IShellWindows>(&ShellWindows, None, CLSCTX_ALL) else {
             return Selection::Unknown;

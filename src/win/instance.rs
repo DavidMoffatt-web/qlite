@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use qlite::handover::{HELPER_WINDOW_CLASS, PINNED_PROP, SHOW_PATH, VIEWER_READY_EVENT, VIEWER_WINDOW_CLASS};
+use qlite::handover::{HELPER_WINDOW_CLASS, PINNED_PROP, VIEWER_READY_EVENT, VIEWER_WINDOW_CLASS};
 use windows::{
     core::PCWSTR,
     Win32::{
@@ -21,7 +21,7 @@ use windows::{
             },
         },
         UI::WindowsAndMessaging::{
-            FindWindowExW, GetPropW, PostMessageW, RemovePropW, SendMessageTimeoutW, SetPropW, HWND_MESSAGE,
+            FindWindowExW, GetPropW, RemovePropW, SendMessageTimeoutW, SetPropW, HWND_MESSAGE,
             SMTO_ABORTIFHUNG, WM_CLOSE, WM_COPYDATA,
         },
     },
@@ -154,11 +154,6 @@ pub fn helper_window() -> Option<HWND> {
     }
 }
 
-/// Hands `path` to the Preview window. False if it did not take it (hung or gone).
-pub fn send_path(hwnd: HWND, path: &Path) -> bool {
-    send(hwnd, SHOW_PATH, Some(path))
-}
-
 /// How a window answered a message sent with [`send_answer`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -226,8 +221,16 @@ pub fn ask_helper_to_save(tag: usize, data: &str) {
     }
 }
 
+/// Closes the Preview window and returns once it is gone (or after 2 s if it is busy, or at
+/// once if it has stopped answering).
+///
+/// Sent, not posted: a window handles messages sent to it before ones posted to it, so a
+/// posted close could lose to the next file handed over (Space right after a click on empty
+/// space closed the Preview): the window took the file, then closed with it. Once this
+/// returns the window is gone, and the next file goes to a fresh Viewer.
 pub fn close(hwnd: HWND) {
     unsafe {
-        let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        let mut result = 0usize;
+        let _ = SendMessageTimeoutW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 2000, Some(&mut result));
     }
 }

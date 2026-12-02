@@ -76,3 +76,15 @@ fn decode_photo_is_its_own_role() {
     assert_eq!(parse(args(&["--decode-photo-stdin"])), Role::DecodePhoto(PhotoInput::Stdin));
     assert_eq!(parse(args(&["--decode-photo"])), Role::Helper, "no path: nothing to decode");
 }
+
+#[test]
+fn toggle_is_for_other_file_managers() {
+    match parse(args(&["--toggle", "C:\\x.pdf"])) {
+        Role::Viewer(v) => assert!(v.toggle && !v.bench && v.file == PathBuf::from("C:\\x.pdf")),
+        other => panic!("{other:?}"),
+    }
+    match parse(args(&["C:\\x.pdf"])) {
+        Role::Viewer(v) => assert!(!v.toggle),
+        other => panic!("{other:?}"),
+    }
+}

@@ -33,6 +33,8 @@ use windows::Win32::{
 };
 
 static ON: AtomicBool = AtomicBool::new(false);
+/// The size past which a process starting in debug mode sets the log aside.
+const MAX_LOG_BYTES: u64 = 10 << 20;
 static ROLE: OnceLock<&'static str> = OnceLock::new();
 static FILE: Mutex<Option<File>> = Mutex::new(None);
 
@@ -43,9 +45,18 @@ pub fn init(role: &'static str, on: bool) {
     if !on {
         return;
     }
-    let file = OpenOptions::new().create(true).append(true).open(super::log_path(LOG_FILE));
+    // Debug mode can be on for good (an experimental file manager support turns it on), so
+    // the log is kept small: past 10 MB it becomes qlite-debug.old.log and a new one starts.
+    let path = super::log_path(LOG_FILE);
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
+        let _ = std::fs::rename(&path, path.with_extension("old.log"));
+    }
+    let file = OpenOptions::new().create(true).append(true).open(&path);
     let Ok(file) = file else { return };
     *FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+    if role == "helper" {
+        start_later_writer();
+    }
     ON.store(true, Ordering::Relaxed);
 
     let mut session = 0u32;
@@ -78,9 +89,49 @@ pub fn emit<'a>(make: impl FnOnce() -> Event<'a>) {
     }
 }
 
+/// [`emit`] for the Helper's keyboard and mouse hooks. A low-level hook holds up every key
+/// press and click on the machine until it returns, so the hook never waits on the log
+/// file (a profile folder on a Shared host can be slow): the line is made here and written
+/// by a thread of its own.
+#[inline]
+pub fn emit_later<'a>(make: impl FnOnce() -> Event<'a>) {
+    if on() {
+        later(&make());
+    }
+}
+
+#[inline(never)]
+fn later(event: &Event) {
+    if let Some(tx) = LATER.get() {
+        let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(line_of(event));
+    }
+}
+
+/// The writer behind [`emit_later`], started with debug mode so a hook never starts a thread.
+static LATER: OnceLock<Mutex<std::sync::mpsc::Sender<String>>> = OnceLock::new();
+
+fn start_later_writer() {
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in rx {
+            if let Some(f) = FILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                let _ = f.write_all(line.as_bytes());
+            }
+        }
+    });
+    let _ = LATER.set(Mutex::new(tx));
+}
+
 /// Kept out of line so `emit` stays a load and a branch at every call site.
 #[inline(never)]
 fn write(event: &Event) {
+    let line = line_of(event);
+    if let Some(f) = FILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+fn line_of(event: &Event) -> String {
     let stamp = Stamp {
         t: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0),
         pid: std::process::id(),
@@ -88,10 +139,7 @@ fn write(event: &Event) {
         ms: super::start_time().elapsed().as_secs_f64() * 1000.0,
     };
     let m = event.carries_metrics().then(metrics);
-    let line = event.line(&stamp, m.as_ref());
-    if let Some(f) = FILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        let _ = f.write_all(line.as_bytes());
-    }
+    event.line(&stamp, m.as_ref())
 }
 
 /// Logs the process numbers every `every` on a background thread (the Helper's idle check).
