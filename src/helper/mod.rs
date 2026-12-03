@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::documents::theme::Choice;
-use crate::settings::{Loaded, Settings};
+use crate::settings::{Change, Loaded, Settings};
 
 pub mod runtime;
 
@@ -213,6 +213,9 @@ pub enum Event {
     PinRefused,
     /// The answer to [`Action::RaisePinned`].
     PinnedChecked(PinCheck),
+    /// A Viewer asked for this change in the settings file
+    /// ([`crate::handover::SAVE_SETTING`]).
+    SaveSetting(Change),
 }
 
 /// What [`Action::RaisePinned`] found among the pinned windows.
@@ -294,6 +297,8 @@ pub enum Action {
     /// Save this theme choice to the settings file, show it in the tray menu, and tell every
     /// open Preview (pinned ones too) to redraw in it.
     SetTheme(Choice),
+    /// Make this change in the settings file, after any asked for before it.
+    SaveSetting(Change),
     /// Remove the tray icon and stop the Helper.
     Exit,
     /// If a pinned window shows this file, bring it to the front; report
@@ -418,6 +423,7 @@ impl Helper {
                 vec![Action::Adopt]
             }
             Event::PinRefused => vec![Action::Notice(PIN_LIMIT_NOTICE.to_string())],
+            Event::SaveSetting(change) => vec![Action::SaveSetting(change)],
             Event::PinnedChecked(check) => {
                 self.pins_open = check.any_open;
                 match self.pending_space.take() {

@@ -12,7 +12,7 @@
 //! - The Helper watches the Viewer's process and reads its exit code: see [`ViewerExit`].
 
 use crate::documents::ViewMode;
-use crate::settings::{WindowRect, VIEWS};
+use crate::settings::{Change, WindowRect, VIEWS};
 
 /// Named objects under `Local\` live in the session's own namespace, so each user on a
 /// Shared host gets their own Viewer and never blocks anyone else's.
@@ -114,22 +114,35 @@ pub const RAISE_IF_SHOWING: usize = 0x716c_7266; // "qlrf"
 /// Helper -> every Preview: the theme choice changed; the data is its settings name.
 pub const THEME: usize = 0x716c_7468; // "qlth"
 
-/// Viewer -> Helper: save the Preview's placement ([`window_message`]) or a Fill/Fit choice
-/// ([`view_message`]) in the settings file. A sandboxed Viewer can't write the file itself.
-pub const SAVE_WINDOW: usize = 0x716c_7377; // "qlsw"
-pub const SAVE_VIEW: usize = 0x716c_7376; // "qlsv"
+/// Viewer -> Helper: make a [`Change`] in the settings file ([`save_message`]). The Helper
+/// owns the file: a sandboxed Viewer can't write it, and one writer keeps saves in order.
+pub const SAVE_SETTING: usize = 0x716c_7373; // "qlss"
 
-/// The data of a [`SAVE_WINDOW`] message.
-pub fn window_message(r: WindowRect) -> String {
-    format!("{},{},{},{}", r.x, r.y, r.width, r.height)
+/// The data of a [`SAVE_SETTING`] message, or `None` for a change a Viewer never asks for
+/// (the theme is the tray's).
+pub fn save_message(change: &Change) -> Option<String> {
+    match *change {
+        Change::Window(r) => Some(format!("window:{},{},{},{}", r.x, r.y, r.width, r.height)),
+        Change::View(key, mode) => Some(format!("view:{key}={}", mode.name())),
+        Change::Theme(_) => None,
+    }
+}
+
+/// The change a [`SAVE_SETTING`] message asks for. The sender is a process that reads files
+/// nobody vouches for, so anything but a sensible placement or a known Fill/Fit choice is
+/// refused.
+pub fn parse_save(data: &str) -> Option<Change> {
+    match data.split_once(':')? {
+        ("window", rect) => parse_window(rect).map(Change::Window),
+        ("view", view) => parse_view(view).map(|(key, mode)| Change::View(key, mode)),
+        _ => None,
+    }
 }
 
 /// Farthest from the origin, and largest, a saved placement may be: far beyond any desktop.
 const MAX_PLACE: i32 = 1_000_000;
 
-/// The placement a [`SAVE_WINDOW`] message asks for. The sender is a process that reads
-/// files nobody vouches for, so anything but four sensible numbers is refused.
-pub fn parse_window(data: &str) -> Option<WindowRect> {
+fn parse_window(data: &str) -> Option<WindowRect> {
     let mut n = data.split(',').map(|v| v.parse::<i32>().ok());
     let (x, y, width, height) = (n.next()??, n.next()??, n.next()??, n.next()??);
     let ok = n.next().is_none()
@@ -140,13 +153,7 @@ pub fn parse_window(data: &str) -> Option<WindowRect> {
     ok.then_some(WindowRect { x, y, width, height })
 }
 
-/// The data of a [`SAVE_VIEW`] message.
-pub fn view_message(key: &str, mode: ViewMode) -> String {
-    format!("{key}={}", mode.name())
-}
-
-/// The choice a [`SAVE_VIEW`] message asks for: a key from [`VIEWS`] and a mode, or nothing.
-pub fn parse_view(data: &str) -> Option<(&'static str, ViewMode)> {
+fn parse_view(data: &str) -> Option<(&'static str, ViewMode)> {
     let (key, mode) = data.split_once('=')?;
     let &(key, _) = VIEWS.iter().find(|(k, _)| *k == key)?;
     Some((key, ViewMode::from_name(mode)?))

@@ -115,7 +115,6 @@ pub fn dpi_changed(hwnd: HWND, wparam: usize, lparam: LPARAM) -> f32 {
 /// Records where the Preview is now, so the next one reopens there. A minimised or
 /// maximised Preview saves its normal (restored) rectangle.
 pub fn save(hwnd: HWND) {
-    let Some(path) = settings::default_path() else { return };
     unsafe {
         let mut r = RECT::default();
         if IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
@@ -129,11 +128,6 @@ pub fn save(hwnd: HWND) {
         } else if GetWindowRect(hwnd, &mut r).is_err() {
             return;
         }
-        if super::sandbox::active() {
-            // A sandboxed Viewer can't write the settings file: the Helper does it.
-            super::instance::ask_helper_to_save(qlite::handover::SAVE_WINDOW, &qlite::handover::window_message(rect_of(r)));
-        } else {
-            let _ = settings::save_window(&path, rect_of(r));
-        }
+        super::settings_save::save(settings::Change::Window(rect_of(r)));
     }
 }

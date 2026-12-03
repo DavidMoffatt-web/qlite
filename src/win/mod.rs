@@ -12,6 +12,7 @@ mod photo_child;
 mod placement;
 mod platform;
 mod sandbox;
+mod settings_save;
 mod theme;
 mod tray;
 mod viewer;

@@ -546,3 +546,14 @@ fn space_is_kept_from_copy_path_apps_and_for_a_picked_key_only() {
     assert!(!keep_from_app(Key::Escape, true, false, pilot));
     assert!(!keep_from_app(Key::Arrow, false, false, explorer));
 }
+
+#[test]
+fn a_viewers_settings_change_is_saved_in_the_order_asked() {
+    use qlite::documents::ViewMode;
+    use qlite::settings::{Change, WindowRect};
+    let mut h = Helper::new();
+    let view = Change::View("pdf", ViewMode::Fit);
+    let place = Change::Window(WindowRect { x: 1, y: 2, width: 300, height: 400 });
+    assert_eq!(h.handle(Event::SaveSetting(view.clone())), vec![Action::SaveSetting(view)]);
+    assert_eq!(h.handle(Event::SaveSetting(place.clone())), vec![Action::SaveSetting(place)]);
+}

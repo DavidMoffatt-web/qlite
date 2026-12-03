@@ -28,7 +28,7 @@ use qlite::debug::{Event as DebugEvent, KeyFocus};
 use qlite::documents::theme::Choice;
 use qlite::handover::SHOW_PATH;
 use qlite::handover::{
-    ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, SAVE_VIEW, SAVE_WINDOW, THEME, UNPINNED, VIEWER_MUTEX,
+    ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, SAVE_SETTING, THEME, UNPINNED, VIEWER_MUTEX,
 };
 use qlite::helper::runtime::{Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
 use qlite::helper::{
@@ -200,25 +200,14 @@ extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     }
     if msg == WM_COPYDATA {
         let received = unsafe { win_instance::received(lparam) };
-        // A sandboxed Viewer can't write the settings file, so it asks here. It reads files
-        // nobody vouches for: only a well-formed placement or Fill/Fit choice is saved.
-        if let Some((tag @ (SAVE_WINDOW | SAVE_VIEW), Some(data))) = &received {
-            let (data, path) = (data.to_string_lossy(), qlite::settings::default_path());
-            let saved = match (path, *tag) {
-                (Some(path), SAVE_WINDOW) => {
-                    qlite::handover::parse_window(&data).map(|rect| qlite::settings::save_window(&path, rect))
-                }
-                (Some(path), _) => {
-                    qlite::handover::parse_view(&data).map(|(key, mode)| qlite::settings::save_view(&path, key, mode))
-                }
-                (None, _) => None,
-            };
-            return LRESULT(matches!(saved, Some(Ok(()))) as isize);
-        }
         let event = match received {
             Some((PINNED, _)) => Some(Event::PreviewPinned),
             Some((UNPINNED, Some(path))) => Some(Event::PreviewUnpinned(path)),
             Some((PIN_REFUSED, _)) => Some(Event::PinRefused),
+            // Viewers save settings through here (`settings_save`). A Viewer reads files nobody
+            // vouches for: only a well-formed placement or Fill/Fit choice gets through. The
+            // write happens on the worker, never on this (the keyboard hook's) thread.
+            Some((SAVE_SETTING, Some(data))) => qlite::handover::parse_save(&data.to_string_lossy()).map(Event::SaveSetting),
             _ => None,
         };
         return match event {
@@ -533,10 +522,13 @@ impl Tray for Win32 {
             tray::open_in_notepad(&path);
         }
     }
-    fn set_theme(&mut self, choice: Choice) {
+    fn save_setting(&mut self, change: &qlite::settings::Change) {
         if let Some(path) = qlite::settings::default_path() {
-            let _ = qlite::settings::save_theme(&path, choice);
+            let _ = qlite::settings::save(&path, change);
         }
+    }
+    fn set_theme(&mut self, choice: Choice) {
+        self.save_setting(&qlite::settings::Change::Theme(choice));
         tray::set_theme(choice);
         // The live Preview and every pinned one redraw now.
         let name = std::path::Path::new(choice.name());

@@ -219,14 +219,9 @@ fn swap_to(hwnd: HWND, path: &Path) -> bool {
 /// next Preview of that kind (this window and pinned ones keep what they show).
 fn save_view_change() {
     let change = STATE.with(|s| s.borrow_mut().as_mut().filter(|v| !v.bench).and_then(|v| v.shown.preview_mut().take_view_change()));
-    let (Some((key, mode)), Some(path)) = (change, qlite::settings::default_path()) else { return };
+    let Some((key, mode)) = change else { return };
     trace(&format!("view {key} = {}", mode.name()));
-    if super::sandbox::active() {
-        // A sandboxed Viewer can't write the settings file: the Helper does it.
-        win_instance::ask_helper_to_save(handover::SAVE_VIEW, &handover::view_message(key, mode));
-    } else {
-        let _ = qlite::settings::save_view(&path, key, mode);
-    }
+    super::settings_save::save(qlite::settings::Change::View(key, mode));
 }
 
 /// F: switches between Fill and Fit.
