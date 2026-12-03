@@ -224,6 +224,19 @@ fn the_sandbox_is_on_by_default_and_can_be_switched_off() {
 }
 
 #[test]
+fn media_autoplays_by_default_and_can_be_switched_off() {
+    assert!(Settings::parse(DEFAULT_FILE).settings.autoplay);
+    assert!(Settings::parse("").settings.open_context(None).autoplay);
+    let off = Settings::parse(&DEFAULT_FILE.replace("autoplay = true", "autoplay = false"));
+    assert!(off.problems.is_empty(), "{:?}", off.problems);
+    assert!(!off.settings.autoplay);
+    assert!(!off.settings.open_context(None).autoplay);
+    let bad = Settings::parse("[media]\nautoplay = maybe\n");
+    assert!(bad.settings.autoplay);
+    assert_eq!(bad.problems.len(), 1);
+}
+
+#[test]
 fn a_settings_file_beside_the_exe_makes_qlite_portable() {
     use qlite::settings::choose_path;
     let dir = TempDir::new("portable");
@@ -378,4 +391,17 @@ fn a_change_with_no_file_yet_starts_from_the_defaults() {
     save(&path, &Change::Window(LEFT)).unwrap();
     let written = std::fs::read_to_string(&path).unwrap();
     assert_eq!(written, with_window(DEFAULT_FILE, LEFT));
+}
+
+#[test]
+fn the_window_saves_autoplay_and_the_media_types() {
+    let old = "[types]\npdf = true\n";
+    let mut s = Settings::parse(old).settings;
+    s.autoplay = false;
+    s.disabled.insert("video".to_string());
+    let out = rewrite(old, &s);
+    let back = Settings::parse(&out);
+    assert!(back.problems.is_empty(), "{:?}", back.problems);
+    assert_eq!(back.settings, s);
+    assert!(out.contains("[media]\nautoplay = false"), "{out}");
 }

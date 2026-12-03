@@ -29,6 +29,8 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 # Windows-only: the window, the Helper and the pdfium-backed PDF document.
 [target.'cfg(windows)'.dependencies]
 pdfium-render = { version = "0.8", default-features = false, features = ["thread_safe", "pdfium_latest"] }
+# Already in the tree via windows; its `implement` macro builds the video frame callback.
+windows-core = "0.58"
 
 [dev-dependencies]
 # Already in the tree via calamine; used to generate xlsx/docx/pptx packages inside tests.
@@ -37,6 +39,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.58"
 features = [
+  "implement",
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Dwm",
@@ -66,6 +69,7 @@ features = [
   "Win32_System_Variant",
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",
+  "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_Accessibility",
   "Win32_UI_Controls",
   "Win32_System_ApplicationInstallationAndServicing",

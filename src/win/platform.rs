@@ -31,6 +31,7 @@ pub fn install() {
         spawn_photo_decoder: super::photo_child::spawn,
         photo_decoded: super::photo_child::decoded,
         wake,
+        open_media: super::media::open,
     });
 }
 
@@ -94,7 +95,7 @@ pub fn set_wake_window(hwnd: HWND) {
 }
 
 /// Repaints the Preview window, from any thread: InvalidateRect only marks it for a WM_PAINT.
-fn wake() {
+pub(super) fn wake() {
     let h = WINDOW.load(Ordering::Acquire);
     if h != 0 {
         unsafe {

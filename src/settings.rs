@@ -18,7 +18,7 @@ use crate::hotkey::Hotkey;
 
 /// File types that can be switched off, by format name (see `documents::formats`), plus
 /// `other` for everything that would get a File card.
-pub const TYPES: &[&str] = &["pdf", "sheet", "csv", "text", "markdown", "image", "docx", "doc", "rtf", "odt", "pptx", "ppt", "mail", "zip", "ics", "vcf", "folder", "other"];
+pub const TYPES: &[&str] = &["pdf", "sheet", "csv", "text", "markdown", "image", "docx", "doc", "rtf", "odt", "pptx", "ppt", "mail", "zip", "ics", "vcf", "audio", "video", "folder", "other"];
 
 /// Documents with a Fill/Fit toggle, by [view key](crate::documents::Document::view_key), and
 /// how each opens until the user picks.
@@ -49,6 +49,8 @@ mail = true     # Outlook msg and eml emails, with their attachments
 zip = true      # the list of files inside; nothing is extracted
 ics = true      # calendar events and meeting invitations
 vcf = true      # contact cards
+audio = true    # mp3, m4a, aac, wav, wma, flac, played by Windows
+video = true    # mp4, m4v, mov, wmv, avi, mkv, webm, 3gp, played by Windows without the GPU
 folder = true
 other = true    # anything else, shown as a File card
 
@@ -69,6 +71,11 @@ pdf = "fill"
 pptx = "fit"
 tiff = "fill"   # multi-page TIFF scans and faxes
 image = "fit"   # single pictures; fill scrolls a tall screenshot at window width
+
+[media]
+# Audio and video start playing as soon as the Preview opens; false shows a video's first
+# frame and waits for a click on it.
+autoplay = true
 
 [keys]
 # The key that opens and closes a Preview: "space", or modifiers and one key joined by +,
@@ -137,6 +144,8 @@ pub struct Settings {
     pub theme: Choice,
     /// Whether a Viewer locks itself down before it opens a file.
     pub sandbox: bool,
+    /// Whether audio and video start playing as soon as they open.
+    pub autoplay: bool,
     /// The key that opens and closes a Preview.
     pub preview_key: Hotkey,
     /// Preview from Everything's results (experimental, off unless asked).
@@ -161,6 +170,7 @@ impl Default for Settings {
             views: Vec::new(),
             theme: Choice::System,
             sandbox: true,
+            autoplay: true,
             preview_key: Hotkey::default(),
             everything: false,
             filepilot: false,
@@ -222,6 +232,7 @@ impl Settings {
             max_cols: self.max_cols,
             pdfium,
             markdown: !self.disabled.contains("markdown"),
+            autoplay: self.autoplay,
             ..OpenContext::default()
         }
     }
@@ -280,6 +291,10 @@ impl Settings {
                 ("security", "sandbox") => match parse_bool(value) {
                     Some(v) => s.sandbox = v,
                     None => bad(format!("security.sandbox should be true or false, found {value:?}; using true")),
+                },
+                ("media", "autoplay") => match parse_bool(value) {
+                    Some(v) => s.autoplay = v,
+                    None => bad(format!("media.autoplay should be true or false, found {value:?}; using true")),
                 },
                 ("apps", "everything") => match parse_bool(value) {
                     Some(v) => s.everything = v,
@@ -516,6 +531,9 @@ pub fn rewrite(text: &str, new: &Settings) -> String {
     .collect();
     if !apps.is_empty() {
         out = with_values(&out, "apps", &apps);
+    }
+    if old.autoplay != new.autoplay {
+        out = with_values(&out, "media", &[("autoplay", new.autoplay.to_string())]);
     }
     if old.debug != new.debug {
         out = with_values(&out, "debug", &[("enabled", new.debug.to_string())]);
