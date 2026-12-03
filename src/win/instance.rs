@@ -213,14 +213,6 @@ pub unsafe fn received(lparam: LPARAM) -> Option<(usize, Option<PathBuf>)> {
     Some((cds.dwData, Some(PathBuf::from(OsString::from_wide(units)))))
 }
 
-/// Asks the Helper to save something in the settings file (a `SAVE_` tag and its data, see
-/// `qlite::handover`). Nothing is saved when no Helper is running.
-pub fn ask_helper_to_save(tag: usize, data: &str) {
-    if let Some(helper) = helper_window() {
-        send(helper, tag, Some(Path::new(data)));
-    }
-}
-
 /// Closes the Preview window and returns once it is gone (or after 2 s if it is busy, or at
 /// once if it has stopped answering).
 ///

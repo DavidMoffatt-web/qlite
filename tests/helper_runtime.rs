@@ -46,6 +46,7 @@ enum Call {
     RaisePinned(PathBuf),
     Forget,
     Adopt,
+    Save(qlite::settings::Change),
 }
 
 /// One recorded wait: how far off its deadline was, and whether it listened for ready.
@@ -172,6 +173,9 @@ impl Tray for Fake {
     fn set_startup(&mut self, _: Option<&str>) {}
     fn open_settings(&mut self) {}
     fn set_theme(&mut self, _choice: qlite::documents::theme::Choice) {}
+    fn save_setting(&mut self, change: &qlite::settings::Change) {
+        self.calls.push(Call::Save(change.clone()));
+    }
     fn exit(&mut self) {}
 }
 
@@ -473,4 +477,14 @@ fn a_viewer_the_helper_just_started_is_still_waited_for_after_a_give_up() {
     let starts = f.calls.iter().filter(|c| matches!(c, Call::Start(..))).count();
     assert_eq!(starts, 1, "{:?}", f.calls);
     assert_eq!(f.calls.last(), Some(&Call::HandOver(file("b.pdf"))));
+}
+
+#[test]
+fn a_viewers_settings_changes_reach_the_file_in_order() {
+    use qlite::documents::ViewMode;
+    use qlite::settings::{Change, WindowRect};
+    let view = Change::View("tiff", ViewMode::Fit);
+    let place = Change::Window(WindowRect { x: 5, y: 6, width: 700, height: 500 });
+    let f = run(Viewer::Open, vec![Step::Wake(Wake::Event(Event::SaveSetting(view.clone()))), Step::Wake(Wake::Event(Event::SaveSetting(place.clone())))]);
+    assert_eq!(f.calls, vec![Call::Save(view), Call::Save(place)]);
 }

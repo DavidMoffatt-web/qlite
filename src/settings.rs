@@ -191,7 +191,7 @@ impl Settings {
         set.or(default).map_or(ViewMode::Fill, |(_, m)| *m)
     }
 
-    /// Records `mode` for `key`, as the file would after [`save_view`].
+    /// Records `mode` for `key`, as the file would after saving [`Change::View`].
     pub fn set_view_mode(&mut self, key: &str, mode: ViewMode) {
         let Some(&(key, _)) = VIEWS.iter().find(|(k, _)| *k == key) else { return };
         self.views.retain(|(k, _)| *k != key);
@@ -393,14 +393,52 @@ pub fn load_or_create(path: &Path) -> Loaded {
     }
 }
 
-/// Records the Preview's placement in the settings file, keeping everything else in it.
-pub fn save_window(path: &Path, rect: WindowRect) -> std::io::Result<()> {
+/// One thing qlite writes back to the settings file by itself (everything else is the
+/// user's). Every write goes through [`save`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Where the live Preview was when it closed.
+    Window(WindowRect),
+    /// The Fill/Fit choice for a key from [`VIEWS`].
+    View(&'static str, ViewMode),
+    /// The theme picked from the tray menu.
+    Theme(Choice),
+}
+
+impl Change {
+    /// `text` with this change made, every other line kept as the user wrote it.
+    pub fn apply(&self, text: &str) -> String {
+        match *self {
+            Change::Window(rect) => with_window(text, rect),
+            Change::View(key, mode) => with_view(text, key, mode),
+            Change::Theme(choice) => with_theme(text, choice),
+        }
+    }
+}
+
+/// Makes `change` in the settings file, keeping everything else in it. A missing file starts
+/// from [`DEFAULT_FILE`]. The new text replaces the file in one step, so a reader (or another
+/// writer) never sees half of it.
+pub fn save(path: &Path, change: &Change) -> std::io::Result<()> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == ErrorKind::NotFound => DEFAULT_FILE.to_string(),
         Err(e) => return Err(e),
     };
-    std::fs::write(path, with_window(&text, rect))
+    replace_file(path, &change.apply(&text))
+}
+
+/// Writes `text` to `settings.toml.new` beside `path` and renames it over `path`. If the
+/// rename is refused (say an editor holds the file open without sharing delete), writes
+/// `path` in place instead; the `.new` file stays and the next save overwrites it.
+fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".new");
+    let temp = PathBuf::from(temp);
+    if std::fs::write(&temp, text).is_ok() && std::fs::rename(&temp, path).is_ok() {
+        return Ok(());
+    }
+    std::fs::write(path, text)
 }
 
 /// `text` with its `[window]` placement replaced by `rect`. Every other line, comments
@@ -408,27 +446,6 @@ pub fn save_window(path: &Path, rect: WindowRect) -> std::io::Result<()> {
 pub fn with_window(text: &str, rect: WindowRect) -> String {
     let values = [("x", rect.x.to_string()), ("y", rect.y.to_string()), ("width", rect.width.to_string()), ("height", rect.height.to_string())];
     with_values(text, "window", &values)
-}
-
-/// Records the Fill/Fit choice for view key `key` in the settings file, keeping everything
-/// else in it.
-pub fn save_view(path: &Path, key: &str, mode: ViewMode) -> std::io::Result<()> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == ErrorKind::NotFound => DEFAULT_FILE.to_string(),
-        Err(e) => return Err(e),
-    };
-    std::fs::write(path, with_view(&text, key, mode))
-}
-
-/// Records the theme choice in the settings file, keeping everything else in it.
-pub fn save_theme(path: &Path, choice: Choice) -> std::io::Result<()> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == ErrorKind::NotFound => DEFAULT_FILE.to_string(),
-        Err(e) => return Err(e),
-    };
-    std::fs::write(path, with_theme(&text, choice))
 }
 
 /// `text` with `[view]`'s `theme` set to `choice`, every other line kept as the user wrote it.

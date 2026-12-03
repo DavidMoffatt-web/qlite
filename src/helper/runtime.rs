@@ -15,6 +15,7 @@ use std::{
 
 use super::{Action, Event, Helper, PinCheck, Selection};
 use crate::documents::theme::Choice;
+use crate::settings::Change;
 use crate::handover::ViewerExit;
 
 /// How long a file waits for a starting Viewer's ready signal before the Helper gives up on
@@ -98,6 +99,8 @@ pub trait Tray {
     fn open_settings(&mut self);
     /// Saves the theme choice, marks it in the tray menu and tells the open Previews.
     fn set_theme(&mut self, choice: Choice);
+    /// Makes `change` in the settings file.
+    fn save_setting(&mut self, change: &Change);
     /// Removes the icon and stops the Helper.
     fn exit(&mut self);
 }
@@ -234,6 +237,7 @@ impl<P: Ports> Runtime<P> {
             Action::SetStartup(command) => self.ports.set_startup(command.as_deref()),
             Action::OpenSettings => self.ports.open_settings(),
             Action::SetTheme(choice) => self.ports.set_theme(choice),
+            Action::SaveSetting(change) => self.ports.save_setting(&change),
             Action::Exit => self.ports.exit(),
             Action::RaisePinned(path) => return Some(Event::PinnedChecked(self.ports.raise_pinned(&path))),
             Action::Forget => self.ports.forget(),

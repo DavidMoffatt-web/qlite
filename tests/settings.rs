@@ -2,7 +2,7 @@
 
 mod support;
 
-use qlite::settings::{load_or_create, save_window, with_window, Settings, WindowRect, DEFAULT_FILE};
+use qlite::settings::{load_or_create, save, with_window, Change, Settings, WindowRect, DEFAULT_FILE};
 use support::TempDir;
 
 const LEFT: WindowRect = WindowRect { x: 120, y: -40, width: 900, height: 700 };
@@ -52,7 +52,7 @@ fn first_run_creates_the_file_with_defaults_and_comments() {
     assert!(!load_or_create(&path).settings.type_enabled("pptx"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "[types]\npptx = false\n");
 
-    save_window(&path, LEFT).unwrap();
+    save(&path, &Change::Window(LEFT)).unwrap();
     let s = load_or_create(&path).settings;
     assert_eq!(s.window, Some(LEFT));
     assert!(!s.type_enabled("pptx"));
@@ -277,4 +277,35 @@ fn an_experimental_file_manager_turns_on_debug_mode() {
     let s = Settings::parse("[apps]\neverything = true\nfilepilot = true\nonecommander = true\n").settings;
     assert_eq!(s.experimental_apps(), ["Everything", "File Pilot", "One Commander"]);
     assert!(s.debug_on() && !s.debug, "debug follows the apps without changing [debug]");
+}
+
+#[test]
+fn every_change_saves_through_one_door_and_keeps_the_rest() {
+    use qlite::documents::{theme::Choice, ViewMode};
+    let dir = TempDir::new("settings-change");
+    let path = dir.path().join("settings.toml");
+    std::fs::write(&path, "# mine\n[types]\npptx = false\n").unwrap();
+    for change in [Change::Window(LEFT), Change::View("pdf", ViewMode::Fit), Change::Theme(Choice::Dark)] {
+        let before = std::fs::read_to_string(&path).unwrap();
+        save(&path, &change).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), change.apply(&before));
+    }
+    let s = load_or_create(&path).settings;
+    assert_eq!(s.window, Some(LEFT));
+    assert_eq!(s.view_mode("pdf"), ViewMode::Fit);
+    assert_eq!(s.theme, Choice::Dark);
+    assert!(!s.type_enabled("pptx"));
+    assert!(std::fs::read_to_string(&path).unwrap().starts_with("# mine\n"));
+    // The whole file is swapped in at once; nothing is left beside it.
+    let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("settings.toml")]);
+}
+
+#[test]
+fn a_change_with_no_file_yet_starts_from_the_defaults() {
+    let dir = TempDir::new("settings-change-new");
+    let path = dir.path().join("settings.toml");
+    save(&path, &Change::Window(LEFT)).unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(written, with_window(DEFAULT_FILE, LEFT));
 }
