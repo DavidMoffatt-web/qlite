@@ -1,4 +1,4 @@
-//! The Helper's tray icon and its menu (Pause, Start with Windows, Open settings, Exit), the
+//! The Helper's tray icon and its menu (Pause, Start with Windows, Settings, Exit), the
 //! tray notices, the per-user startup entry and the QuickLook check. Win32 plumbing only:
 //! what each menu item means is decided in `qlite::helper`.
 
@@ -176,6 +176,11 @@ pub fn set_theme(choice: Choice) {
     super::theme::menus(choice);
 }
 
+/// The theme choice the tray menu shows, as [`Choice::code`].
+pub fn theme_code() -> usize {
+    THEME.load(Ordering::Relaxed)
+}
+
 /// Removes the icon and ends the message loop, so the Helper exits.
 pub fn quit() {
     unsafe {
@@ -214,7 +219,7 @@ pub fn set_startup(command: Option<&str>) {
     }
 }
 
-/// Opens the settings file in Notepad.
+/// Opens the settings file in Notepad (the settings window's "Open settings file").
 pub fn open_in_notepad(path: &Path) {
     // Full path: a bare name is looked up next to qlite.exe first, where a planted notepad.exe
     // would run instead.
@@ -271,7 +276,7 @@ unsafe fn show_menu(hwnd: HWND) {
         // Destroyed with `menu`.
         let _ = AppendMenuW(menu, MF_POPUP, themes.0 as usize, w!("Theme"));
     }
-    let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Open settings"));
+    let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Settings"));
     if super::debug::on() {
         let _ = AppendMenuW(menu, MF_STRING, CMD_DEBUG_LOG, w!("Open debug log"));
     }

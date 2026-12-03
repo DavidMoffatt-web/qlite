@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        atomic::{AtomicBool, AtomicIsize, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
         mpsc, OnceLock,
     },
     time::{Duration, Instant},
@@ -28,7 +28,7 @@ use qlite::debug::{Event as DebugEvent, KeyFocus};
 use qlite::documents::theme::Choice;
 use qlite::handover::SHOW_PATH;
 use qlite::handover::{
-    ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, SAVE_SETTING, THEME, UNPINNED, VIEWER_MUTEX,
+    ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, RELOAD_SETTINGS, SAVE_SETTING, THEME, UNPINNED, VIEWER_MUTEX,
 };
 use qlite::helper::runtime::{Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
 use qlite::helper::{
@@ -63,14 +63,61 @@ static INBOX_EVENT: OnceLock<isize> = OnceLock::new();
 static PIN_WINDOW: OnceLock<isize> = OnceLock::new();
 /// The low-level mouse hook (a raw HHOOK; 0 = none), set and read on the hook thread only.
 static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
-/// The preview key from the settings file, read once before the hook is installed.
-static PREVIEW_KEY: OnceLock<Hotkey> = OnceLock::new();
+/// The preview key from the settings file ([`pack_key`]), set before the hook is installed
+/// and again whenever the settings window saves.
+static PREVIEW_KEY: AtomicU32 = AtomicU32::new(vk_space_packed());
 /// `[apps] space_to_app`: plain Space also reaches File Pilot and One Commander.
 static SPACE_TO_APP: AtomicBool = AtomicBool::new(false);
 /// Whether `[apps] everything` is on (experimental, off unless asked for).
 static EVERYTHING_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Posted to [`PIN_WINDOW`]: WPARAM 1 hooks the mouse, 0 unhooks it.
 const WM_WATCH_CLICKS: u32 = WM_APP + 2;
+
+/// A preview key in one word, so the hook reads it with a single load: the virtual-key code,
+/// then one bit per modifier.
+fn pack_key(k: Hotkey) -> u32 {
+    k.vk as u32 | (k.mods.ctrl as u32) << 16 | (k.mods.shift as u32) << 17 | (k.mods.alt as u32) << 18 | (k.mods.win as u32) << 19
+}
+
+fn unpack_key(v: u32) -> Hotkey {
+    let bit = |n: u32| v & (1 << n) != 0;
+    Hotkey { vk: v as u16, mods: Modifiers { ctrl: bit(16), shift: bit(17), alt: bit(18), win: bit(19) } }
+}
+
+const fn vk_space_packed() -> u32 {
+    qlite::hotkey::vk::SPACE as u32
+}
+
+/// The `[keys]` and `[apps]` values the hook and the shell side go by.
+fn apply_hook_settings(s: &qlite::settings::Settings) {
+    PREVIEW_KEY.store(pack_key(s.preview_key), Ordering::Relaxed);
+    SPACE_TO_APP.store(s.space_to_app, Ordering::Relaxed);
+    copy_path::enable(s.filepilot, s.onecommander);
+    EVERYTHING_ON.store(s.everything, Ordering::Relaxed);
+}
+
+/// The settings window saved: read the file again, off the hook thread (a slow profile
+/// folder must never hold up a key press). The preview key, `[apps]`, file types, theme and
+/// debug mode change at once; each Preview reads the rest when it opens.
+fn reload_settings() {
+    std::thread::spawn(|| {
+        let loaded = super::load_settings();
+        apply_hook_settings(&loaded.settings);
+        let cli = qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>());
+        debug::set_on(qlite::debug::enabled(cli, loaded.settings.debug_on()));
+        let key_name = loaded.settings.preview_key.name();
+        debug::emit(|| DebugEvent::PreviewKey { name: &key_name });
+        let choice = loaded.settings.theme;
+        if tray::theme_code() != choice.code() {
+            tray::set_theme(choice);
+            let name = std::path::Path::new(choice.name());
+            for hwnd in win_instance::viewer_window().into_iter().chain(win_instance::pinned_windows()) {
+                win_instance::send(hwnd, THEME, Some(name));
+            }
+        }
+        post(Event::SettingsLoaded(loaded));
+    });
+}
 
 /// Posts an event to the worker thread. Cheap enough for the hook: a channel send and one
 /// `SetEvent`.
@@ -104,13 +151,10 @@ pub fn run() {
     // Debug mode: the Helper's own numbers once a minute (its 5 MB idle budget).
     debug::heartbeat(Duration::from_secs(60));
 
-    // Settings are read once at start (file types and the preview key; a Viewer reads its
-    // own on open). The key is needed before the hook goes in.
+    // Settings are read at start, and again when the settings window saves (a Viewer reads
+    // its own on open). The key is needed before the hook goes in.
     let loaded = super::load_settings();
-    let _ = PREVIEW_KEY.set(loaded.settings.preview_key);
-    SPACE_TO_APP.store(loaded.settings.space_to_app, Ordering::Relaxed);
-    copy_path::enable(loaded.settings.filepilot, loaded.settings.onecommander);
-    EVERYTHING_ON.store(loaded.settings.everything, Ordering::Relaxed);
+    apply_hook_settings(&loaded.settings);
     let key_name = loaded.settings.preview_key.name();
     debug::emit(|| DebugEvent::PreviewKey { name: &key_name });
 
@@ -200,6 +244,11 @@ extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     }
     if msg == WM_COPYDATA {
         let received = unsafe { win_instance::received(lparam) };
+        // The settings window saved the file (it writes it itself: see `settings_window`).
+        if let Some((RELOAD_SETTINGS, _)) = received {
+            reload_settings();
+            return LRESULT(1);
+        }
         let event = match received {
             Some((PINNED, _)) => Some(Event::PreviewPinned),
             Some((UNPINNED, Some(path))) => Some(Event::PreviewUnpinned(path)),
@@ -517,9 +566,24 @@ impl Tray for Win32 {
         tray::set_startup(command);
     }
     fn open_settings(&mut self) {
-        // Read (and so created with defaults) at start; open whatever is there now.
-        if let Some(path) = qlite::settings::default_path() {
-            tray::open_in_notepad(&path);
+        // The settings window is a process of its own, so the Helper's memory doesn't grow
+        // for it. Should it fail to start, the file opens in Notepad as before.
+        let started = std::env::current_exe().and_then(|exe| {
+            let mut cmd = Command::new(exe);
+            cmd.arg("--settings");
+            if let Some(settings) = qlite::settings::default_path() {
+                cmd.env(qlite::settings::SETTINGS_ENV, settings);
+            }
+            // The tray menu made this process the foreground one; let the window take over.
+            unsafe {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+            }
+            cmd.spawn()
+        });
+        if started.is_err() {
+            if let Some(path) = qlite::settings::default_path() {
+                tray::open_in_notepad(&path);
+            }
         }
     }
     fn save_setting(&mut self, change: &qlite::settings::Change) {
@@ -564,7 +628,7 @@ extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESU
             if k.dwExtraInfo == copy_path::INJECTED {
                 return CallNextHookEx(None, code, wparam, lparam);
             }
-            let preview_key = PREVIEW_KEY.get().copied().unwrap_or_default();
+            let preview_key = unpack_key(PREVIEW_KEY.load(Ordering::Relaxed));
             let vk = VIRTUAL_KEY(k.vkCode as u16);
             // The modifiers are read only for the keys the Helper cares about.
             let key = if vk.0 == preview_key.vk {

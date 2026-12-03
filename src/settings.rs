@@ -26,9 +26,10 @@ pub const VIEWS: &[(&str, ViewMode)] =
     &[("pdf", ViewMode::Fill), ("pptx", ViewMode::Fit), ("tiff", ViewMode::Fill), ("image", ViewMode::Fit)];
 
 /// What a fresh settings file says. Parsing it gives [`Settings::default`].
-pub const DEFAULT_FILE: &str = r#"# qlite settings. Edit with any text editor; changes apply to the next Preview
-# (file types: the next time the Helper starts). A value qlite can't read falls back to
-# its default, and the tray says so once.
+pub const DEFAULT_FILE: &str = r#"# qlite settings. Settings in the tray menu edits this file for you and applies changes at
+# once. Edited by hand, changes apply to the next Preview (file types: the next time the
+# Helper starts). A value qlite can't read falls back to its default, and the tray says so
+# once.
 
 [types]
 # Set a type to false to leave it alone: Space on such a file then does nothing.
@@ -71,13 +72,15 @@ image = "fit"   # single pictures; fill scrolls a tall screenshot at window widt
 
 [keys]
 # The key that opens and closes a Preview: "space", or modifiers and one key joined by +,
-# such as "ctrl+space", "alt+q" or "f3". Applies when the Helper next starts.
+# such as "ctrl+space", "alt+q" or "f3". Applies at once from the settings window, else when
+# the Helper next starts.
 preview = "space"
 
 [apps]
 # Experimental, not yet tested with these apps: Space in other file managers. Turning one on
 # also turns on debug mode (see [debug]); if something goes wrong, please open an issue at
-# https://github.com/davidmoffatt-web/qlite/issues. Applies when the Helper next starts.
+# https://github.com/davidmoffatt-web/qlite/issues. Applies at once from the settings
+# window, else when the Helper next starts.
 # Everything (voidtools): Space, the arrow keys and clicks in its results.
 everything = false
 # File Pilot can't tell other programs which file is selected, so qlite presses its
@@ -93,7 +96,8 @@ space_to_app = false
 
 [debug]
 # Log every event and metric (timings, memory, handles, key presses, selections) to
-# qlite-debug.log in %LOCALAPPDATA%\qlite. Applies when the Helper next starts.
+# qlite-debug.log in %LOCALAPPDATA%\qlite. Applies at once from the settings window, else when
+# the Helper next starts.
 enabled = false
 
 [security]
@@ -456,6 +460,110 @@ pub fn with_theme(text: &str, choice: Choice) -> String {
 /// `text` with `[view]`'s `key` set to `mode`, every other line kept as the user wrote it.
 pub fn with_view(text: &str, key: &str, mode: ViewMode) -> String {
     with_values(text, "view", &[(key, format!("\"{}\"", mode.name()))])
+}
+
+/// `text` with every value in `new` that differs from what `text` says written in, the way
+/// the settings window saves: each changed value is set where it stands (as [`with_values`]
+/// does), unchanged lines and every comment are kept as the user wrote them, and a `new`
+/// with no window placement drops the `[window]` lines (the next Preview opens beside
+/// Explorer). Values `text` can't read count as their defaults, so a typo the window
+/// didn't touch stays for the user to see.
+pub fn rewrite(text: &str, new: &Settings) -> String {
+    let old = Settings::parse(text).settings;
+    let mut out = text.to_string();
+    let types: Vec<(&str, String)> = TYPES
+        .iter()
+        .filter(|t| old.disabled.contains(**t) != new.disabled.contains(**t))
+        .map(|t| (*t, (!new.disabled.contains(*t)).to_string()))
+        .collect();
+    if !types.is_empty() {
+        out = with_values(&out, "types", &types);
+    }
+    let mut sheet = Vec::new();
+    if old.max_rows != new.max_rows {
+        sheet.push(("max_rows", new.max_rows.to_string()));
+    }
+    if old.max_cols != new.max_cols {
+        sheet.push(("max_cols", new.max_cols.to_string()));
+    }
+    if !sheet.is_empty() {
+        out = with_values(&out, "sheet", &sheet);
+    }
+    let mut view = Vec::new();
+    if old.theme != new.theme {
+        view.push(("theme", format!("\"{}\"", new.theme.name())));
+    }
+    for (key, _) in VIEWS {
+        if old.view_mode(key) != new.view_mode(key) {
+            view.push((*key, format!("\"{}\"", new.view_mode(key).name())));
+        }
+    }
+    if !view.is_empty() {
+        out = with_values(&out, "view", &view);
+    }
+    if old.preview_key != new.preview_key {
+        out = with_values(&out, "keys", &[("preview", format!("\"{}\"", new.preview_key.name()))]);
+    }
+    let apps: Vec<(&str, String)> = [
+        ("everything", old.everything, new.everything),
+        ("filepilot", old.filepilot, new.filepilot),
+        ("onecommander", old.onecommander, new.onecommander),
+        ("space_to_app", old.space_to_app, new.space_to_app),
+    ]
+    .iter()
+    .filter(|(_, was, now)| was != now)
+    .map(|(k, _, now)| (*k, now.to_string()))
+    .collect();
+    if !apps.is_empty() {
+        out = with_values(&out, "apps", &apps);
+    }
+    if old.debug != new.debug {
+        out = with_values(&out, "debug", &[("enabled", new.debug.to_string())]);
+    }
+    if old.sandbox != new.sandbox {
+        out = with_values(&out, "security", &[("sandbox", new.sandbox.to_string())]);
+    }
+    match new.window {
+        Some(rect) if old.window != new.window => out = with_window(&out, rect),
+        None if old.window.is_some() => out = without_window(&out),
+        _ => {}
+    }
+    out
+}
+
+/// Writes [`rewrite`]'s result over the settings file (read fresh, so a placement a Preview
+/// saved a moment ago is kept unless `new` drops it), replacing it in one step as [`save`]
+/// does. Only the settings window calls this, as the user: unlike a [`Change`], what it
+/// writes (the sandbox switch, say) is never taken from a Viewer, so it doesn't go through
+/// the Helper. It tells the Helper to read the file again afterwards.
+pub fn save_all(path: &Path, new: &Settings) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == ErrorKind::NotFound => DEFAULT_FILE.to_string(),
+        Err(e) => return Err(e),
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    replace_file(path, &rewrite(text, new))
+}
+
+/// `text` without the `[window]` placement values; the section and its comments stay.
+fn without_window(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut current = String::new();
+    for raw in text.lines() {
+        let line = strip_comment(raw).trim();
+        if let Some(name) = header(line) {
+            current = name.to_string();
+        } else if current == "window" {
+            let key = line.split_once('=').map(|(k, _)| k.trim());
+            if matches!(key, Some("x" | "y" | "width" | "height")) {
+                continue;
+            }
+        }
+        out.push_str(raw);
+        out.push('\n');
+    }
+    out
 }
 
 /// `text` with `section`'s `values` set. A value already in the section is changed where it

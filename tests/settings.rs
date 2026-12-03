@@ -2,7 +2,9 @@
 
 mod support;
 
-use qlite::settings::{load_or_create, save, with_window, Change, Settings, WindowRect, DEFAULT_FILE};
+use qlite::documents::{theme::Choice, ViewMode};
+use qlite::hotkey::Hotkey;
+use qlite::settings::{load_or_create, rewrite, save, save_all, with_window, Change, Settings, WindowRect, DEFAULT_FILE};
 use support::TempDir;
 
 const LEFT: WindowRect = WindowRect { x: 120, y: -40, width: 900, height: 700 };
@@ -277,6 +279,74 @@ fn an_experimental_file_manager_turns_on_debug_mode() {
     let s = Settings::parse("[apps]\neverything = true\nfilepilot = true\nonecommander = true\n").settings;
     assert_eq!(s.experimental_apps(), ["Everything", "File Pilot", "One Commander"]);
     assert!(s.debug_on() && !s.debug, "debug follows the apps without changing [debug]");
+}
+
+// The settings window saves through `rewrite`: only what changed is written, in place.
+
+#[test]
+fn the_window_saving_unchanged_settings_leaves_the_file_byte_for_byte() {
+    let mine = DEFAULT_FILE.replace("max_cols = 60", "max_cols = 12 # wide") + "x = 5\ny = 6\nwidth = 700\nheight = 500\n";
+    let s = Settings::parse(&mine).settings;
+    assert_eq!(rewrite(&mine, &s), mine);
+}
+
+#[test]
+fn the_window_writes_each_changed_value_where_it_stands_and_keeps_comments() {
+    let mine = DEFAULT_FILE.replace("max_cols = 60", "max_cols = 12 # wide");
+    let mut s = Settings::parse(&mine).settings;
+    s.disabled.insert("zip".into());
+    s.max_rows = 900;
+    s.theme = Choice::Dark;
+    s.set_view_mode("pdf", ViewMode::Fit);
+    s.debug = true;
+    s.sandbox = false;
+    let out = rewrite(&mine, &s);
+    let back = Settings::parse(&out);
+    assert!(back.problems.is_empty(), "{:?}", back.problems);
+    assert_eq!(back.settings, s);
+    assert!(out.contains("max_cols = 12 # wide"), "untouched lines stay as written");
+    assert!(out.contains("zip = false   # the list of files inside; nothing is extracted"), "{out}");
+    assert!(out.contains("# Spreadsheets and CSV grids show at most"), "comments stay");
+    assert_eq!(out.lines().count(), mine.lines().count(), "values change in place, none are added");
+}
+
+#[test]
+fn the_window_adds_keys_and_apps_sections_an_older_file_lacks() {
+    let old = "[types]\npdf = true\n";
+    let mut s = Settings::parse(old).settings;
+    s.preview_key = Hotkey::parse("ctrl+space").unwrap();
+    s.filepilot = true;
+    let out = rewrite(old, &s);
+    let back = Settings::parse(&out);
+    assert!(back.problems.is_empty(), "{:?}", back.problems);
+    assert_eq!(back.settings, s);
+    assert!(out.contains("[keys]\npreview = \"ctrl+space\""), "{out}");
+}
+
+#[test]
+fn forgetting_the_window_position_drops_only_the_placement_lines() {
+    let mine = with_window(DEFAULT_FILE, LEFT);
+    let mut s = Settings::parse(&mine).settings;
+    assert!(s.window.is_some());
+    s.window = None;
+    let out = rewrite(&mine, &s);
+    assert_eq!(Settings::parse(&out).settings.window, None);
+    assert!(out.contains("[window]\n# Where the Preview was last left"), "the section and its comment stay");
+}
+
+#[test]
+fn save_all_keeps_a_placement_a_preview_saved_while_the_window_was_open() {
+    let dir = TempDir::new("settings_save_all");
+    let path = dir.path().join("settings.toml");
+    let opened = load_or_create(&path).settings;
+    save(&path, &Change::Window(LEFT)).unwrap();
+    let mut s = opened.clone();
+    s.window = Settings::parse(&std::fs::read_to_string(&path).unwrap()).settings.window;
+    s.max_rows = 123;
+    save_all(&path, &s).unwrap();
+    let back = load_or_create(&path).settings;
+    assert_eq!(back.window, Some(LEFT));
+    assert_eq!(back.max_rows, 123);
 }
 
 #[test]

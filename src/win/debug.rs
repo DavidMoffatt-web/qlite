@@ -75,6 +75,17 @@ pub fn init(role: &'static str, on: bool) {
     });
 }
 
+/// Turns debug mode on or off in a running Helper (the settings window saved). Turning it on
+/// opens the log as [`init`] does; off just stops writing.
+pub fn set_on(on: bool) {
+    if on && !self::on() {
+        init(ROLE.get().copied().unwrap_or("helper"), true);
+    } else if !on && self::on() {
+        ON.store(false, Ordering::Relaxed);
+        *FILE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 #[inline]
 pub fn on() -> bool {
     ON.load(Ordering::Relaxed)
@@ -111,6 +122,9 @@ fn later(event: &Event) {
 static LATER: OnceLock<Mutex<std::sync::mpsc::Sender<String>>> = OnceLock::new();
 
 fn start_later_writer() {
+    if LATER.get().is_some() {
+        return;
+    }
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
         for line in rx {

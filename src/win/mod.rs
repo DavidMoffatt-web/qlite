@@ -13,6 +13,7 @@ mod placement;
 mod platform;
 mod sandbox;
 mod settings_save;
+mod settings_window;
 mod theme;
 mod tray;
 mod viewer;
@@ -67,7 +68,14 @@ pub fn run(role: Role) {
         qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>()),
         settings.debug_on() || toggled,
     );
-    debug::init(if matches!(role, Role::Helper) { "helper" } else { "viewer" }, debug_on);
+    debug::init(
+        match role {
+            Role::Helper => "helper",
+            Role::Settings => "settings",
+            _ => "viewer",
+        },
+        debug_on,
+    );
     // Windowless exe + panic=abort would otherwise die silently: log panics (see `log_path`).
     std::panic::set_hook(Box::new(|info| {
         let _ = std::fs::write(log_path("qlite-error.log"), format!("{info}\n"));
@@ -82,6 +90,7 @@ pub fn run(role: Role) {
             }
             viewer::run(args)
         }
+        Role::Settings => settings_window::run(),
         Role::DecodePhoto(_) => {}
     }
 }

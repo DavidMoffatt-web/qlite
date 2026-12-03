@@ -255,7 +255,7 @@ pub enum TrayCommand {
     /// Switch the per-user startup entry (standing in for an installer) on or off.
     /// `on_now`: whether the entry exists now; `exe`: this qlite.exe.
     StartWithWindows { on_now: bool, exe: PathBuf },
-    /// Open the settings file in Notepad.
+    /// Open the settings window (`qlite.exe --settings`).
     OpenSettings,
     /// Draw previews light, dark, or as Windows is.
     Theme(Choice),
@@ -292,7 +292,7 @@ pub enum Action {
     Paused(bool),
     /// Write the startup entry with this command, or remove it (`None`).
     SetStartup(Option<String>),
-    /// Open the settings file in Notepad.
+    /// Open the settings window (`qlite.exe --settings`).
     OpenSettings,
     /// Save this theme choice to the settings file, show it in the tray menu, and tell every
     /// open Preview (pinned ones too) to redraw in it.

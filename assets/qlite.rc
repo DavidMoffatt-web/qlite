@@ -1,3 +1,8 @@
 // The app icon. Explorer and the taskbar use the lowest-numbered icon group; src/win/icon.rs
 // loads it by this id.
 1 ICON "qlite.ico"
+
+// Common Controls 6 (themed buttons, tabs and boxes), for the settings window only: it
+// activates this manifest itself. ID 2, not 1, so Windows doesn't apply it to every
+// qlite process (the Helper and the Viewers draw their own and don't load comctl32).
+2 24 "settings.manifest"
