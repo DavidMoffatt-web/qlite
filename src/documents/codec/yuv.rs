@@ -54,6 +54,50 @@ fn sample(plane: &[u8], row: usize, i: usize, wide: bool) -> u32 {
     }
 }
 
+/// Adds source row `py` of `p` (samples `K` bytes wide) into output `row`, the source column
+/// `x` going to `row[cols[x]]`. Pixels go in pairs, which share their chroma, over slices whose
+/// length is checked once, so the loop has no bounds checks. A short buffer (a truncated
+/// decode) takes the per-pixel path, where missing samples read as 0.
+#[inline(always)]
+fn add_row<const K: usize>(row: &mut [[u64; 4]], cols: &[u32], p: &Planes, py: usize, shift: u32) {
+    let w = cols.len();
+    let even = w & !1;
+    let luma = p.y.get(py * p.y_stride..).and_then(|r| r.get(..w * K));
+    let chroma = p.uv.get(py / 2 * p.uv_stride..).and_then(|r| r.get(..w.div_ceil(2) * 2 * K));
+    let (Some(luma), Some(chroma)) = (luma, chroma) else {
+        for (px, &c) in cols.iter().enumerate() {
+            let a = &mut row[c as usize];
+            let (cb, cr) = p.chroma(px, py);
+            a[0] += (p.luma(px, py) >> shift) as u64;
+            a[1] += (cb >> shift) as u64;
+            a[2] += (cr >> shift) as u64;
+            a[3] += 1;
+        }
+        return;
+    };
+    let rd = |b: &[u8], i: usize| -> u64 {
+        (if K == 2 { u16::from_le_bytes([b[i * 2], b[i * 2 + 1]]) as u32 } else { b[i] as u32 } >> shift) as u64
+    };
+    for ((ys, c), xs) in luma[..even * K].chunks_exact(2 * K).zip(chroma.chunks_exact(2 * K)).zip(cols.chunks_exact(2)) {
+        let (cb, cr) = (rd(c, 0), rd(c, 1));
+        for (i, &x) in xs.iter().enumerate() {
+            let a = &mut row[x as usize];
+            a[0] += rd(ys, i);
+            a[1] += cb;
+            a[2] += cr;
+            a[3] += 1;
+        }
+    }
+    if even < w {
+        let a = &mut row[cols[even] as usize];
+        let c = &chroma[even * K..];
+        a[0] += rd(&luma[even * K..], 0);
+        a[1] += rd(c, 0);
+        a[2] += rd(c, 1);
+        a[3] += 1;
+    }
+}
+
 /// Shrinks an image of `src` size to `dst` size as its pieces arrive.
 pub struct Shrink {
     src: (usize, usize),
@@ -64,18 +108,22 @@ pub struct Shrink {
     rows: VecDeque<Vec<[u64; 4]>>,
     first: usize,
     out: Vec<u8>,
-    /// Samples arrive as `bits`-bit values in the top bits of 8 or 16 (`shift` drops the rest).
+    /// The picture's bit depth: sums and the colour conversion are in `bits`-bit values,
+    /// whatever sample size the decoder gave.
     bits: u8,
+    /// Sums are this many bits short of `bits` (NV12 for a 10-bit picture): scaled up once per
+    /// output pixel in `emit`, not per sample. A decoder gives one format for a whole picture.
+    up: u32,
     matrix: ColorMatrix,
 }
 
 impl Shrink {
-    /// `bits`: the picture's bit depth (8 for NV12, 10 for P010).
+    /// `bits`: the picture's bit depth (from the file, not the decoder's output format).
     pub fn new(src: (u32, u32), dst: (u32, u32), bits: u8, matrix: ColorMatrix) -> Self {
         let src = (src.0.max(1) as usize, src.1.max(1) as usize);
         let dst = (dst.0.clamp(1, src.0 as u32) as usize, dst.1.clamp(1, src.1 as u32) as usize);
         let col = (0..src.0).map(|x| (x * dst.0 / src.0) as u32).collect();
-        Shrink { src, dst, col, rows: VecDeque::new(), first: 0, out: Vec::with_capacity(dst.0 * dst.1 * 4), bits, matrix }
+        Shrink { src, dst, col, rows: VecDeque::new(), first: 0, out: Vec::with_capacity(dst.0 * dst.1 * 4), bits, up: 0, matrix }
     }
 
     /// Output size.
@@ -90,7 +138,10 @@ impl Shrink {
     /// Adds `p`, whose top-left pixel is at (`x0`, `y0`) of the image. Parts outside the image
     /// (a grid's padding) are skipped. Rows must arrive no earlier than the last [`done_above`].
     pub fn add(&mut self, x0: usize, y0: usize, p: &Planes) {
-        let shift = if p.wide { 16 - self.bits.min(16) as u32 } else { 8u32.saturating_sub(self.bits as u32) };
+        // P010 holds `bits`-bit samples in the top bits of 16. NV12 is always 8-bit, even when a
+        // decoder gives it for a 10-bit picture: `emit` scales those sums up.
+        let bits = self.bits.min(16) as u32;
+        let shift = if p.wide { 16 - bits } else { 8u32.saturating_sub(bits) };
         let w = p.width.min(self.src.0.saturating_sub(x0));
         for py in 0..p.height {
             let y = y0 + py;
@@ -105,15 +156,14 @@ impl Shrink {
                 self.rows.push_back(vec![[0; 4]; self.dst.0]);
             }
             let row = &mut self.rows[oy - self.first];
-            for px in 0..w {
-                let a = &mut row[self.col[x0 + px] as usize];
-                let (cb, cr) = p.chroma(px, py);
-                a[0] += (p.luma(px, py) >> shift) as u64;
-                a[1] += (cb >> shift) as u64;
-                a[2] += (cr >> shift) as u64;
-                a[3] += 1;
+            let cols = &self.col[x0..x0 + w];
+            if p.wide {
+                add_row::<2>(row, cols, p, py, shift);
+            } else {
+                add_row::<1>(row, cols, p, py, shift);
             }
         }
+        self.up = if p.wide { 0 } else { bits.saturating_sub(8) };
     }
 
     /// Every source row above `y` has been added: converts the output rows they complete.
@@ -131,12 +181,24 @@ impl Shrink {
     }
 
     fn emit(&mut self, row: &[[u64; 4]]) {
+        // NV12 sums of a 10-bit picture are scaled up to `bits`; every other picture keeps the
+        // plain loop, so it costs nothing there.
+        if self.up == 0 {
+            self.emit_scaled::<false>(row)
+        } else {
+            self.emit_scaled::<true>(row)
+        }
+    }
+
+    fn emit_scaled<const UP: bool>(&mut self, row: &[[u64; 4]]) {
         let max = ((1u32 << self.bits) - 1) as f32;
         let s = (1u32 << self.bits.saturating_sub(8)) as f32;
         let ColorMatrix { kr, kb, full_range } = self.matrix;
         let kg = 1.0 - kr - kb;
+        let scale = (1u32 << self.up) as f32;
         for a in row {
             let n = a[3].max(1) as f32;
+            let n = if UP { n / scale } else { n };
             let (y, cb, cr) = (a[0] as f32 / n, a[1] as f32 / n, a[2] as f32 / n);
             let (y, cb, cr) = if full_range {
                 let mid = (max + 1.0) / 2.0;
@@ -248,6 +310,40 @@ mod tests {
             }
         }
         assert_eq!(s.finish(), whole);
+    }
+
+    #[test]
+    fn odd_widths_and_both_sample_sizes_match_pixel_by_pixel() {
+        // A 7 x 4 picture at full size: each output pixel is its own source pixel, so the
+        // paired fast path must give what one pixel at a time gives.
+        let (w, h) = (7usize, 4usize);
+        for wide in [false, true] {
+            let k = if wide { 2 } else { 1 };
+            let bits = if wide { 10 } else { 8 };
+            let val = |i: usize| if wide { ((i * 37 % 1024) as u16) << 6 } else { (i * 37 % 256) as u16 };
+            let bytes = |v: u16| if wide { v.to_le_bytes().to_vec() } else { vec![v as u8] };
+            let cw = w.div_ceil(2) * 2;
+            let ys: Vec<u16> = (0..w * h).map(val).collect();
+            let uvs: Vec<u16> = (0..cw * h / 2).map(|i| val(i * 5 + 3)).collect();
+            let y: Vec<u8> = ys.iter().flat_map(|&v| bytes(v)).collect();
+            let uv: Vec<u8> = uvs.iter().flat_map(|&v| bytes(v)).collect();
+            let p = Planes { y: &y, y_stride: w * k, uv: &uv, uv_stride: cw * k, width: w, height: h, wide };
+            let mut s = Shrink::new((7, 4), (7, 4), bits, ColorMatrix::default());
+            s.add(0, 0, &p);
+            let whole = s.finish();
+            for py in 0..h {
+                for px in 0..w {
+                    let c = py / 2 * cw + px / 2 * 2;
+                    let y1 = bytes(ys[py * w + px]);
+                    let uv1: Vec<u8> = [uvs[c], uvs[c + 1]].iter().flat_map(|&v| bytes(v)).collect();
+                    let one = Planes { y: &y1, y_stride: k, uv: &uv1, uv_stride: 2 * k, width: 1, height: 1, wide };
+                    let mut s = Shrink::new((1, 1), (1, 1), bits, ColorMatrix::default());
+                    s.add(0, 0, &one);
+                    let i = (py * w + px) * 4;
+                    assert_eq!(&whole.bgrx[i..i + 4], &s.finish().bgrx[..], "wide {wide} at {px},{py}");
+                }
+            }
+        }
     }
 
     #[test]
