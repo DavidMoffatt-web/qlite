@@ -118,6 +118,11 @@ pub const THEME: usize = 0x716c_7468; // "qlth"
 /// owns the file: a sandboxed Viewer can't write it, and one writer keeps saves in order.
 pub const SAVE_SETTING: usize = 0x716c_7373; // "qlss"
 
+/// Settings window -> Helper: the settings file was saved; read it again (the preview key,
+/// file types, `[apps]` switches, theme and debug mode change at once). No payload: the
+/// Helper only ever re-reads its own settings file, so any sender can do no more than that.
+pub const RELOAD_SETTINGS: usize = 0x716c_726c; // "qlrl"
+
 /// The data of a [`SAVE_SETTING`] message, or `None` for a change a Viewer never asks for
 /// (the theme is the tray's).
 pub fn save_message(change: &Change) -> Option<String> {

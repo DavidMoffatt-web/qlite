@@ -76,8 +76,11 @@ Space or Esc to close it. While it's open, the arrow keys still move through Exp
 follows; clicking another file works too. Press P to pin a preview so it stays open while you look
 at other files.
 
-Settings live in `%APPDATA%\qlite\settings.toml`. To use another key than Space, set `preview`
-under `[keys]`, for example `preview = "ctrl+space"` or `"f3"`, then choose Exit in the tray menu and start qlite again.
+Settings in the tray menu opens the settings window: the preview key (click the box and press
+the key you want, such as Ctrl+Space or F3), theme, which file types to preview, other file
+managers and a few advanced switches. OK saves them and they apply at once. Everything lives in
+`%APPDATA%\qlite\settings.toml`, which you can also edit by hand ("Open settings file" in the
+window); the window only changes the lines you change and keeps your comments.
 
 To keep qlite portable (on a USB stick, say), put an empty `settings.toml` next to `qlite.exe`:
 qlite then reads and writes that file and leaves `%APPDATA%` alone. Previews still keep a

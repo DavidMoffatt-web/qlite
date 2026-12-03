@@ -50,6 +50,7 @@ END
 fn main() {
     println!("cargo:rerun-if-changed=assets/qlite.rc");
     println!("cargo:rerun-if-changed=assets/qlite.ico");
+    println!("cargo:rerun-if-changed=assets/settings.manifest");
     println!("cargo:rerun-if-changed=Cargo.toml");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

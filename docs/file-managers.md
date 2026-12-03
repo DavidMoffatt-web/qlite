@@ -12,9 +12,9 @@ version you use.
 
 ## Changing the settings
 
-Open the settings file from the tray menu (or `%APPDATA%\qlite\settings.toml`, or the
-`settings.toml` next to `qlite.exe` if you run it portable). The file managers live under
-`[apps]`:
+Choose Settings in the tray menu and open the File managers tab, tick the ones you use and press
+OK. Or edit the settings file by hand (`%APPDATA%\qlite\settings.toml`, or the `settings.toml`
+next to `qlite.exe` if you run it portable), where the file managers live under `[apps]`:
 
 ```toml
 [apps]
@@ -24,7 +24,8 @@ onecommander = false
 space_to_app = false
 ```
 
-After a change, choose **Exit** in the tray menu and start qlite again.
+The settings window applies a change at once. After editing the file by hand, choose **Exit** in
+the tray menu and start qlite again.
 
 | File manager | Setting | Space | Arrow keys and clicks follow | Uses the clipboard |
 | --- | --- | --- | --- | --- |
@@ -36,7 +37,8 @@ After a change, choose **Exit** in the tray menu and start qlite again.
 
 ## Everything (voidtools)
 
-1. Set `everything = true` under `[apps]` and restart qlite.
+1. Tick Everything under Settings > File managers (or set `everything = true` under `[apps]` and restart
+   qlite).
 2. In Everything's results, press Space to preview the selected file. The arrow keys and clicks
    move the preview along, as in Explorer. Space in the search box types a space as usual.
 
@@ -45,7 +47,8 @@ clipboard.
 
 ## File Pilot
 
-1. Set `filepilot = true` under `[apps]` and restart qlite.
+1. Tick File Pilot under Settings > File managers (or set `filepilot = true` under `[apps]` and restart
+   qlite).
 2. In File Pilot's file list, press Space to open or close a preview.
 
 File Pilot can't tell other programs which file is selected. So when you press Space, qlite
@@ -60,7 +63,8 @@ clipboard back as it was. Things to know:
 
 ## One Commander
 
-1. Set `onecommander = true` under `[apps]` and restart qlite.
+1. Tick One Commander under Settings > File managers (or set `onecommander = true` under `[apps]` and restart
+   qlite).
 2. In One Commander's file list, press Space to open or close a preview.
 
 This works the same way as File Pilot: One Commander's copy-path keys are also Ctrl+Shift+C, and

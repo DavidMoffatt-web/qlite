@@ -88,3 +88,9 @@ fn toggle_is_for_other_file_managers() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn settings_opens_the_settings_window() {
+    assert_eq!(parse(args(&["--settings"])), Role::Settings);
+    assert_eq!(parse(args(&["--settings", "--debug"])), Role::Settings);
+}

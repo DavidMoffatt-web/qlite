@@ -72,6 +72,39 @@ impl Hotkey {
         Ok(hotkey)
     }
 
+    /// The key pressed in the settings window's key box: virtual-key code `vk` with `mods`
+    /// held. `Err` says why it can't be the preview key (a key the file can't name, or one
+    /// the Preview already uses).
+    pub fn from_press(vk: u16, mods: Modifiers) -> Result<Hotkey, String> {
+        let known = key_code(&key_name(vk)) == Some(vk);
+        if !known {
+            return Err("qlite can't use that key; try Space, a letter, a digit or F1 to F24".into());
+        }
+        let hotkey = Hotkey { vk, mods };
+        if hotkey.taken() {
+            return Err("that key already does something in the Preview".into());
+        }
+        Ok(hotkey)
+    }
+
+    /// For people: `Ctrl + Space`, `F3`.
+    pub fn label(&self) -> String {
+        self.name()
+            .split('+')
+            .map(|p| match p {
+                "ctrl" => "Ctrl".to_string(),
+                "shift" => "Shift".to_string(),
+                "alt" => "Alt".to_string(),
+                "win" => "Win".to_string(),
+                p => {
+                    let mut c = p.chars();
+                    c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" + ")
+    }
+
     /// Whether this key press is the preview key: the same key with exactly its modifiers.
     pub fn matches(&self, vk: u16, held: Modifiers) -> bool {
         self.vk == vk && self.mods == held

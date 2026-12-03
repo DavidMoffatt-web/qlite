@@ -45,3 +45,31 @@ fn keys_the_preview_or_explorer_need_are_refused() {
         assert!(Hotkey::parse(good).is_ok(), "{good:?}");
     }
 }
+
+// The settings window's key box: a key press becomes the preview key, or says why not.
+
+#[test]
+fn a_pressed_key_becomes_the_same_key_the_file_would_name() {
+    let ctrl = Modifiers { ctrl: true, ..NONE };
+    for (code, mods, name) in [(vk::SPACE, ctrl, "ctrl+space"), (vk::F1 + 2, NONE, "f3"), (0x51, Modifiers { alt: true, ..NONE }, "alt+q"), (0x37, ctrl, "ctrl+7")] {
+        let key = Hotkey::from_press(code, mods).unwrap();
+        assert_eq!(key.name(), name);
+        assert_eq!(Hotkey::parse(name).unwrap(), key);
+    }
+}
+
+#[test]
+fn keys_the_file_cant_name_or_the_preview_uses_are_refused() {
+    let ctrl = Modifiers { ctrl: true, ..NONE };
+    // Esc, Left, Delete, numpad 1, and the Preview's own keys.
+    for (code, mods) in [(0x1B, NONE), (0x25, NONE), (0x2E, NONE), (0x61, NONE), (vk::F, NONE), (vk::P, NONE), (vk::F5, NONE), (vk::C, ctrl), (vk::A, ctrl)] {
+        assert!(Hotkey::from_press(code, mods).is_err(), "{code:#x} {mods:?}");
+    }
+}
+
+#[test]
+fn labels_read_like_the_keys_on_the_keyboard() {
+    assert_eq!(Hotkey::parse("ctrl+shift+space").unwrap().label(), "Ctrl + Shift + Space");
+    assert_eq!(Hotkey::parse("f3").unwrap().label(), "F3");
+    assert_eq!(Hotkey::default().label(), "Space");
+}
