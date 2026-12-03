@@ -37,8 +37,10 @@ every file, and where qlite is weaker.
 
 PDF, Excel and other spreadsheets (xlsx, xls, xlsb, ods, csv), Word (docx, doc, rtf, odt),
 PowerPoint (pptx, ppt), Outlook and email messages (msg, eml), pictures (including HEIC and
-multi-page TIFF), plain text, Markdown, JSON and XML, zip archives, calendar and contact files, and
-folders. Anything else gets a card with the file's name, type, size and date.
+multi-page TIFF), plain text, Markdown, JSON and XML, zip archives, calendar and contact files,
+audio and video (mp3, m4a, wav, flac, wma, mp4, mov, mkv, wmv, avi, webm and more, played with the
+decoders Windows already has, on the CPU), and folders. Anything else gets a card with the file's
+name, type, size and date.
 
 Office documents won't look exactly as they do in Office. Text, formatting, tables and pictures come
 through, and charts and embedded objects show as a labelled box.

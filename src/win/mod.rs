@@ -7,6 +7,7 @@ mod heif_mf;
 mod helper;
 mod icon;
 mod instance;
+mod media;
 mod paint;
 mod photo_child;
 mod placement;

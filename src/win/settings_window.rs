@@ -58,9 +58,10 @@ const ID_KEYRESET: i32 = 111;
 const ID_THEME: i32 = 120; // .. +3
 const ID_VIEW: i32 = 130; // .. +4
 const ID_STARTUP: i32 = 140;
-const ID_TYPE: i32 = 200; // .. +18
+const ID_TYPE: i32 = 200; // .. +20
 const ID_ALL: i32 = 230;
 const ID_NONE: i32 = 231;
+const ID_AUTOPLAY: i32 = 232;
 const ID_APP: i32 = 240; // .. +3
 const ID_SPACE: i32 = 245;
 const ID_ROWS: i32 = 250;
@@ -82,7 +83,7 @@ const ID_APPLY: i32 = 262;
 const TABS: [&str; 4] = ["General", "File types", "File managers", "Advanced"];
 
 /// What each `[types]` name is called here, in the order shown (two columns, across).
-const TYPE_LABELS: [(&str, &str); 18] = [
+const TYPE_LABELS: [(&str, &str); 20] = [
     ("pdf", "PDF"),
     ("docx", "Word (docx)"),
     ("sheet", "Spreadsheets (xlsx, xls, ods)"),
@@ -99,6 +100,8 @@ const TYPE_LABELS: [(&str, &str); 18] = [
     ("zip", "Zip contents"),
     ("ics", "Calendar invites"),
     ("vcf", "Contact cards"),
+    ("audio", "Audio (mp3, m4a, flac, wav)"),
+    ("video", "Video (mp4, mov, mkv, wmv)"),
     ("folder", "Folders"),
     ("other", "Anything else (File card)"),
 ];
@@ -407,8 +410,9 @@ unsafe fn build(hinst: HINSTANCE) {
         let (col, row) = (i as i32 % 2, i as i32 / 2);
         check(types, ID_TYPE + i as i32, name, (14 + col * 226, 38 + row * 28, 220, 22));
     }
-    button(types, ID_ALL, "Tick all", (14, 302, 96, 28));
-    button(types, ID_NONE, "Untick all", (118, 302, 96, 28));
+    button(types, ID_ALL, "Tick all", (14, 330, 96, 28));
+    button(types, ID_NONE, "Untick all", (118, 330, 96, 28));
+    check(types, ID_AUTOPLAY, "Start audio and video playing as soon as they open", (14, 368, 440, 22));
 
     // File managers.
     let warning = format!(
@@ -526,6 +530,7 @@ fn fill() {
         set_check(ID_APP + i as i32, *on);
     }
     set_check(ID_SPACE, saved.space_to_app);
+    set_check(ID_AUTOPLAY, saved.autoplay);
     set_text(item(ID_ROWS), &saved.max_rows.to_string());
     set_text(item(ID_COLS), &saved.max_cols.to_string());
     set_check(ID_SANDBOX, saved.sandbox);
@@ -627,6 +632,7 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
     s.filepilot = checked(ID_APP + 1);
     s.onecommander = checked(ID_APP + 2);
     s.space_to_app = checked(ID_SPACE);
+    s.autoplay = checked(ID_AUTOPLAY);
     s.sandbox = checked(ID_SANDBOX);
     Ok((s, checked(ID_STARTUP)))
 }

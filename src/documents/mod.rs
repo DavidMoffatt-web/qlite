@@ -44,6 +44,7 @@ pub mod grid;
 pub mod image;
 pub mod mail;
 pub mod markdown;
+pub mod media;
 pub mod odt;
 pub mod ooxml;
 pub mod page_stack;
@@ -84,6 +85,8 @@ static FORMATS: &[Format] = &[
     archive::FORMAT,
     calendar::FORMAT,
     contact::FORMAT,
+    media::AUDIO,
+    media::VIDEO,
     folder::FORMAT,
 ];
 
@@ -154,6 +157,18 @@ pub trait Document {
     fn page_scroll(&self, _vp: &Viewport, _page: usize) -> Option<i32> {
         None
     }
+
+    /// Enter, Left or Right while the Preview has the focus, for audio and video. True when
+    /// the document took the key (the window repaints); false lets it scroll as usual.
+    fn media_key(&mut self, _key: media::PlayKey) -> bool {
+        false
+    }
+
+    /// While something changes with no input (an audio file's clock while it plays): the
+    /// window paints again after this many milliseconds.
+    fn repaint_after(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// Settings a document needs when it opens. Filled from the settings file by the Viewer.
@@ -178,11 +193,14 @@ pub struct OpenContext {
     /// this many rows, says so through [`Document::capped`], and stops there. Sheets are
     /// capped by `max_rows`, which the outer document lowers to the same number.
     pub embedded_rows: Option<usize>,
+    /// Audio and video start playing as soon as they open; off, a video shows its first
+    /// frame and waits for a click.
+    pub autoplay: bool,
 }
 
 impl Default for OpenContext {
     fn default() -> Self {
-        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, markdown: true, copy_files: false, mapped: Cell::new(false), embedded_rows: None }
+        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, markdown: true, copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true }
     }
 }
 
@@ -311,7 +329,9 @@ pub fn open_embedded(path: &Path, ctx: &OpenContext) -> Result<Embedded, String>
 /// (asked before the file is written out of its container).
 pub fn embeddable(name: &Path) -> Result<&'static Format, String> {
     let ext = extension(name);
-    FORMATS.iter().find(|f| !f.folders && !ext.is_empty() && f.extensions.contains(&ext.as_str())).ok_or_else(|| {
+    // Audio and video are not played inside another document: they get a card there.
+    let media = |f: &Format| f.name == media::AUDIO.name || f.name == media::VIDEO.name;
+    FORMATS.iter().find(|f| !f.folders && !media(f) && !ext.is_empty() && f.extensions.contains(&ext.as_str())).ok_or_else(|| {
         match name.extension() {
             Some(e) => format!("No preview for .{} files", e.to_string_lossy()),
             None => "No preview for this file type".to_string(),

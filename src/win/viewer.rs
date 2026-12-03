@@ -78,6 +78,8 @@ const RELOAD_TIMER: usize = 1;
 const AUTOSCROLL_TIMER: usize = 2;
 const AUTOSCROLL_MS: u32 = 30;
 const RELOAD_SETTLE_MS: u32 = 300;
+/// Repaints an audio preview's clock while it plays (see `Document::repaint_after`).
+const MEDIA_TIMER: usize = 3;
 /// Sent once the mouse leaves the window, after a `TrackMouseEvent` (in Win32::UI::Controls,
 /// a feature this crate does not otherwise need).
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -160,6 +162,34 @@ pub fn run(args: ViewerArgs) {
     });
 
     unsafe { run_window(&title, settings.window) };
+
+    // Audio and video are stopped and let go here, while Media Foundation's threads still
+    // run. Left to the process exit, the player's teardown ran after Windows had ended those
+    // threads: the Viewer never finished exiting, kept playing with no window, and held
+    // qlite.exe and the Viewer mutex. Other documents are left for the exit to free, which
+    // is quicker.
+    let media = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| matches!(v.shown.preview().document().kind(), "audio" | "video")));
+    if media {
+        // If letting the player go ever hangs, the process ends anyway.
+        std::thread::spawn(|| {
+            std::thread::sleep(MEDIA_EXIT_LIMIT);
+            end_now();
+        });
+        drop(STATE.with(|s| s.borrow_mut().take()));
+        // Nothing is left to do, and the DLLs' own exit work (Media Foundation's included) is
+        // the part that hung: end here without it. The debug log is written unbuffered.
+        end_now();
+    }
+}
+
+/// How long a media Viewer may take to stop its player once its window has closed.
+const MEDIA_EXIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Ends this Viewer at once, skipping the DLLs' exit work.
+fn end_now() {
+    unsafe {
+        let _ = windows::Win32::System::Threading::TerminateProcess(GetCurrentProcess(), 0);
+    }
 }
 
 /// Debug mode: a document has opened, in a new Viewer or swapped into this one.
@@ -583,6 +613,25 @@ fn key_nav(vk: VIRTUAL_KEY) -> Option<Nav> {
     })
 }
 
+/// Enter, Left and Right for audio and video: play or pause, and jump back or forward.
+/// False for other keys and other documents.
+fn media_key(hwnd: HWND, vk: VIRTUAL_KEY) -> bool {
+    use qlite::documents::media::PlayKey;
+    let key = match vk {
+        VK_RETURN => PlayKey::Toggle,
+        VK_LEFT => PlayKey::Back,
+        VK_RIGHT => PlayKey::Forward,
+        _ => return false,
+    };
+    let took = STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().document_mut().media_key(key)));
+    if took {
+        unsafe {
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+    }
+    took
+}
+
 fn navigate(hwnd: HWND, nav: Nav) {
     STATE.with(|s| {
         if let Some(v) = s.borrow_mut().as_mut() {
@@ -695,6 +744,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     toggle_view(hwnd);
                 } else if vk == VK_F5 {
                     reload(hwnd);
+                } else if media_key(hwnd, vk) {
                 } else if let Some(nav) = key_nav(vk) {
                     navigate(hwnd, nav);
                 }
@@ -736,6 +786,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_MOUSELEAVE => {
                 hover(hwnd, -1, -1);
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == MEDIA_TIMER => {
+                let _ = KillTimer(hwnd, MEDIA_TIMER);
+                let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == AUTOSCROLL_TIMER => {
@@ -890,6 +945,9 @@ unsafe fn paint(hwnd: HWND) {
         // More to load near the view (an email's attachments): paint again once input is handled.
         if v.shown.preview().document().busy() {
             let _ = InvalidateRect(hwnd, None, false);
+        }
+        if let Some(ms) = v.shown.preview().document().repaint_after() {
+            SetTimer(hwnd, MEDIA_TIMER, ms, None);
         }
         trace("view done");
         let viewed = Instant::now();
