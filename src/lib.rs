@@ -12,6 +12,7 @@ pub mod documents;
 pub mod file_dialog;
 pub mod handover;
 pub mod helper;
+pub mod hotkey;
 pub mod photo_pipe;
 pub mod placement;
 pub mod preview;

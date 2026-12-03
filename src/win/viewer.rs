@@ -82,6 +82,22 @@ const RELOAD_SETTLE_MS: u32 = 300;
 /// a feature this crate does not otherwise need).
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
+/// The preview key from the settings file: it closes the Preview as Space does.
+static PREVIEW_KEY: std::sync::OnceLock<qlite::hotkey::Hotkey> = std::sync::OnceLock::new();
+
+/// Whether this key press is the settings file's preview key (Space always closes too).
+unsafe fn is_preview_key(vk: VIRTUAL_KEY) -> bool {
+    let Some(key) = PREVIEW_KEY.get() else { return false };
+    let down = |k: VIRTUAL_KEY| GetKeyState(k.0 as i32) < 0;
+    let held = qlite::helper::Modifiers {
+        ctrl: down(VK_CONTROL),
+        shift: down(VK_SHIFT),
+        alt: down(VK_MENU),
+        win: down(VK_LWIN) || down(VK_RWIN),
+    };
+    !key.is_plain_space() && key.matches(vk.0, held)
+}
+
 thread_local! {
     static STATE: RefCell<Option<Viewer>> = const { RefCell::new(None) };
 }
@@ -95,7 +111,8 @@ pub fn run(args: ViewerArgs) {
     let (mutex, another) = win_instance::claim(handover::VIEWER_MUTEX);
     if handover::viewer_start(another, args.bench) == handover::ViewerStart::HandOver {
         if let Some(hwnd) = win_instance::viewer_window() {
-            if win_instance::send_path(hwnd, &args.file) {
+            let tag = if args.toggle { handover::TOGGLE_PATH } else { SHOW_PATH };
+            if win_instance::send(hwnd, tag, Some(&args.file)) {
                 return;
             }
         }
@@ -114,6 +131,7 @@ pub fn run(args: ViewerArgs) {
 
     // Read fresh for every Preview, so edits to the file apply to the next one.
     let settings = super::load_settings().settings;
+    let _ = PREVIEW_KEY.set(settings.preview_key);
     // Before the document opens: a picture blends its see-through pixels onto the surround.
     documents::theme::set_dark(win_theme::resolve(settings.theme));
     let ctx = settings.open_context(args.pdfium.clone());
@@ -232,6 +250,19 @@ fn hover(hwnd: HWND, x: i32, y: i32) {
 }
 
 /// To the top of the topmost band, without taking the focus.
+/// Windows paths compare without regard to case.
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
+}
+
+/// Space or the preview key: closes the Preview. A pinned window stays open; Esc or the close
+/// box close it.
+unsafe fn close_on_preview_key(hwnd: HWND) {
+    if STATE.with(|s| s.borrow().as_ref().is_none_or(|v| v.shown.closes_on_space())) {
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
 unsafe fn raise(hwnd: HWND) {
     let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
@@ -651,7 +682,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_KEYDOWN => {
                 let vk = VIRTUAL_KEY(wparam.0 as u16);
                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
-                if ctrl && vk == VK_A {
+                if is_preview_key(vk) {
+                    close_on_preview_key(hwnd);
+                } else if ctrl && vk == VK_A {
                     if STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().select_all())) {
                         let _ = InvalidateRect(hwnd, None, false);
                     }
@@ -660,10 +693,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 } else if vk == VK_ESCAPE {
                     let _ = DestroyWindow(hwnd);
                 } else if vk == VK_SPACE {
-                    // A pinned window stays open on Space; Esc or the close box close it.
-                    if STATE.with(|s| s.borrow().as_ref().is_none_or(|v| v.shown.closes_on_space())) {
-                        let _ = DestroyWindow(hwnd);
-                    }
+                    close_on_preview_key(hwnd);
                 } else if vk == VK_P && !ctrl {
                     toggle_pin(hwnd);
                 } else if vk == VK_F && !ctrl {
@@ -673,6 +703,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 } else if let Some(nav) = key_nav(vk) {
                     navigate(hwnd, nav);
                 }
+                LRESULT(0)
+            }
+            // An Alt+ preview key arrives as a system key.
+            WM_SYSKEYDOWN if is_preview_key(VIRTUAL_KEY(wparam.0 as u16)) => {
+                close_on_preview_key(hwnd);
                 LRESULT(0)
             }
             WM_LBUTTONDOWN => {
@@ -757,6 +792,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 match win_instance::received(lparam) {
                     // A pinned window keeps its file: it never takes a hand-over.
                     Some((SHOW_PATH, Some(path))) => LRESULT(swap_to(hwnd, &path) as isize),
+                    Some((handover::TOGGLE_PATH, Some(path))) => {
+                        let same = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| same_path(v.shown.path(), &path)));
+                        if same {
+                            close_on_preview_key(hwnd);
+                            LRESULT(1)
+                        } else {
+                            LRESULT(swap_to(hwnd, &path) as isize)
+                        }
+                    }
                     Some((RAISE_IF_SHOWING, Some(path))) => {
                         let mine = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.shows_pinned(&path)));
                         if mine {

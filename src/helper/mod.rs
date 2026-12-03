@@ -25,6 +25,8 @@ pub const HELPER_MUTEX: &str = "Local\\qlite-helper";
 /// A key the keyboard hook passed on (see [`hook_wants`] for the hook's check).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
+    /// The preview key: Space, or the key the settings file names (see [`crate::hotkey`]).
+    /// The Win32 side reports it with no modifiers once it matched the setting exactly.
     Space,
     Escape,
     /// Any of the four arrow keys: Explorer moves the selection, the Preview follows.
@@ -66,12 +68,40 @@ pub struct Focus<'a> {
 /// Top-level windows whose items view previews on Space: Explorer (windows and Win11 tabs),
 /// the desktop, and the standard Open/Save dialogs (`#32770`, old and new style). Other
 /// `#32770` dialogs have no items view, so the focus check below leaves them alone.
-const BROWSER_CLASSES: &[&str] = &["CabinetWClass", "ExploreWClass", "Progman", "WorkerW", "#32770"];
+const BROWSER_CLASSES: &[&str] = &["CabinetWClass", "ExploreWClass", "Progman", "WorkerW", "#32770", EVERYTHING_CLASS, COPY_PATH_CLASS];
+
+/// A file manager read through its copy-path keys (File Pilot, One Commander), as the Win32
+/// side names its window: only when that app's `[apps]` switch is on. Their controls aren't
+/// standard windows, so the focus is reported as [`COPY_PATH_ITEMS`], or as `Edit` while a
+/// text caret is showing (typing a name, a path or a search).
+pub const COPY_PATH_CLASS: &str = "COPY_PATH_APP";
+
+/// Such an app's file list, with no text caret.
+pub const COPY_PATH_ITEMS: &str = "COPY_PATH_ITEMS";
+
+/// Everything (voidtools)'s search window, as [`foreground_class`] names it.
+pub const EVERYTHING_CLASS: &str = "EVERYTHING";
+
+/// A hidden child window Everything keeps while its result list has the keyboard focus. Its
+/// text is the focused result's full path. The Win32 side reports it as the focus class,
+/// so Everything's search box is left alone like Explorer's.
+pub const EVERYTHING_RESULTS: &str = "EVERYTHING_RESULT_LIST_FOCUS";
+
+/// The class name the checks below go by. Everything's window class carries its instance
+/// name after "EVERYTHING" (`EVERYTHING_(1.5a)`), so any such class is Everything. The Win32
+/// side names it so only while `[apps] everything` is on.
+pub fn foreground_class(raw: &str) -> &str {
+    if raw.starts_with(EVERYTHING_CLASS) {
+        EVERYTHING_CLASS
+    } else {
+        raw
+    }
+}
 
 /// Focused windows that are an items view. This is an allow-list on purpose: the rename box
 /// ("Edit"), the Win10 address bar ("Edit"), the Win11 address and search boxes (XAML
 /// islands) and the navigation pane all fall outside it, so typing there is never touched.
-const ITEMS_VIEW_CLASSES: &[&str] = &["DirectUIHWND", "SysListView32", "SHELLDLL_DefView"];
+const ITEMS_VIEW_CLASSES: &[&str] = &["DirectUIHWND", "SysListView32", "SHELLDLL_DefView", EVERYTHING_RESULTS];
 
 /// The rename box (and the Win10 address bar), where Esc cancels the edit.
 const RENAME_CLASS: &str = "Edit";
@@ -91,7 +121,7 @@ pub enum HookCheck {
     Wanted,
     /// Ctrl, Shift, Alt or Win was held.
     Modifier,
-    /// The foreground window is not Explorer, the desktop or a dialog.
+    /// The foreground window is not Explorer, the desktop, a dialog or Everything.
     NotABrowser,
     /// Esc in the rename box or the Win10 address bar.
     RenameBox,
@@ -104,7 +134,7 @@ impl HookCheck {
         match self {
             HookCheck::Wanted => "wanted",
             HookCheck::Modifier => "modifier held",
-            HookCheck::NotABrowser => "not Explorer, desktop or dialog",
+            HookCheck::NotABrowser => "not Explorer, desktop, dialog or Everything",
             HookCheck::RenameBox => "rename box",
             HookCheck::NotItemsView => "focus not in the items view",
         }
@@ -121,10 +151,24 @@ pub fn hook_check(key: Key, mods: Modifiers, focus: Focus) -> HookCheck {
     }
     match key {
         Key::Escape if focus.focus_class == RENAME_CLASS => HookCheck::RenameBox,
+        // Reading these apps' selection goes through the clipboard, so only Space does it;
+        // the Preview doesn't follow arrows or clicks there.
+        Key::Space if focus.foreground_class == COPY_PATH_CLASS && focus.focus_class == COPY_PATH_ITEMS => HookCheck::Wanted,
+        Key::Space | Key::Arrow | Key::Click if focus.foreground_class == COPY_PATH_CLASS => HookCheck::NotItemsView,
         Key::Escape => HookCheck::Wanted,
         Key::Space | Key::Arrow | Key::Click if ITEMS_VIEW_CLASSES.contains(&focus.focus_class) => HookCheck::Wanted,
         Key::Space | Key::Arrow | Key::Click => HookCheck::NotItemsView,
     }
+}
+
+/// Whether a key the hook passed on is also kept from the app. Only the preview key ever is:
+/// when it isn't plain Space (the user picked it for qlite, and Ctrl+Space would change
+/// Explorer's selection), and in apps read through their copy-path keys, whose own use of
+/// Space (File Pilot's side panel, One Commander's preview) would open alongside qlite's.
+/// Plain Space in Explorer goes on as it always has, and so does plain Space in those apps
+/// when the user asked for it (`space_to_app`).
+pub fn keep_from_app(key: Key, plain_space: bool, space_to_app: bool, focus: Focus) -> bool {
+    key == Key::Space && (!plain_space || (focus.foreground_class == COPY_PATH_CLASS && !space_to_app))
 }
 
 /// What the shell says is selected in the focused items view.
@@ -178,6 +222,23 @@ pub struct PinCheck {
     pub raised: bool,
     /// Any pinned window is open at all.
     pub any_open: bool,
+}
+
+/// Where people report problems with qlite.
+pub const ISSUES_URL: &str = "https://github.com/davidmoffatt-web/qlite/issues";
+
+/// The notice when an experimental file manager support is on (see `[apps]` in the settings).
+pub fn experimental_notice(apps: &[&str]) -> String {
+    format!(
+        "{} support is experimental and hasn't been tested with the real app yet. Debug mode is on, \
+         logging to %LOCALAPPDATA%\\qlite\\qlite-debug.log. If something goes wrong, please open an \
+         issue at {ISSUES_URL}.",
+        match apps {
+            [one] => one.to_string(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            [] => String::new(),
+        }
+    )
 }
 
 /// The notice for a refused pin.
@@ -309,15 +370,20 @@ impl Helper {
             }
             Event::ViewerCrashed => self.crashed(),
             Event::SettingsLoaded(loaded) => {
+                let apps = loaded.settings.experimental_apps();
                 self.settings = loaded.settings;
-                if loaded.problems.is_empty() {
-                    return vec![];
+                let mut actions = Vec::new();
+                if !loaded.problems.is_empty() {
+                    let text = format!(
+                        "Some qlite settings couldn't be read and use their defaults:\n{}",
+                        loaded.problems.join("\n")
+                    );
+                    actions.extend(self.notice_once(text));
                 }
-                let text = format!(
-                    "Some qlite settings couldn't be read and use their defaults:\n{}",
-                    loaded.problems.join("\n")
-                );
-                self.notice_once(text)
+                if !apps.is_empty() {
+                    actions.extend(self.notice_once(experimental_notice(&apps)));
+                }
+                actions
             }
             Event::Tray(TrayCommand::Pause) => {
                 self.paused = !self.paused;

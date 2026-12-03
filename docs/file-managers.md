@@ -1,0 +1,95 @@
+# Using qlite with other file managers
+
+qlite works in Explorer, on the desktop and in Open/Save dialogs with nothing to set up. This page
+covers the other file managers it can work with, and how to set each one up.
+
+All of this is **experimental**. Everything, File Pilot and One Commander each stay off until you
+turn them on in the settings file. Turning one on also turns on debug mode, so there's a log at
+`%LOCALAPPDATA%\qlite\qlite-debug.log` if something misbehaves. The log lists the names of the
+files you previewed, so check it before you share it. If something goes wrong, please
+[open an issue](https://github.com/davidmoffatt-web/qlite/issues) and say which file manager and
+version you use.
+
+## Changing the settings
+
+Open the settings file from the tray menu (or `%APPDATA%\qlite\settings.toml`, or the
+`settings.toml` next to `qlite.exe` if you run it portable). The file managers live under
+`[apps]`:
+
+```toml
+[apps]
+everything = false
+filepilot = false
+onecommander = false
+space_to_app = false
+```
+
+After a change, choose **Exit** in the tray menu and start qlite again.
+
+| File manager | Setting | Space | Arrow keys and clicks follow | Uses the clipboard |
+| --- | --- | --- | --- | --- |
+| Explorer, desktop, Open/Save dialogs | none | yes | yes | no |
+| Everything (voidtools) | `everything = true` | yes | yes | no |
+| File Pilot | `filepilot = true` | yes | no | briefly |
+| One Commander | `onecommander = true` | yes | no | briefly |
+| Others with custom commands | a button or key you add | your key | no | no |
+
+## Everything (voidtools)
+
+1. Set `everything = true` under `[apps]` and restart qlite.
+2. In Everything's results, press Space to preview the selected file. The arrow keys and clicks
+   move the preview along, as in Explorer. Space in the search box types a space as usual.
+
+qlite reads the selected result straight from Everything's window, so nothing touches your
+clipboard.
+
+## File Pilot
+
+1. Set `filepilot = true` under `[apps]` and restart qlite.
+2. In File Pilot's file list, press Space to open or close a preview.
+
+File Pilot can't tell other programs which file is selected. So when you press Space, qlite
+presses File Pilot's copy-path keys (Ctrl+Shift+C) for you, reads the path, and puts your
+clipboard back as it was. Things to know:
+
+- Keep Ctrl+Shift+C set to copy path in File Pilot, or qlite can't find the file.
+- The path can still show up in clipboard history (Win+V) on some setups.
+- The preview doesn't follow the arrow keys. Press Space again on the next file.
+- File Pilot's own Space action (its side panel) is held back while qlite uses Space. See
+  [Space in File Pilot and One Commander](#space-in-file-pilot-and-one-commander).
+
+## One Commander
+
+1. Set `onecommander = true` under `[apps]` and restart qlite.
+2. In One Commander's file list, press Space to open or close a preview.
+
+This works the same way as File Pilot: One Commander's copy-path keys are also Ctrl+Shift+C, and
+the same notes apply. One Commander's own Space preview is held back while qlite uses Space.
+
+## Space in File Pilot and One Commander
+
+By default, when qlite opens or closes a preview in File Pilot or One Commander, the app doesn't
+see that Space. Otherwise File Pilot's side panel or One Commander's own preview would open as
+well. You have two ways to change that:
+
+- **Let Space through as well:** set `space_to_app = true` under `[apps]`. qlite still opens its
+  preview, and the app's own Space action runs too.
+- **Give qlite its own key:** set `preview` under `[keys]`, for example `preview = "ctrl+q"` or
+  `"shift+enter"`. Space is then left to the app, and the key you chose opens and closes
+  qlite's preview everywhere, including Explorer.
+
+## Other file managers (Total Commander, SpeedCommander, XYplorer, Directory Opus and others)
+
+Many file managers can run a program on the selected file from a toolbar button or a key. Point
+that command at qlite:
+
+```
+qlite.exe --toggle "<the selected file>"
+```
+
+Write the full path to `qlite.exe`, and use your file manager's placeholder for the selected
+file in place of `<the selected file>` (check its help for the exact name). Then bind the command
+to a key. The same key opens the preview and, pressed again on the same file, closes it. Pressed
+on another file, it moves the preview to that file.
+
+Previews opened this way always keep a debug log.

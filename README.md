@@ -76,7 +76,13 @@ Space or Esc to close it. While it's open, the arrow keys still move through Exp
 follows; clicking another file works too. Press P to pin a preview so it stays open while you look
 at other files.
 
-Settings live in `%APPDATA%\qlite\settings.toml`.
+Settings live in `%APPDATA%\qlite\settings.toml`. To use another key than Space, set `preview`
+under `[keys]`, for example `preview = "ctrl+space"` or `"f3"`, then choose Exit in the tray menu and start qlite again.
+
+To keep qlite portable (on a USB stick, say), put an empty `settings.toml` next to `qlite.exe`:
+qlite then reads and writes that file and leaves `%APPDATA%` alone. Previews still keep a
+small working folder (and debug logs, if you turn them on) in `%LOCALAPPDATA%\qlite`, and nothing
+goes in the registry unless you tick Start with Windows.
 
 Theme (in the tray menu, or `theme` under `[view]` in the settings file) is Follow system, Light or
 Dark. Follow system switches open previews as soon as Windows does. In dark mode text, code, CSV,
@@ -84,6 +90,13 @@ Markdown, calendar and contact cards, folders, plain spreadsheets and email head
 Word and PowerPoint pages, pictures, styled spreadsheets and email bodies keep their own colours.
 
 If QuickLook is running too, both will open a preview, and qlite will tell you once.
+
+### Other file managers (experimental)
+
+qlite can also preview from Everything, File Pilot and One Commander, and from any file manager
+that can run a program on the selected file (Total Commander, SpeedCommander, XYplorer, Directory
+Opus and others). Each one needs a setting or a custom command. See
+[Using qlite with other file managers](docs/file-managers.md) for how to set each one up.
 
 ## Files you don't trust
 

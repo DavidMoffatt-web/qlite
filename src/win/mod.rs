@@ -1,6 +1,7 @@
 //! Windows-only: the Viewer window, the Helper, tracing and bench reporting.
 
 pub mod debug;
+mod copy_path;
 mod gdiplus;
 mod heif_mf;
 mod helper;
@@ -59,8 +60,12 @@ pub fn run(role: Role) {
     }
     // Debug mode: `--debug`, or `[debug] enabled = true` in the settings file.
     let settings = load_settings().settings;
-    let debug_on =
-        qlite::debug::enabled(qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>()), settings.debug);
+    // `--toggle` comes from another file manager's custom command: experimental, so logged.
+    let toggled = matches!(&role, Role::Viewer(args) if args.toggle);
+    let debug_on = qlite::debug::enabled(
+        qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>()),
+        settings.debug_on() || toggled,
+    );
     debug::init(if matches!(role, Role::Helper) { "helper" } else { "viewer" }, debug_on);
     // Windowless exe + panic=abort would otherwise die silently: log panics (see `log_path`).
     std::panic::set_hook(Box::new(|info| {

@@ -141,11 +141,26 @@ pub struct Runtime<P> {
     waiting: Option<(Waiting, Instant)>,
     /// What [`Shell::watch_clicks`] was last told.
     clicks: bool,
+    /// A wait for a starting Viewer has run out once: something that never gets ready (a
+    /// Viewer process Windows can't finish ending, say) keeps the Viewer mutex alive. From
+    /// then on "starting" is believed only for a Viewer this Helper started itself, so not
+    /// every preview waits out [`HANDOVER_GIVE_UP`] first.
+    stale_starting: bool,
+    /// A Viewer this Helper started has not yet been seen with a window, or exiting.
+    own_starting: bool,
 }
 
 impl<P: Ports> Runtime<P> {
     pub fn new(ports: P) -> Self {
-        Self { helper: Helper::new(), ports, settle_at: None, waiting: None, clicks: false }
+        Self {
+            helper: Helper::new(),
+            ports,
+            settle_at: None,
+            waiting: None,
+            clicks: false,
+            stale_starting: false,
+            own_starting: false,
+        }
     }
 
     pub fn ports(&self) -> &P {
@@ -207,9 +222,9 @@ impl<P: Ports> Runtime<P> {
             Action::Show(path) => self.show(path),
             Action::ShowFailed(path) => {
                 self.waiting = None;
-                self.ports.start(&path, true);
+                self.start(&path, true);
             }
-            Action::Close => match self.ports.close() {
+            Action::Close => match self.close() {
                 Delivery::Starting => self.wait_for_viewer(Waiting::Close),
                 Delivery::Delivered | Delivery::NoViewer => self.waiting = None,
             },
@@ -227,12 +242,35 @@ impl<P: Ports> Runtime<P> {
         None
     }
 
+    fn start(&mut self, path: &Path, failed: bool) {
+        self.own_starting = true;
+        self.ports.start(path, failed);
+    }
+
+    /// A Viewer said to be starting, unless the mutex has proved stale (see `stale_starting`).
+    fn believe(&mut self, delivery: Delivery) -> Delivery {
+        match delivery {
+            Delivery::Delivered => {
+                self.own_starting = false;
+                Delivery::Delivered
+            }
+            Delivery::Starting if self.stale_starting && !self.own_starting => Delivery::NoViewer,
+            other => other,
+        }
+    }
+
+    fn close(&mut self) -> Delivery {
+        let delivery = self.ports.close();
+        self.believe(delivery)
+    }
+
     fn show(&mut self, path: PathBuf) {
-        match self.ports.hand_over(&path) {
+        let delivery = self.ports.hand_over(&path);
+        match self.believe(delivery) {
             Delivery::Delivered => self.waiting = None,
             Delivery::NoViewer => {
                 self.waiting = None;
-                self.ports.start(&path, false);
+                self.start(&path, false);
             }
             Delivery::Starting => {
                 if self.ports.debug_on() {
@@ -260,7 +298,8 @@ impl<P: Ports> Runtime<P> {
                 if self.ports.debug_on() {
                     self.ports.log(Logged::HandOverGaveUp(&path));
                 }
-                self.ports.start(&path, false);
+                self.stale_starting = true;
+                self.start(&path, false);
             }
         }
         if self.settle_at.is_some_and(|at| at <= now) {
@@ -277,18 +316,23 @@ impl<P: Ports> Runtime<P> {
                 let path = path.clone();
                 self.show(path);
             }
-            Some((Waiting::Close, _)) if self.ports.close() != Delivery::Starting => self.waiting = None,
-            Some((Waiting::Close, _)) | None => {}
+            Some((Waiting::Close, _)) => {
+                if self.close() != Delivery::Starting {
+                    self.waiting = None;
+                }
+            }
+            None => {}
         }
     }
 
     fn viewer_exited(&mut self, code: Option<u32>) {
         // The Win32 side logs the exit itself, with the process id the runtime never sees.
         let exit = ViewerExit::from_code(code);
+        self.own_starting = false;
         match self.waiting.take() {
             // The Viewer the file was waiting for is gone: the Preview goes on in a fresh one.
             Some((Waiting::Show(path), _)) => {
-                self.ports.start(&path, false);
+                self.start(&path, false);
                 return;
             }
             Some((Waiting::Close, _)) | None => {}

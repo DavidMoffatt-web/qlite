@@ -220,3 +220,61 @@ fn the_sandbox_is_on_by_default_and_can_be_switched_off() {
     assert!(bad.settings.sandbox);
     assert_eq!(bad.problems.len(), 1);
 }
+
+#[test]
+fn a_settings_file_beside_the_exe_makes_qlite_portable() {
+    use qlite::settings::choose_path;
+    let dir = TempDir::new("portable");
+    let (exe_dir, appdata) = (dir.path().join("usb"), dir.path().join("appdata"));
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    let roaming = appdata.join("qlite").join("settings.toml");
+    assert_eq!(choose_path(Some(&exe_dir), Some(&appdata)), Some(roaming.clone()));
+    std::fs::write(exe_dir.join("settings.toml"), "").unwrap();
+    assert_eq!(choose_path(Some(&exe_dir), Some(&appdata)), Some(exe_dir.join("settings.toml")));
+    // A folder of that name is not a settings file.
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(other.join("settings.toml")).unwrap();
+    assert_eq!(choose_path(Some(&other), Some(&appdata)), Some(roaming));
+}
+
+#[test]
+fn the_preview_key_is_space_unless_the_file_names_another() {
+    use qlite::helper::Modifiers;
+    use qlite::hotkey::{vk, Hotkey};
+    assert!(Settings::default().preview_key.is_plain_space());
+    let s = Settings::parse("[keys]\npreview = \"Ctrl+Space\"\n");
+    assert!(s.problems.is_empty(), "{:?}", s.problems);
+    let ctrl = Modifiers { ctrl: true, ..Modifiers::default() };
+    assert_eq!(s.settings.preview_key, Hotkey { vk: vk::SPACE, mods: ctrl });
+
+    // A key qlite can't use falls back to Space and says why.
+    for bad in ["\"escape\"", "\"ctrl+\"", "\"p\"", "\"ctrl+c\"", "\"delete\"", "\"up\"", "\"a+b\"", "\"ctrl+ctrl+q\""] {
+        let s = Settings::parse(&format!("[keys]\npreview = {bad}\n"));
+        assert!(s.settings.preview_key.is_plain_space(), "{bad}");
+        assert_eq!(s.problems.len(), 1, "{bad}: {:?}", s.problems);
+    }
+}
+
+#[test]
+fn file_pilot_is_off_unless_asked_for() {
+    assert!(!Settings::default().filepilot);
+    let s = Settings::parse("[apps]\nfilepilot = true\n");
+    assert!(s.problems.is_empty() && s.settings.filepilot);
+}
+
+#[test]
+fn space_stays_with_qlite_in_copy_path_apps_unless_asked() {
+    assert!(!Settings::default().space_to_app);
+    let s = Settings::parse("[apps]\nspace_to_app = true\n");
+    assert!(s.problems.is_empty() && s.settings.space_to_app);
+    assert!(!Settings::parse("[apps]\nspace_to_app = yes please\n").problems.is_empty());
+}
+
+#[test]
+fn an_experimental_file_manager_turns_on_debug_mode() {
+    let s = Settings::default();
+    assert!(!s.debug_on() && s.experimental_apps().is_empty());
+    let s = Settings::parse("[apps]\neverything = true\nfilepilot = true\nonecommander = true\n").settings;
+    assert_eq!(s.experimental_apps(), ["Everything", "File Pilot", "One Commander"]);
+    assert!(s.debug_on() && !s.debug, "debug follows the apps without changing [debug]");
+}

@@ -29,6 +29,11 @@ pub const VIEWER_WINDOW_CLASS: &str = "qlite_window";
 /// `COPYDATASTRUCT::dwData` tag for "show this path" (the bytes are the UTF-16 path).
 pub const SHOW_PATH: usize = 0x716c_7368; // "qlsh"
 
+/// `COPYDATASTRUCT::dwData` tag for "close if you show this path, else show it" (the bytes
+/// are the UTF-16 path): `qlite.exe --toggle <path>`, which other file managers bind to a
+/// key, so the same key opens and closes the Preview.
+pub const TOGGLE_PATH: usize = 0x716c_7467; // "qltg"
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewerStart {
     /// Open a Preview window.
