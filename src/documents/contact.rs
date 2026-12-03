@@ -10,6 +10,7 @@ use std::path::Path;
 use super::{
     cards::{decode_base64, Cards, Source},
     codec::picture,
+    theme::{self, Palette},
     vtext::{Prop, Props},
     Document, Format, OpenContext,
 };
@@ -25,8 +26,8 @@ const PHOTO_PX: i32 = 96;
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let src = Source::open(path, "contact file", ctx)?;
-    let cards = parse(src.bytes())?;
-    Ok(cards.document("vcf", src))
+    let cards = parse(src.bytes(), &theme::palette())?;
+    Ok(cards.plain_document("vcf", src, parse))
 }
 
 #[derive(Default)]
@@ -45,8 +46,8 @@ struct Contact {
 }
 
 /// Builds the cards for a contact file.
-pub fn parse(src: &[u8]) -> Result<Cards, String> {
-    let mut cards = Cards::default();
+pub fn parse(src: &[u8], pal: &Palette) -> Result<Cards, String> {
+    let mut cards = Cards::new(pal);
     let mut cur: Option<Contact> = None;
     let mut shown = 0usize;
     let mut more = false;

@@ -17,7 +17,7 @@ use crate::documents::FileBytes;
 
 use super::grid::{self, GridCell, GridSource};
 use super::row_index::{ByteMark, RowIndex, Scan};
-use super::{Align, Document, Format, Frame, Measure, OpenContext, Selectable, Viewport};
+use super::{theme, Align, Document, Format, Frame, Measure, OpenContext, Selectable, Viewport};
 
 pub const EXTENSIONS: &[&str] = &["csv", "tsv"];
 
@@ -272,9 +272,6 @@ impl GridSource for CsvDocument {
 }
 
 impl Document for CsvDocument {
-    fn themed(&self) -> bool {
-        true
-    }
     fn selectable(&mut self) -> Selectable<'_> {
         Selectable::Cells(self)
     }
@@ -295,14 +292,15 @@ impl Document for CsvDocument {
         let row_h = grid::row_height(vp);
         self.scan_to(((vp.scroll_y.max(0) + vp.height) / row_h) as usize);
         let mut known = (self.rows(), self.cols());
-        let mut frame = grid::view(self, vp, m);
+        let pal = theme::palette();
+        let mut frame = grid::view(self, vp, m, &pal);
         for _ in 0..2 {
             let now = (self.rows(), self.cols());
             if now == known {
                 break;
             }
             known = now;
-            frame = grid::view(self, vp, m);
+            frame = grid::view(self, vp, m, &pal);
         }
         frame
     }

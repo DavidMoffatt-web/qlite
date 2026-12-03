@@ -3,7 +3,7 @@
 
 mod support;
 
-use qlite::documents::{self, flow, ooxml, Color, Family, FixedMeasure, Frame, Item, OpenContext, Rect, TextStyle, Viewport};
+use qlite::documents::{self, ooxml, Color, Family, FixedMeasure, Frame, Item, OpenContext, Rect, TextStyle, Viewport, theme::Palette};
 use support::{write_zip, TempDir};
 
 const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:v="urn:schemas-microsoft-com:vml""#;
@@ -257,7 +257,7 @@ fn placeholder_boxes(f: &Frame) -> Vec<Rect> {
     f.items
         .iter()
         .filter_map(|i| match i {
-            Item::Fill { rect, color } if *color == flow::PLACEHOLDER_BORDER => Some(*rect),
+            Item::Fill { rect, color } if *color == Palette::LIGHT.edge => Some(*rect),
             _ => None,
         })
         .collect()

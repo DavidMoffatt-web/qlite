@@ -24,23 +24,17 @@ use crate::documents::{
     Embedded,
     file_card::{date_text_civil, size_text},
     flow::{Block, FlowView, Inline, Para},
+    theme::Palette,
     image::fit_within,
     flow::RunStyle,
     page_stack, platform, rtf, sheet, theme, Align, Color, Document, Frame, Item, Measure, OpenContext, Rect, Size, TextStyle, Viewport,
 };
 
-const BG: Color = Color::hex(0xE6E6E6);
-const HEADER_BG: Color = Color::hex(0xF4F4F4);
-const BODY_BG: Color = Color::WHITE;
 const BAR_BG: Color = Color::hex(0x3C3C3C);
 const SUB_BAR_BG: Color = Color::hex(0x5A5A5A);
 const BAR_TEXT: Color = Color::WHITE;
 const BAR_DETAIL: Color = Color::hex(0xC8C8C8);
-const CHIP_BG: Color = Color::hex(0xE2E2E2);
-const CHIP_EDGE: Color = Color::hex(0xB8B8B8);
 const LABEL_BG: Color = Color::hex(0x2B2B2B);
-const FIELD_LABEL: Color = Color::hex(0x707070);
-const RULE: Color = Color::hex(0xD0D0D0);
 
 /// Flow margins at 96 dpi.
 const MARGIN_X: i32 = 20;
@@ -84,7 +78,7 @@ struct Section {
 }
 
 enum Kind {
-    Header { flow: FlowView, chips: Vec<(String, usize)> },
+    Header { flow: FlowView, chips: Vec<(String, usize)>, fields: Box<Fields> },
     Body { flow: FlowView, pictures: Rc<Pictures> },
     Bar { title: String, detail: String, sub: bool },
     Note(String),
@@ -92,6 +86,23 @@ enum Kind {
     Doc(Box<dyn Document>),
     Image { doc: Box<dyn Document>, size: Size },
     Card { name: String, details: String, reason: String },
+}
+
+/// What a header shows, kept to lay it out again in the other theme's colours.
+struct Fields {
+    subject: String,
+    from: String,
+    to: String,
+    cc: String,
+    date: Option<platform::CivilTime>,
+    extra: Vec<(String, String)>,
+}
+
+impl Fields {
+    /// The header's flow in `pal`'s colours, on its panel.
+    fn flow(&self, pal: &Palette) -> FlowView {
+        FlowView::new(header_blocks(self, pal), pal.on(pal.panel), MARGIN_X, MARGIN_Y)
+    }
 }
 
 struct Pending {
@@ -225,8 +236,8 @@ impl MailDocument {
 
         let chips: Vec<(String, usize)> =
             pages.iter().zip(&ids).map(|(a, id)| (chip_text(a), *id)).collect();
-        let header = header_blocks(&subject, &from, &to, &cc, date, &extra);
-        self.push(Kind::Header { flow: FlowView::new(header, HEADER_BG, MARGIN_X, MARGIN_Y), chips }, label, None);
+        let fields = Box::new(Fields { subject, from, to, cc, date, extra });
+        self.push(Kind::Header { flow: fields.flow(&theme::palette()), chips, fields }, label, None);
 
         let blocks = match body {
             Body::Html(h) => {
@@ -247,7 +258,8 @@ impl MailDocument {
         };
         if !blocks.is_empty() {
             let pictures = Rc::new(pictures);
-            self.push(Kind::Body { flow: FlowView::new(blocks, BODY_BG, MARGIN_X, MARGIN_Y), pictures }, label, None);
+            // The body is the sender's page: white paper in both modes.
+            self.push(Kind::Body { flow: FlowView::new(blocks, Palette::LIGHT, MARGIN_X, MARGIN_Y), pictures }, label, None);
         }
 
         for ((a, id), lab) in pages.into_iter().zip(ids).zip(page_labels) {
@@ -380,7 +392,7 @@ impl MailDocument {
             }
         }
         let h = match &mut self.sections[i].kind {
-            Kind::Header { flow, chips } => flow.height(vp, m) + chips_layout(chips, vp, m).1,
+            Kind::Header { flow, chips, .. } => flow.height(vp, m) + chips_layout(chips, vp, m).1,
             // Laid out a screen at a time, like a document of its own: a long body must not
             // hold up the first paint. Not cached until it is all laid out.
             Kind::Body { flow, .. } => {
@@ -459,14 +471,8 @@ fn chip_text(a: &Attachment) -> String {
 }
 
 /// The header: subject, then one line per field with its label in a column on the left.
-fn header_blocks(
-    subject: &str,
-    from: &str,
-    to: &str,
-    cc: &str,
-    date: Option<platform::CivilTime>,
-    extra: &[(String, String)],
-) -> Vec<Block> {
+fn header_blocks(fields: &Fields, pal: &Palette) -> Vec<Block> {
+    let Fields { subject, from, to, cc, date, extra } = fields;
     let mut blocks = Vec::new();
     let subject = if subject.trim().is_empty() { "(no subject)" } else { subject.trim() };
     let title = RunStyle { bold: Some(true), size_pt: Some(14.0), ..RunStyle::default() };
@@ -476,7 +482,7 @@ fn header_blocks(
         mark: title,
         ..Para::default()
     }));
-    let label = RunStyle { size_pt: Some(9.0), color: Some(FIELD_LABEL), ..RunStyle::default() };
+    let label = RunStyle { size_pt: Some(9.0), color: Some(pal.label), ..RunStyle::default() };
     let value = RunStyle { size_pt: Some(10.0), ..RunStyle::default() };
     let mut field = |name: &str, v: &str| {
         if v.trim().is_empty() {
@@ -495,7 +501,7 @@ fn header_blocks(
     field("From", from);
     field("To", to);
     field("Cc", cc);
-    if let Some(d) = date {
+    if let Some(d) = *date {
         field("Sent", &date_text_civil(d));
     }
     for (k, v) in extra {
@@ -510,7 +516,7 @@ fn chips_layout(chips: &[(String, usize)], vp: &Viewport, m: &dyn Measure) -> (V
     if chips.is_empty() {
         return (Vec::new(), 0);
     }
-    let style = chip_style(vp);
+    let style = chip_style(vp, &Palette::LIGHT);
     let (mx, gap, pad) = (vp.px(MARGIN_X), vp.px(6), vp.px(8));
     let h = m.line_height(&style) + vp.px(8);
     let right = (vp.width - mx).max(mx + 1);
@@ -528,8 +534,8 @@ fn chips_layout(chips: &[(String, usize)], vp: &Viewport, m: &dyn Measure) -> (V
     (rects, y + h + vp.px(MARGIN_Y))
 }
 
-fn chip_style(vp: &Viewport) -> TextStyle {
-    RunStyle { size_pt: Some(9.0), ..RunStyle::default() }.text_style(vp.factor())
+fn chip_style(vp: &Viewport, pal: &Palette) -> TextStyle {
+    RunStyle { size_pt: Some(9.0), ..RunStyle::default() }.text_style_in(vp.factor(), pal.text)
 }
 
 /// Where an image attachment is drawn inside its section (before the vertical margin).
@@ -551,9 +557,9 @@ fn note_h(doc: &dyn Document, vp: &Viewport) -> i32 {
 }
 
 /// A one-line note on a yellow band.
-fn note(f: &mut Frame, r: Rect, text: &str, vp: &Viewport, m: &dyn Measure) {
-    f.fill(r, Color::hex(0xFFF4CE));
-    let s = TextStyle::sized(vp.px(11)).colored(Color::hex(0x5A4A00));
+fn note(f: &mut Frame, r: Rect, text: &str, vp: &Viewport, m: &dyn Measure, pal: &Palette) {
+    f.fill(r, pal.note_bg);
+    let s = TextStyle::sized(vp.px(11)).colored(pal.note_text);
     let lh = m.line_height(&s);
     f.text(Rect::new(vp.px(MARGIN_X), r.y + (r.h - lh) / 2, (r.w - vp.px(MARGIN_X)).max(0), lh), text, s);
 }
@@ -595,7 +601,8 @@ impl Document for MailDocument {
         }
 
         let (top, bottom) = (vp.scroll_y, vp.scroll_y.saturating_add(vp.height));
-        let mut f = Frame::new(BG, Size { width: vp.width, height: 0 }, page_stack::steps(vp));
+        let pal = theme::palette();
+        let mut f = Frame::new(pal.band, Size { width: vp.width, height: 0 }, page_stack::steps(vp));
         if !text_only {
             self.chips.clear();
         }
@@ -620,30 +627,27 @@ impl Document for MailDocument {
             let sub = Viewport { height: clip.h, scroll_y: (top - y).max(0), ..*vp };
             let dy = clip.y;
             let mut measured = h;
-            // The header, notes and attachments that are plain content go dark with the
-            // theme; the message body and authored attachments keep their own colours, and
-            // the bars and labels are dark already.
-            let first = f.items.len();
-            let inked = match &self.sections[i].kind {
-                Kind::Header { .. } | Kind::Note(_) | Kind::Pending(_) | Kind::Image { .. } => true,
-                Kind::Doc(doc) => doc.themed(),
-                Kind::Body { .. } | Kind::Bar { .. } | Kind::Card { .. } => false,
-            };
+            // The header, notes and pictures follow the theme, as do attachments that are plain
+            // content (they pick their own colours); the message body and authored attachments
+            // keep their own colours, and the bars are dark already.
             match &mut self.sections[i].kind {
-                Kind::Header { flow, chips } => {
+                Kind::Header { flow, chips, fields } => {
+                    if flow.palette() != pal.on(pal.panel) {
+                        *flow = fields.flow(&pal);
+                    }
                     let flow_h = flow.height(vp, m);
                     let frame = flow.view(&Viewport { scroll_x: 0, ..sub }, m, &mut |_| None);
-                    place(&mut f, frame, clip, dy, Some(HEADER_BG));
+                    place(&mut f, frame, clip, dy, Some(pal.panel));
                     let (rects, _) = chips_layout(chips, vp, m);
-                    let style = chip_style(vp);
+                    let style = chip_style(vp, &pal);
                     let base = y + flow_h - top;
                     for (r, (text, id)) in rects.iter().zip(chips.iter()) {
                         let r = Rect::new(r.x, r.y + base, r.w, r.h);
                         if r.bottom() <= clip.y || r.y >= clip.bottom() || text_only {
                             continue;
                         }
-                        f.fill(r, CHIP_EDGE);
-                        f.fill(Rect::new(r.x + 1, r.y + 1, (r.w - 2).max(0), (r.h - 2).max(0)), CHIP_BG);
+                        f.fill(r, pal.edge);
+                        f.fill(Rect::new(r.x + 1, r.y + 1, (r.w - 2).max(0), (r.h - 2).max(0)), pal.chip);
                         let lh = m.line_height(&style);
                         let pad = vp.px(8);
                         f.text(Rect::new(r.x + pad, r.y + (r.h - lh) / 2, (r.w - 2 * pad).max(0), lh), text.clone(), style);
@@ -651,13 +655,13 @@ impl Document for MailDocument {
                     }
                     // A rule under the header.
                     if y + h <= bottom {
-                        f.fill(Rect::new(0, y + h - top - 1, vp.width, 1), RULE);
+                        f.fill(Rect::new(0, y + h - top - 1, vp.width, 1), pal.grid);
                     }
                 }
                 Kind::Body { flow, pictures } => {
                     let pictures = pictures.clone();
                     let frame = flow.view(&Viewport { scroll_x: 0, ..sub }, m, &mut |k| pictures.load(k));
-                    place(&mut f, frame, clip, dy, Some(BODY_BG));
+                    place(&mut f, frame, clip, dy, Some(Palette::LIGHT.paper));
                 }
                 Kind::Bar { title, detail, sub: small } => {
                     let bar = Rect::new(0, y - top, vp.width, h);
@@ -673,10 +677,10 @@ impl Document for MailDocument {
                         f.text(Rect::new((vp.width - pad - dw).max(0), bar.y + (h - dh) / 2, dw, dh), detail.clone(), ds);
                     }
                 }
-                Kind::Note(text) => note(&mut f, Rect::new(0, y - top, vp.width, h), text, vp, m),
+                Kind::Note(text) => note(&mut f, Rect::new(0, y - top, vp.width, h), text, vp, m, &pal),
                 Kind::Pending(_) if text_only => {}
                 Kind::Pending(p) => {
-                    f.fill(clip, BODY_BG);
+                    f.fill(clip, pal.paper);
                     let s = TextStyle::sized(vp.px(12)).colored(Color::hex(0x808080));
                     let lh = m.line_height(&s);
                     f.text(Rect::new(vp.px(MARGIN_X), y - top + vp.px(MARGIN_Y), vp.width, lh), format!("Loading {}\u{2026}", p.name), s);
@@ -702,7 +706,7 @@ impl Document for MailDocument {
                     let my = vp.px(MARGIN_Y);
                     let frame = doc.view(&Viewport::new(b.width, b.height).scaled(vp.scale), m);
                     let x = ((vp.width - b.width) / 2).max(0) - vp.scroll_x.min(0);
-                    f.fill(clip, BODY_BG);
+                    f.fill(clip, pal.paper);
                     for item in frame.items {
                         if let Item::Bitmap { rect, bitmap } = item {
                             let r = Rect::new(rect.x + x, rect.y + y - top + my, rect.w, rect.h);
@@ -733,13 +737,10 @@ impl Document for MailDocument {
                             documents::select::Kind::Cells => format!("Only the first {ATTACHMENT_ROWS} rows are shown here: open the attachment to see the rest"),
                             _ => "Only the first part is shown here: open the attachment to see the rest".to_string(),
                         };
-                        note(&mut f, Rect::new(0, y + doc_h - top, vp.width, nh), &text, vp, m);
+                        note(&mut f, Rect::new(0, y + doc_h - top, vp.width, nh), &text, vp, m, &pal);
                     }
                     measured = doc_h + nh;
                 }
-            }
-            if inked {
-                theme::ink_items(&mut f.items[first..]);
             }
             if measured != h {
                 self.sections[i].height = Some(((vp.width, vp.factor().to_bits()), measured));
@@ -747,7 +748,6 @@ impl Document for MailDocument {
             y += measured;
         }
         f.extent = Size { width, height: y.max(1) };
-        f.background = theme::shade(f.background);
 
         if text_only {
             return f;

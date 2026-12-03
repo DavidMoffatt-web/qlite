@@ -27,7 +27,7 @@ use calamine::{
 };
 
 use super::grid::{self, Axis, CellStyle, CondLook, GridCell, GridSource, Merge, Run, VAlign};
-use super::{Align, Color, Document, Format, Frame, Measure, OpenContext, Selectable, Viewport};
+use super::{theme, Align, Color, Document, Format, Frame, Measure, OpenContext, Selectable, Viewport};
 use numfmt::NumFmt;
 use xlsx_formats::Xf;
 
@@ -639,9 +639,6 @@ impl Document for SheetDocument {
         "sheet"
     }
 
-    fn themed(&self) -> bool {
-        self.cells.plain()
-    }
 
     fn tabs(&self) -> Vec<String> {
         self.sheets.clone()
@@ -676,6 +673,8 @@ impl Document for SheetDocument {
             let reach = grid::hit(&self.cells, vp, 0, vp.height * 2).0.unwrap_or(0);
             self.cells.take_rest(reach >= self.cells.rows.len());
         }
-        grid::view(&mut self.cells, vp, m)
+        // A sheet with no colours of its own is plain content; a styled one keeps its paper.
+        let pal = theme::palette_for(self.cells.plain());
+        grid::view(&mut self.cells, vp, m, &pal)
     }
 }

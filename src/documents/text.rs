@@ -31,7 +31,6 @@ pub const FORMAT: Format = Format { name: "text", extensions: EXTENSIONS, folder
 
 const FONT: i32 = 13;
 const MARGIN: i32 = 8;
-const BG: Color = Color::WHITE;
 
 /// Lines between index checkpoints: memory is `16 bytes * lines / MARK_EVERY`, and finding
 /// a row walks at most this many lines from its checkpoint.
@@ -330,12 +329,9 @@ impl Document for TextDocument {
         "text"
     }
 
-    fn themed(&self) -> bool {
-        true
-    }
-
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
-        let style = TextStyle { family: Family::Mono, ..TextStyle::sized(vp.px(FONT)) };
+        let pal = theme::palette();
+        let style = TextStyle { family: Family::Mono, ..TextStyle::sized(vp.px(FONT)).colored(pal.text) };
         let lh = m.line_height(&style).max(1);
         let margin = vp.px(MARGIN);
         let text_w = (vp.width - 2 * margin).max(1);
@@ -377,10 +373,9 @@ impl Document for TextDocument {
         let rows = self.index.rows_estimate(self.bytes().len());
         let height = (rows as i64 * lh as i64 + 2 * margin as i64).min(i32::MAX as i64) as i32;
         let steps = Steps { line_x: lh, line_y: lh, page_y: (vp.height - lh).max(lh), wheel_y: 3 * lh };
-        let mut f = Frame::new(BG, Size { width: vp.width, height }, steps);
-        // Syntax colours have their own dark set; the plain text and paper are inked by the
-        // window like any themed document.
-        let dark = theme::is_dark();
+        let mut f = Frame::new(pal.paper, Size { width: vp.width, height }, steps);
+        // Syntax colours have their own dark set (VS Code's Dark+).
+        let dark = pal.dark;
         for (rect, text, segments, base, wrapped) in items {
             let style = if wrapped { TextStyle { wrapped: Wrapped::Join, ..style } } else { style };
             if segments.is_empty() {

@@ -3,7 +3,7 @@
 
 mod support;
 
-use qlite::documents::{self, flow, Brush, Color, Dash, FixedMeasure, Frame, Item, Nav, OpenContext, Pen, Rect, Seg, TextStyle, Vector, Viewport};
+use qlite::documents::{self, Brush, Color, Dash, FixedMeasure, Frame, Item, Nav, OpenContext, Pen, Rect, Seg, TextStyle, Vector, Viewport};
 use support::{write_zip, TempDir};
 
 const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
@@ -312,7 +312,7 @@ fn frame(uri: &str, x: i64, y: i64, w: i64, h: i64) -> String {
 }
 
 fn placeholder_boxes(f: &Frame) -> Vec<Rect> {
-    fills(f, flow::PLACEHOLDER_BORDER)
+    fills(f, qlite::documents::theme::Palette::LIGHT.edge)
 }
 
 #[test]

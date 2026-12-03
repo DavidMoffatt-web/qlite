@@ -424,7 +424,7 @@ fn a_selection_in_a_frozen_column_shows_where_the_cell_is_drawn() {
     let vp = Viewport::new(800, 300).scrolled(5 * 64, 20 * 20);
     let mut sel = Selection::default();
     sel.press(Some(22), Some(0), false);
-    let f = view(&mut src, &Viewport { cells: Some(sel), ..vp }, &FixedMeasure);
+    let f = view(&mut src, &Viewport { cells: Some(sel), ..vp }, &FixedMeasure, &documents::theme::Palette::LIGHT);
     let r = cell_rect(&src, &vp, 22, 0);
     let shade = Rect::new(r.x + 1, r.y + 1, r.w - 1, r.h - 1);
     assert!(f.items.iter().any(|i| matches!(i, Item::Fill { rect, .. } if *rect == shade)), "{:?}", f.items);

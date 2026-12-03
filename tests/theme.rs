@@ -5,7 +5,7 @@ mod support;
 
 use qlite::documents::{
     self,
-    theme::{self, Choice, INK},
+    theme::{self, Choice, Palette},
     view_with_tabs, Color, Document, FixedMeasure, Frame, Item, OpenContext, Viewport,
 };
 use qlite::helper::{Action, Event, Helper, TrayCommand};
@@ -65,7 +65,6 @@ fn plain_content_goes_dark_with_every_colour_swapped() {
     let dir = TempDir::new("theme-dark");
     theme::set_dark(true);
     for (what, mut doc) in plain_documents(&dir) {
-        assert!(doc.themed(), "{what} should follow the theme");
         assert_dark(what, &frame(&mut doc));
     }
 }
@@ -118,7 +117,6 @@ fn a_styled_workbook_keeps_its_colours_but_its_tabs_go_dark() {
     theme::set_dark(true);
     let mut doc = documents::open(&x, &OpenContext::default());
     assert_eq!(doc.kind(), "sheet");
-    assert!(!doc.themed(), "a filled cell makes the workbook an authored page");
     let f = frame(&mut doc);
     assert_eq!(f.background, Color::WHITE, "the sheet keeps its paper");
     assert!(f.items.iter().any(|i| matches!(i, Item::Fill { color, .. } if *color == Color::hex(0xFFFF00))), "the yellow fill stays");
@@ -138,7 +136,6 @@ fn word_documents_keep_their_paper_in_dark_mode() {
     let light = frame(&mut open(&dir, "a.rtf", rtf));
     theme::set_dark(true);
     let mut doc = open(&dir, "b.rtf", rtf);
-    assert!(!doc.themed());
     assert_eq!(frame(&mut doc), light, "the page is drawn exactly as in light mode");
 }
 
@@ -195,11 +192,19 @@ fn an_email_header_goes_dark_and_its_body_keeps_its_paper() {
 }
 
 #[test]
-fn no_dark_colour_is_also_a_light_one() {
-    // Inking a frame twice must not flip a colour back.
-    for (_, dark) in INK {
-        assert!(INK.iter().all(|(light, _)| light != dark), "{dark:06X} is both a dark partner and a light colour");
+fn the_palettes_are_light_and_dark() {
+    let (l, d) = (Palette::LIGHT, Palette::DARK);
+    assert!(!l.dark && d.dark);
+    assert_eq!(l.paper, Color::WHITE);
+    assert!(luma(d.paper) < 0.25 && luma(d.band) < 0.25 && luma(d.panel) < 0.25);
+    for (what, c) in [("text", d.text), ("soft", d.soft), ("label", d.label), ("link", d.link), ("accent", d.accent), ("note", d.note_text)] {
+        assert!(luma(c) > 0.45, "dark {what} {c:?} is hard to read on dark paper");
     }
+    theme::set_dark(true);
+    assert_eq!(theme::palette(), d);
+    assert_eq!(theme::palette_for(false), l, "authored pages keep the light palette");
+    theme::set_dark(false);
+    assert_eq!(theme::palette(), l);
 }
 
 #[test]

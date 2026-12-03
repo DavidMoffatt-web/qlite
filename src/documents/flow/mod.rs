@@ -19,18 +19,14 @@ pub mod style;
 pub use budget::{Budget, Flowed};
 pub use document::{FlowDocument, NoPictures, PictureSource};
 
-pub use style::{family_for, hex_color, placeholder, RunStyle, DEFAULT_COLOR, DEFAULT_PT, PLACEHOLDER_BORDER};
+pub use style::{family_for, hex_color, placeholder, RunStyle, DEFAULT_COLOR, DEFAULT_PT};
 
 use super::pictures::{Picture, Pictures};
 use super::rich::{self, Atom};
-use super::{Align, Color, Frame, Item, Measure, Rect, Size, Steps, Viewport};
+use super::{theme::Palette, Align, Color, Frame, Item, Measure, Rect, Size, Steps, Viewport};
 
 /// Table cell padding at 96 dpi.
 const CELL_PAD: i32 = 5;
-const TABLE_BORDER: Color = Color::hex(0xA0A0A0);
-const RULE: Color = Color::hex(0xC8C8C8);
-/// A picture's box while it is being decoded.
-const LOADING: Color = Color::hex(0xF0F0F0);
 
 // ---------------------------------------------------------------------------------------------
 // The parsed document.
@@ -118,6 +114,7 @@ impl Placed {
 
 struct Flow<'a> {
     factor: f32,
+    pal: &'a Palette,
     m: &'a dyn Measure,
     out: Vec<Placed>,
 }
@@ -156,7 +153,7 @@ impl Flow<'_> {
             Block::Table(t) => (self.table(t, x, y, width) + self.px(6), 0),
             Block::Rule => {
                 let gap = self.px(6);
-                self.out.push(Placed::Item(Item::Fill { rect: Rect::new(x, y + gap, width, self.px(1).max(1)), color: RULE }));
+                self.out.push(Placed::Item(Item::Fill { rect: Rect::new(x, y + gap, width, self.px(1).max(1)), color: self.pal.rule }));
                 (y + 2 * gap + 1, 0)
             }
         }
@@ -180,7 +177,7 @@ impl Flow<'_> {
             .iter()
             .enumerate()
             .map(|(i, inl)| match inl {
-                Inline::Text(t, s) => Atom::Text(t.clone(), s.text_style(self.factor)),
+                Inline::Text(t, s) => Atom::Text(t.clone(), s.text_style_in(self.factor, self.pal.text)),
                 Inline::Break => Atom::Break,
                 Inline::Picture { w, h, .. } | Inline::Placeholder { w, h, .. } => {
                     let (w, h) = fit(*w, *h);
@@ -188,11 +185,11 @@ impl Flow<'_> {
                 }
             })
             .collect();
-        let empty = p.mark.text_style(self.factor);
+        let empty = p.mark.text_style_in(self.factor, self.pal.text);
         let lines = rich::layout(&atoms, col_w, &empty, self.m);
 
         if let (Some((label, style)), Some(first)) = (&p.label, lines.first()) {
-            let style = style.text_style(self.factor);
+            let style = style.text_style_in(self.factor, self.pal.text);
             let lh = self.m.line_height(&style);
             let lx = (col_x - self.tw(p.hanging)).max(x);
             let lw = self.m.text_width(label, &style);
@@ -262,7 +259,7 @@ impl Flow<'_> {
             self.out.extend(content);
             if t.borders {
                 for (cx, w, _) in &cells {
-                    let b = |rect| Placed::Item(Item::Fill { rect, color: TABLE_BORDER });
+                    let b = |rect| Placed::Item(Item::Fill { rect, color: self.pal.border });
                     self.out.push(b(Rect::new(*cx, row_y, *w + 1, 1)));
                     self.out.push(b(Rect::new(*cx, row_y + row_h, *w + 1, 1)));
                     self.out.push(b(Rect::new(*cx, row_y, 1, row_h + 1)));
@@ -278,10 +275,11 @@ impl Flow<'_> {
 // ---------------------------------------------------------------------------------------------
 // The view.
 
-/// Blocks laid out and drawn on `bg`, with margins around the flow.
+/// Blocks laid out and drawn in `pal`'s colours (its paper under them, and under pictures
+/// with see-through parts), with margins around the flow.
 pub struct FlowView {
     blocks: Vec<Block>,
-    bg: Color,
+    pal: Palette,
     /// Margins at 96 dpi, zoom 1.
     margin_x: i32,
     margin_y: i32,
@@ -292,8 +290,25 @@ pub struct FlowView {
 }
 
 impl FlowView {
-    pub fn new(blocks: Vec<Block>, bg: Color, margin_x: i32, margin_y: i32) -> Self {
-        FlowView { blocks, bg, margin_x, margin_y, pictures: Pictures::default(), layout: None, viewed: false }
+    pub fn new(blocks: Vec<Block>, pal: Palette, margin_x: i32, margin_y: i32) -> Self {
+        FlowView { blocks, pal, margin_x, margin_y, pictures: Pictures::default(), layout: None, viewed: false }
+    }
+
+    /// The palette it is drawn in.
+    pub fn palette(&self) -> Palette {
+        self.pal
+    }
+
+    /// Draws in `pal` from now on, with new `blocks` if given (parsed again in its colours).
+    /// The layout and decoded pictures go: both hold the old colours.
+    pub fn restyle(&mut self, pal: Palette, blocks: Option<Vec<Block>>) {
+        self.pal = pal;
+        if let Some(b) = blocks {
+            self.blocks = b;
+        }
+        self.layout = None;
+        self.viewed = false;
+        self.pictures.clear();
     }
 
     /// The layout at `vp`'s width and zoom, carried on until it reaches `until_y` (or the end),
@@ -309,7 +324,7 @@ impl FlowView {
         if l.next < self.blocks.len() {
             let mx = vp.px(self.margin_x);
             let width = (vp.width - 2 * mx).max(1);
-            let mut flow = Flow { factor, m, out: std::mem::take(&mut l.items) };
+            let mut flow = Flow { factor, pal: &self.pal, m, out: std::mem::take(&mut l.items) };
             let started = std::time::Instant::now();
             while let Some(b) = self.blocks.get(l.next) {
                 let more_time = slice.is_some_and(|s| started.elapsed() < s);
@@ -365,11 +380,11 @@ impl FlowView {
             self.layout(vp, m, i32::MAX, None);
         }
         let height = self.extent(vp);
-        let mut f = Frame::new(self.bg, Size { width: vp.width, height }, Steps::for_viewport(vp));
-        let label_style = RunStyle { size_pt: Some(9.0), ..RunStyle::default() }.text_style(vp.factor());
+        let mut f = Frame::new(self.pal.paper, Size { width: vp.width, height }, Steps::for_viewport(vp));
+        let label_style = RunStyle { size_pt: Some(9.0), ..RunStyle::default() }.text_style_in(vp.factor(), self.pal.text);
         let (top, bottom) = (vp.scroll_y, vp.scroll_y.saturating_add(vp.height));
         let shift = |r: Rect| Rect::new(r.x - vp.scroll_x, r.y - vp.scroll_y, r.w, r.h);
-        let FlowView { pictures, layout, bg, .. } = self;
+        let FlowView { pictures, layout, pal, .. } = self;
         for p in &layout.as_ref().expect("laid out above").items {
             let r = p.rect();
             if r.bottom() <= top || r.y >= bottom {
@@ -390,13 +405,13 @@ impl FlowView {
                 }),
                 Placed::Picture { rect, key } => {
                     let size = Size { width: rect.w, height: rect.h };
-                    match pictures.get(key, size, *bg, || load(key)) {
+                    match pictures.get(key, size, pal.paper, || load(key)) {
                         Picture::Ready(bitmap) => f.items.push(Item::Bitmap { rect: shift(*rect), bitmap }),
-                        Picture::Loading => f.fill(shift(*rect), LOADING),
-                        Picture::Failed => placeholder(&mut f, shift(*rect), "Picture", label_style),
+                        Picture::Loading => f.fill(shift(*rect), pal.loading),
+                        Picture::Failed => placeholder(&mut f, shift(*rect), "Picture", label_style, pal),
                     }
                 }
-                Placed::Placeholder { rect, label } => placeholder(&mut f, shift(*rect), label, label_style),
+                Placed::Placeholder { rect, label } => placeholder(&mut f, shift(*rect), label, label_style, pal),
             }
         }
         if !vp.text_only {

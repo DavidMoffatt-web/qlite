@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::flow::{labels, Block, Budget, Cell, FlowDocument, Flowed, Inline, Para, PictureSource, RunStyle, Table};
-use super::{Align, Color, Document, Family, Format, OpenContext};
+use super::{theme::{self, Palette}, Align, Color, Document, Family, Format, OpenContext};
 
 pub const EXTENSIONS: &[&str] = &["md", "markdown", "mdown", "mkd", "mkdn"];
 
@@ -28,10 +28,6 @@ pub const MAX_BYTES: u64 = 512 << 10;
 /// A local picture larger than this is not read.
 const MAX_PICTURE: u64 = 16 << 20;
 
-const LINK: Color = Color::hex(0x0969DA);
-const MUTED: Color = Color::hex(0x59636E);
-const CODE: Color = Color::hex(0x953800);
-const CODE_BG: Color = Color::hex(0xF6F8FA);
 /// Body size and the code size, in points.
 const BODY_PT: f32 = 11.0;
 const CODE_PT: f32 = 10.0;
@@ -49,11 +45,24 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     let text = String::from_utf8_lossy(bytes);
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    Ok(FlowDocument::boxed("markdown", parse(&text, &dir), LocalPictures))
+    let pal = theme::palette();
+    let flowed = parse(&text, &dir, &pal);
+    Ok(FlowDocument::plain_boxed("markdown", flowed, pal, LocalPictures { path: path.to_path_buf() }, reparse))
 }
 
-/// Pictures named by their path on disk (relative links resolved when parsed).
-struct LocalPictures;
+/// Parses the file again in `pal`'s colours, when the theme changes.
+fn reparse(src: &LocalPictures, pal: &Palette) -> Option<Flowed> {
+    let bytes = std::fs::read(&src.path).ok()?;
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let dir = src.path.parent().map(Path::to_path_buf).unwrap_or_default();
+    Some(parse(&String::from_utf8_lossy(bytes), &dir, pal))
+}
+
+/// Pictures named by their path on disk (relative links resolved when parsed), and the file
+/// itself, to parse again in the other theme's colours.
+struct LocalPictures {
+    path: PathBuf,
+}
 
 impl PictureSource for LocalPictures {
     fn load(&mut self, key: &str) -> Option<Vec<u8>> {
@@ -75,10 +84,11 @@ fn read_picture(path: &Path) -> Option<Vec<u8>> {
 // ---------------------------------------------------------------------------------------------
 // Parsing.
 
-/// Markdown text into flow blocks. `dir` is where relative picture paths start.
-pub fn parse(text: &str, dir: &Path) -> Flowed {
+/// Markdown text into flow blocks, links, quotes and code in `pal`'s colours. `dir` is where
+/// relative picture paths start.
+pub fn parse(text: &str, dir: &Path, pal: &Palette) -> Flowed {
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut b = Builder { dir: dir.to_path_buf(), ..Builder::default() };
+    let mut b = Builder { dir: dir.to_path_buf(), pal: *pal, ..Builder::default() };
     for ev in Parser::new_ext(text, opts) {
         if b.budget.spent() {
             break;
@@ -87,7 +97,7 @@ pub fn parse(text: &str, dir: &Path) -> Flowed {
     }
     b.flush();
     let blocks = b.out.pop().map(|c| c.blocks).unwrap_or_default();
-    b.budget.finish(blocks)
+    b.budget.finish_in(blocks, pal)
 }
 
 /// A list being built: ordered lists count from their start.
@@ -110,6 +120,7 @@ struct TableBuild {
 #[derive(Default)]
 struct Builder {
     dir: PathBuf,
+    pal: Palette,
     budget: Budget,
     out: Vec<Container>,
     /// The paragraph being filled.
@@ -154,7 +165,7 @@ impl Builder {
                 HeadingLevel::H6 => 10.0,
             });
             if h == HeadingLevel::H6 {
-                r.color = Some(MUTED);
+                r.color = Some(self.pal.muted);
             }
         }
         if self.bold > 0 || self.tables.last().is_some_and(|t| t.head) {
@@ -164,10 +175,10 @@ impl Builder {
             r.italic = Some(true);
         }
         if self.quote > 0 || self.strike > 0 {
-            r.color = Some(MUTED);
+            r.color = Some(self.pal.muted);
         }
         if self.links > 0 {
-            r.color = Some(LINK);
+            r.color = Some(self.pal.link);
             r.underline = Some(true);
         }
         r
@@ -242,7 +253,7 @@ impl Builder {
             Event::End(tag) => self.end(tag),
             Event::Text(t) => self.text(&t, self.run()),
             Event::Code(t) => {
-                let style = RunStyle { family: Some(Family::Mono), size_pt: Some(CODE_PT), color: Some(CODE), ..self.run() };
+                let style = RunStyle { family: Some(Family::Mono), size_pt: Some(CODE_PT), color: Some(self.pal.code), ..self.run() };
                 self.text(&t, style);
             }
             Event::InlineMath(t) | Event::DisplayMath(t) => self.text(&t, self.run()),
@@ -376,7 +387,7 @@ impl Builder {
                     t.head = false;
                     if let Some(head) = t.rows.last_mut() {
                         for c in head.iter_mut() {
-                            c.shade = Some(CODE_BG);
+                            c.shade = Some(self.pal.code_bg);
                         }
                     }
                 }
@@ -399,7 +410,7 @@ impl Builder {
     fn end_code(&mut self) {
         let code = self.code.take().unwrap_or_default();
         let style = RunStyle { family: Some(Family::Mono), size_pt: Some(CODE_PT), ..RunStyle::default() };
-        let cell = code_cell(&self.budget, &code, style);
+        let cell = code_cell(&self.budget, &code, style, self.pal.code_bg);
         self.blocks().push(Block::Table(Table { grid: Vec::new(), rows: vec![vec![cell]], borders: true }));
     }
 
@@ -412,7 +423,7 @@ impl Builder {
             }
             None => {
                 let shown = if alt.is_empty() { "picture".to_string() } else { alt };
-                let style = RunStyle { italic: Some(true), color: Some(MUTED), ..self.run() };
+                let style = RunStyle { italic: Some(true), color: Some(self.pal.muted), ..self.run() };
                 self.text(&format!("[{shown}]"), style);
             }
         }
@@ -447,7 +458,7 @@ impl Builder {
     }
 }
 
-fn code_cell(budget: &Budget, code: &str, style: RunStyle) -> Cell {
+fn code_cell(budget: &Budget, code: &str, style: RunStyle, shade: Color) -> Cell {
     let mut inlines = Vec::new();
     for (i, line) in code.trim_end_matches('\n').split('\n').enumerate() {
         if i > 0 {
@@ -458,7 +469,7 @@ fn code_cell(budget: &Budget, code: &str, style: RunStyle) -> Cell {
             inlines.push(Inline::Text(line, style));
         }
     }
-    Cell { span: 1, shade: Some(CODE_BG), blocks: vec![Block::Para(Para { inlines, mark: style, ..Para::default() })] }
+    Cell { span: 1, shade: Some(shade), blocks: vec![Block::Para(Para { inlines, mark: style, ..Para::default() })] }
 }
 
 /// The file a picture link names, if the link is relative to `dir`. A link that names a place

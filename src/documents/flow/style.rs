@@ -1,7 +1,7 @@
 //! How flowing text looks: run formatting layered from styles, the fonts and colours formats
 //! name, and the labelled box drawn for anything not rendered.
 
-use crate::documents::{Align, Color, Family, Frame, Rect, TextStyle};
+use crate::documents::{theme::Palette, Align, Color, Family, Frame, Rect, TextStyle};
 
 /// Run formatting, every field optional so styles can be layered: a run's own properties over
 /// its character style over its paragraph style over the document defaults ([`RunStyle::over`]).
@@ -35,6 +35,11 @@ impl RunStyle {
 
     /// The style to draw with, `factor` being zoom times DPI scale ([`Viewport::factor`](crate::documents::Viewport::factor)).
     pub fn text_style(&self, factor: f32) -> TextStyle {
+        self.text_style_in(factor, DEFAULT_COLOR)
+    }
+
+    /// [`text_style`](Self::text_style), with `text` for a run that has no colour of its own.
+    pub fn text_style_in(&self, factor: f32, text: Color) -> TextStyle {
         let pt = self.size_pt.unwrap_or(DEFAULT_PT);
         TextStyle {
             size: ((pt * 96.0 / 72.0 * factor).round() as i32).max(1),
@@ -42,7 +47,7 @@ impl RunStyle {
             bold: self.bold.unwrap_or(false),
             italic: self.italic.unwrap_or(false),
             underline: self.underline.unwrap_or(false),
-            color: self.color.unwrap_or(DEFAULT_COLOR),
+            color: self.color.unwrap_or(text),
             ..TextStyle::default()
         }
     }
@@ -67,19 +72,15 @@ pub fn family_for(font: &str) -> Family {
     }
 }
 
-pub const PLACEHOLDER_BORDER: Color = Color::hex(0xB8B8B8);
-pub const PLACEHOLDER_FILL: Color = Color::hex(0xF2F2F2);
-pub const PLACEHOLDER_TEXT: Color = Color::hex(0x606060);
-
 /// Draws a labelled box standing in for something that is not rendered (a chart, SmartArt,
 /// an embedded object, a picture that could not be decoded): a grey frame with `label`
-/// centred in it, `style` giving its size.
-pub fn placeholder(f: &mut Frame, rect: Rect, label: &str, style: TextStyle) {
-    f.fill(rect, PLACEHOLDER_BORDER);
+/// centred in it, `style` giving its size, in `pal`'s placeholder colours.
+pub fn placeholder(f: &mut Frame, rect: Rect, label: &str, style: TextStyle, pal: &Palette) {
+    f.fill(rect, pal.edge);
     if rect.w > 2 && rect.h > 2 {
-        f.fill(Rect::new(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2), PLACEHOLDER_FILL);
+        f.fill(Rect::new(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2), pal.placeholder_fill);
     }
-    let style = TextStyle { color: PLACEHOLDER_TEXT, align: Align::Center, ..style };
+    let style = TextStyle { color: pal.placeholder_text, align: Align::Center, ..style };
     let lh = (style.size * 5 / 4).max(1).min(rect.h);
     f.text(Rect::new(rect.x, rect.y + (rect.h - lh) / 2, rect.w, lh), label, style);
 }

@@ -41,7 +41,7 @@ impl PictureSource for Recorder {
 }
 
 fn placeholders(f: &Frame) -> usize {
-    f.items.iter().filter(|i| matches!(i, Item::Fill { color, .. } if *color == flow::PLACEHOLDER_BORDER)).count()
+    f.items.iter().filter(|i| matches!(i, Item::Fill { color, .. } if *color == qlite::documents::theme::Palette::LIGHT.edge)).count()
 }
 
 #[test]

@@ -3,23 +3,23 @@
 //! Documents fall into three groups:
 //!
 //! - **Plain content** (text, code, CSV, Markdown, calendar and contact cards, a sheet with no
-//!   styling of its own) is drawn in the light colours, and its [`Document::themed`] says so.
-//!   In dark mode [`view_themed`] passes its frame through [`ink`], which swaps each of those
-//!   light colours for its dark partner from one fixed table. Colours not in the table (a
-//!   picture, an author's own colour) are left alone.
+//!   styling of its own) is drawn with this thread's [`palette`]: each colour it uses is named
+//!   by what it is for (paper, text, rule, selection...), and the palette gives its light or
+//!   dark value. Pictures in it are blended on the palette's paper when they are decoded.
+//!   Colours fixed when a file is parsed (Markdown links, card labels) come from the palette
+//!   too, so those documents parse again when the mode changes.
 //! - **Authored pages** (PDF, Word, PowerPoint, a styled workbook, an email's HTML body) keep
-//!   the author's colours in both modes: white paper stays white.
+//!   the author's colours in both modes: they are drawn with [`Palette::LIGHT`], and white
+//!   paper stays white.
 //! - **The surround** behind pages and pictures, the folder list and the File card ask for
 //!   their colours here ([`surround`]), dark grey in dark mode and light grey in light mode.
 //!
 //! The mode is per thread, set by the window before it paints ([`set_dark`]); tests that
 //! never set it see light mode.
-//!
-//! [`Document::themed`]: super::Document::themed
 
 use std::cell::Cell;
 
-use super::{Color, Document, Frame, Item, Measure, Viewport};
+use super::Color;
 
 thread_local! {
     static DARK: Cell<bool> = const { Cell::new(false) };
@@ -120,89 +120,151 @@ pub fn surround() -> Surround {
     }
 }
 
-/// Light colour -> its dark partner, for plain content. Every colour a themed document draws
-/// in light mode is here; a test renders each themed format and checks.
-pub const INK: &[(u32, u32)] = &[
-    // Paper and text.
-    (0xFFFFFF, 0x1E1E1E),
-    (0x202020, 0xD4D4D4),
-    (0x000000, 0xD4D4D4),
-    (0x6A6A6A, 0x9E9E9E),
-    (0x707070, 0xA6A6A6),
-    (0x606060, 0xA6A6A6),
-    // Bands, panels and lines.
-    (0xE6E6E6, 0x181818),
-    (0xF4F4F4, 0x252526),
-    (0xE4E4E4, 0x1B1B1C),
-    (0xEEEEEE, 0x2B2B2B),
-    (0xE2E2E2, 0x3A3A3A),
-    (0xF2F2F2, 0x2D2D2D),
-    (0xD0D0D0, 0x3A3A3A),
-    (0xC8C8C8, 0x3C3C3C),
-    (0xB8B8B8, 0x505050),
-    (0xA0A0A0, 0x5A5A5A),
-    (0x9A9A9A, 0x666666),
-    // Grid selection and tabs.
-    (0xCCE4F7, 0x264F78),
-    (0xD2D2D2, 0x454545),
-    (0x217346, 0x4CAF73),
-    (0x1E6B35, 0x6FCF97),
-    // Markdown.
-    (0x0969DA, 0x4493F8),
-    (0x0563C1, 0x4493F8),
-    (0x59636E, 0x9198A1),
-    (0x953800, 0xFFA657),
-    (0xF6F8FA, 0x2D2D2D),
-    // The yellow "only the first rows" band.
-    (0xFFF4CE, 0x3D3415),
-    (0x5A4A00, 0xE8D48A),
-];
-
-/// `c`'s dark partner, or `c` itself if it has none.
-pub fn dark_of(c: Color) -> Color {
-    let v = (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32;
-    INK.iter().find(|(light, _)| *light == v).map_or(c, |&(_, dark)| Color::hex(dark))
+/// The colours plain content is drawn in, by what each one is for. [`palette`] gives this
+/// thread's set; authored pages are drawn with [`Palette::LIGHT`] in both modes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    /// True for the dark set (syntax colours pick their own dark set from it).
+    pub dark: bool,
+    /// The page under the content, and what pictures with see-through parts are blended on.
+    pub paper: Color,
+    /// Body text.
+    pub text: Color,
+    /// Secondary text (card labels, the "only the first part" note).
+    pub soft: Color,
+    /// An email header's field labels.
+    pub label: Color,
+    /// A placeholder box's label.
+    pub placeholder_text: Color,
+    /// Behind an email's sections.
+    pub band: Color,
+    /// An email header and the tabs that are not picked.
+    pub panel: Color,
+    /// The tab strip.
+    pub strip: Color,
+    /// A grid's row and column headers.
+    pub header: Color,
+    /// An email header's attachment chips.
+    pub chip: Color,
+    /// Inside a placeholder box.
+    pub placeholder_fill: Color,
+    /// A picture still being decoded.
+    pub loading: Color,
+    /// Grid lines, and the rule under an email header.
+    pub grid: Color,
+    /// A horizontal rule in a document.
+    pub rule: Color,
+    /// Tab, chip and placeholder edges.
+    pub edge: Color,
+    /// Table borders.
+    pub border: Color,
+    /// The line along frozen panes.
+    pub freeze: Color,
+    /// Selected cells, their headers and their outline.
+    pub selection: Color,
+    pub selection_header: Color,
+    pub selection_edge: Color,
+    /// The name of the tab that is picked.
+    pub accent: Color,
+    /// Links, quotes and code in Markdown.
+    pub link: Color,
+    pub muted: Color,
+    pub code: Color,
+    pub code_bg: Color,
+    /// A yellow note band ("only the first rows are shown") and its text.
+    pub note_bg: Color,
+    pub note_text: Color,
 }
 
-/// `c`'s dark partner in dark mode; `c` in light mode.
-pub fn shade(c: Color) -> Color {
+impl Palette {
+    pub const LIGHT: Palette = Palette {
+        dark: false,
+        paper: Color::WHITE,
+        text: Color::hex(0x202020),
+        soft: Color::hex(0x6A6A6A),
+        label: Color::hex(0x707070),
+        placeholder_text: Color::hex(0x606060),
+        band: Color::hex(0xE6E6E6),
+        panel: Color::hex(0xF4F4F4),
+        strip: Color::hex(0xE4E4E4),
+        header: Color::hex(0xEEEEEE),
+        chip: Color::hex(0xE2E2E2),
+        placeholder_fill: Color::hex(0xF2F2F2),
+        loading: Color::hex(0xF0F0F0),
+        grid: Color::hex(0xD0D0D0),
+        rule: Color::hex(0xC8C8C8),
+        edge: Color::hex(0xB8B8B8),
+        border: Color::hex(0xA0A0A0),
+        freeze: Color::hex(0x9A9A9A),
+        selection: Color::hex(0xCCE4F7),
+        selection_header: Color::hex(0xD2D2D2),
+        selection_edge: Color::hex(0x217346),
+        accent: Color::hex(0x1E6B35),
+        link: Color::hex(0x0969DA),
+        muted: Color::hex(0x59636E),
+        code: Color::hex(0x953800),
+        code_bg: Color::hex(0xF6F8FA),
+        note_bg: Color::hex(0xFFF4CE),
+        note_text: Color::hex(0x5A4A00),
+    };
+
+    pub const DARK: Palette = Palette {
+        dark: true,
+        paper: Color::hex(0x1E1E1E),
+        text: Color::hex(0xD4D4D4),
+        soft: Color::hex(0x9E9E9E),
+        label: Color::hex(0xA6A6A6),
+        placeholder_text: Color::hex(0xA6A6A6),
+        band: Color::hex(0x181818),
+        panel: Color::hex(0x252526),
+        strip: Color::hex(0x1B1B1C),
+        header: Color::hex(0x2B2B2B),
+        chip: Color::hex(0x3A3A3A),
+        placeholder_fill: Color::hex(0x2D2D2D),
+        loading: Color::hex(0x2A2A2A),
+        grid: Color::hex(0x3A3A3A),
+        rule: Color::hex(0x3C3C3C),
+        edge: Color::hex(0x505050),
+        border: Color::hex(0x5A5A5A),
+        freeze: Color::hex(0x666666),
+        selection: Color::hex(0x264F78),
+        selection_header: Color::hex(0x454545),
+        selection_edge: Color::hex(0x4CAF73),
+        accent: Color::hex(0x6FCF97),
+        link: Color::hex(0x4493F8),
+        muted: Color::hex(0x9198A1),
+        code: Color::hex(0xFFA657),
+        code_bg: Color::hex(0x2D2D2D),
+        note_bg: Color::hex(0x3D3415),
+        note_text: Color::hex(0xE8D48A),
+    };
+
+    /// `self` with other paper: an email header is drawn on [`panel`](Self::panel).
+    pub const fn on(self, paper: Color) -> Palette {
+        Palette { paper, ..self }
+    }
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Palette::LIGHT
+    }
+}
+
+/// The palette of this thread's mode.
+pub fn palette() -> Palette {
     if is_dark() {
-        dark_of(c)
+        Palette::DARK
     } else {
-        c
+        Palette::LIGHT
     }
 }
 
-/// In dark mode, swaps the light colours of `items` for their dark partners. Pictures and
-/// colours with no partner are left as they are. Does nothing in light mode.
-pub fn ink_items(items: &mut [Item]) {
-    if !is_dark() {
-        return;
+/// [`palette`] for plain content, [`Palette::LIGHT`] for an authored page.
+pub fn palette_for(themed: bool) -> Palette {
+    if themed {
+        palette()
+    } else {
+        Palette::LIGHT
     }
-    for item in items {
-        match item {
-            Item::Fill { color, .. } => *color = dark_of(*color),
-            Item::Text { style, .. } => style.color = dark_of(style.color),
-            Item::Bitmap { .. } | Item::Shape { .. } => {}
-        }
-    }
-}
-
-/// [`ink_items`] for a whole frame, background included.
-pub fn ink(frame: &mut Frame) {
-    if !is_dark() {
-        return;
-    }
-    frame.background = dark_of(frame.background);
-    ink_items(&mut frame.items);
-}
-
-/// `doc`'s frame for `vp`, inked if the document is plain content (see the module docs).
-/// Containers that show documents (the window, an email's attachments) go through this.
-pub fn view_themed(doc: &mut dyn Document, vp: &Viewport, m: &dyn Measure) -> Frame {
-    let mut f = doc.view(vp, m);
-    if doc.themed() {
-        ink(&mut f);
-    }
-    f
 }

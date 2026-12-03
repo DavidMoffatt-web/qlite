@@ -8,7 +8,7 @@
 use std::cell::Cell;
 
 use super::{Block, Inline, Para, RunStyle};
-use crate::documents::Color;
+use crate::documents::theme::Palette;
 
 /// Most characters a flow shows (about 400 pages), so the laid-out flow stays within the RAM
 /// budget. Each email body has its own.
@@ -80,10 +80,15 @@ impl Budget {
     }
 
     /// The parsed blocks, with the note under them if text was dropped.
-    pub fn finish(self, mut blocks: Vec<Block>) -> Flowed {
+    pub fn finish(self, blocks: Vec<Block>) -> Flowed {
+        self.finish_in(blocks, &Palette::LIGHT)
+    }
+
+    /// [`finish`](Self::finish) for plain content, the note in `pal`'s colours.
+    pub fn finish_in(self, mut blocks: Vec<Block>, pal: &Palette) -> Flowed {
         let capped = self.cut.get();
         if capped {
-            blocks.push(Block::Para(capped_note()));
+            blocks.push(Block::Para(capped_note(pal)));
         }
         Flowed { blocks, capped }
     }
@@ -96,8 +101,8 @@ pub struct Flowed {
 }
 
 /// The note under a document the budget cut off.
-pub fn capped_note() -> Para {
-    let style = RunStyle { italic: Some(true), color: Some(Color::hex(0x6A6A6A)), ..RunStyle::default() };
+pub fn capped_note(pal: &Palette) -> Para {
+    let style = RunStyle { italic: Some(true), color: Some(pal.soft), ..RunStyle::default() };
     Para { inlines: vec![Inline::Text("Only the first part of this document is shown".to_string(), style)], before: 240, ..Para::default() }
 }
 

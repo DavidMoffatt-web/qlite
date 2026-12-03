@@ -10,6 +10,7 @@ use std::path::Path;
 use super::{
     cards::{Cards, Source},
     platform::{self, CivilTime},
+    theme::{self, Palette},
     vtext::{Prop, Props},
     Document, Format, OpenContext,
 };
@@ -23,8 +24,8 @@ pub const CAP: usize = 200;
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let src = Source::open(path, "calendar file", ctx)?;
-    let cards = parse(src.bytes())?;
-    Ok(cards.document("ics", src))
+    let cards = parse(src.bytes(), &theme::palette())?;
+    Ok(cards.plain_document("ics", src, parse))
 }
 
 #[derive(Default)]
@@ -44,8 +45,8 @@ struct Event {
 }
 
 /// Builds the cards for a calendar file.
-pub fn parse(src: &[u8]) -> Result<Cards, String> {
-    let mut cards = Cards::default();
+pub fn parse(src: &[u8], pal: &Palette) -> Result<Cards, String> {
+    let mut cards = Cards::new(pal);
     let mut method = String::new();
     let mut ev: Option<Event> = None;
     let mut depth_in_event = 0usize; // nested components (alarms) inside the event
