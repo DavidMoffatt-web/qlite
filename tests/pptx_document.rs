@@ -709,3 +709,32 @@ fn text_office_shrank_to_fit_keeps_its_shrunk_size() {
     let f = view(&mut doc, 976, 800);
     assert_eq!(find(&f, "Shrunk").2.size, 16, "24 pt at half scale is 16 px");
 }
+
+#[test]
+fn one_picture_shown_at_two_sizes_settles_instead_of_decoding_forever() {
+    install_fake_decoder();
+    let dir = TempDir::new("pptx");
+    // PowerPoint stores a picture used twice once, so both shapes name the same part.
+    let shapes = [picture("rIdImg", "", 10, 10, 40, 20), picture("rIdImg", "", 100, 100, 400, 200)].concat();
+    let deck = Pptx {
+        parts: vec![("ppt/media/image1.png", b"FAKEIMG".to_vec())],
+        ..Pptx::new(vec![Slide { rels: vec![("rIdImg", "image", "../media/image1.png")], ..slide(shapes) }])
+    };
+    let mut doc = open(&dir, &deck);
+    let decoded = |f: &Frame| -> Vec<std::sync::Arc<qlite::documents::Bitmap>> {
+        f.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Bitmap { bitmap, .. } => Some(bitmap.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let first = decoded(&view_with_bitmaps(&mut doc, 976, 800, 2));
+    assert_eq!(first.len(), 2, "both shapes show the picture");
+    for _ in 0..10 {
+        let again = decoded(&view(&mut doc, 976, 800));
+        assert_eq!(again.len(), 2, "a shape went back to loading: the picture was decoded again");
+        assert!(first.iter().zip(&again).all(|(a, b)| std::sync::Arc::ptr_eq(a, b)), "decoded again");
+    }
+}

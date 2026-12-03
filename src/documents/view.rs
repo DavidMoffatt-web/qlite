@@ -7,7 +7,7 @@ pub const MAX_ZOOM: f32 = 8.0;
 pub const ZOOM_STEP: f32 = 1.2;
 
 /// A size in device pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Size {
     pub width: i32,
     pub height: i32,

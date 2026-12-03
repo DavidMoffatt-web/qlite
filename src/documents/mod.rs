@@ -49,6 +49,7 @@ pub mod ooxml;
 pub mod page_stack;
 #[cfg(windows)]
 pub mod pdf;
+pub mod pictures;
 pub mod platform;
 pub mod ppt;
 pub mod pptx;
