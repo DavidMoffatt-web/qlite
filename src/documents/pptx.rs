@@ -28,6 +28,7 @@ use super::{
     },
     page_stack::{PageSource, PageStack, PagedDocument, PlacedPage},
     rich::{self, Atom},
+    theme::Palette,
     Align, Brush, Color, Dash, Document, Format, Frame, Item, Measure, OpenContext, Pen, Rect, Seg, Size, Vector,
 };
 
@@ -962,10 +963,10 @@ impl PageSource for PptxSlides {
                         Picture::Ready(bitmap) => f.items.push(Item::Bitmap { rect: r, bitmap }),
                         // Its box is the slide's background until the picture is ready.
                         Picture::Loading => {}
-                        Picture::Failed => flow::placeholder(f, r, "Picture", label),
+                        Picture::Failed => flow::placeholder(f, r, "Picture", label, &Palette::LIGHT),
                     }
                 }
-                Shape::Placeholder { at, label: text } => flow::placeholder(f, to_px(*at), text, label),
+                Shape::Placeholder { at, label: text } => flow::placeholder(f, to_px(*at), text, label, &Palette::LIGHT),
             }
         }
     }

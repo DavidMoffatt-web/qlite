@@ -4,7 +4,7 @@
 //!
 //! Only the cells inside the viewport are asked for, so a source can decode lazily.
 
-use super::{Align, Color, Family, Frame, Item, Measure, Rect, Size, Steps, TextStyle, Viewport};
+use super::{theme::Palette, Align, Color, Family, Frame, Item, Measure, Rect, Size, Steps, TextStyle, Viewport};
 
 // Grid metrics at 96 dpi, zoom 1. Sources without their own sizes get COL_W by ROW_H cells.
 const COL_W: i32 = 110;
@@ -12,12 +12,6 @@ const ROW_H: i32 = 20;
 const HDR_W: i32 = 44;
 const FONT: i32 = 12;
 
-const BG: Color = Color::WHITE;
-const HEADER: Color = Color::hex(0xEEEEEE);
-const GRID: Color = Color::hex(0xD0D0D0);
-const SEL: Color = Color::hex(0xCCE4F7);
-const SEL_EDGE: Color = Color::hex(0x217346);
-const SEL_HEADER: Color = Color::hex(0xD2D2D2);
 
 /// Most cells one copy takes, so Ctrl+A, Ctrl+C on a huge CSV stays a few MB.
 pub const MAX_COPY_CELLS: usize = 300_000;
@@ -379,6 +373,7 @@ const INDENT: i32 = 9;
 /// (the default row height, so single lines sit where Excel puts them).
 struct Lay<'v> {
     vp: &'v Viewport,
+    pal: &'v Palette,
     m: &'v dyn Measure,
     style: TextStyle,
     pad: i32,
@@ -407,8 +402,11 @@ impl Lay<'_> {
             };
         }
         st.angle = cell.angle as i16;
-        // A number format's colour ([Red]) wins over the font's.
-        TextStyle { color: cell.color.unwrap_or(st.color), ..st }
+        // A number format's colour ([Red]) wins over the font's. Black is what Excel writes
+        // for "automatic": on dark paper it is the palette's text.
+        let color = cell.color.unwrap_or(st.color);
+        let color = if self.pal.dark && color == Color::BLACK { self.pal.text } else { color };
+        TextStyle { color, ..st }
     }
 
     /// Height of one line of `style`: the default row for the grid's own size, else in
@@ -568,12 +566,13 @@ fn borders(f: &mut Frame, vp: &Viewport, r: Rect, edges: &[Option<Edge>; 4]) {
 /// with `m`. Merged areas show their top-left cell across the whole area. The viewport's
 /// [`cells`](Viewport::cells), if any, are shaded under the text and outlined, and their row
 /// numbers and column letters darkened. A [`text_only`](Viewport::text_only) view is the cells'
-/// text alone.
-pub fn view(src: &mut dyn GridSource, vp: &Viewport, m: &dyn Measure) -> Frame {
+/// text alone. The grid's own colours (paper, lines, headers, selection, text with no colour
+/// of its own) are `pal`'s.
+pub fn view(src: &mut dyn GridSource, vp: &Viewport, m: &dyn Measure, pal: &Palette) -> Frame {
     let (rows, cols) = (src.rows(), src.cols());
     let (hdr_h, hdr_w) = (vp.px(ROW_H), vp.px(HDR_W));
     let pad = vp.px(4);
-    let style = TextStyle::sized(vp.px(FONT));
+    let style = TextStyle::sized(vp.px(FONT)).colored(pal.text);
     let (w, h) = (vp.width, vp.height);
     let (fr, fc) = src.frozen();
     let (panes, extent, steps) = {
@@ -620,8 +619,8 @@ pub fn view(src: &mut dyn GridSource, vp: &Viewport, m: &dyn Measure) -> Frame {
         (panes, extent, steps)
     };
     let sel = vp.cells.and_then(|s| s.range(rows, cols));
-    let mut f = Frame::new(BG, extent, steps);
-    let lay = Lay { vp, m, style, pad, line: hdr_h };
+    let mut f = Frame::new(pal.paper, extent, steps);
+    let lay = Lay { vp, m, style, pad, line: hdr_h, pal };
     for pane in &panes {
         paint_pane(&mut f, src, vp, &lay, pane, (rows, cols), sel);
     }
@@ -632,44 +631,43 @@ pub fn view(src: &mut dyn GridSource, vp: &Viewport, m: &dyn Measure) -> Frame {
         return f;
     }
     // Freeze lines.
-    let freeze = Color::hex(0x9A9A9A);
     if fc > 0 {
-        f.fill(Rect::new(panes[0].clip.x - 1, hdr_h, 1, h - hdr_h), freeze);
+        f.fill(Rect::new(panes[0].clip.x - 1, hdr_h, 1, h - hdr_h), pal.freeze);
     }
     if fr > 0 {
-        f.fill(Rect::new(hdr_w, panes[0].clip.y - 1, w - hdr_w, 1), freeze);
+        f.fill(Rect::new(hdr_w, panes[0].clip.y - 1, w - hdr_w, 1), pal.freeze);
     }
 
     // Column letters over the cells, then row numbers in the gutter: the scrolling ones,
     // then the frozen ones over them.
-    f.fill(Rect::new(0, 0, w, hdr_h), HEADER);
+    f.fill(Rect::new(0, 0, w, hdr_h), pal.header);
     for (k, pane) in panes.iter().enumerate().filter(|(_, p)| p.scroll_y == vp.scroll_y || fr == 0) {
         if k > 0 {
-            f.fill(Rect::new(pane.clip.x, 0, pane.clip.w, hdr_h), HEADER);
+            f.fill(Rect::new(pane.clip.x, 0, pane.clip.w, hdr_h), pal.header);
         }
         for c in pane.cols.iter().take_while(|c| c.i < cols) {
             if sel.is_some_and(|(_, c0, _, c1)| (c0..=c1).contains(&c.i)) {
-                f.fill(Rect::new(c.pos, 0, c.len, hdr_h), SEL_HEADER);
+                f.fill(Rect::new(c.pos, 0, c.len, hdr_h), pal.selection_header);
             }
-            f.fill(Rect::new(c.pos, 0, 1, hdr_h), GRID);
+            f.fill(Rect::new(c.pos, 0, 1, hdr_h), pal.grid);
             f.text(Rect::new(c.pos + pad, 2, c.len - pad, hdr_h - 2), col_name(c.i), style);
         }
     }
-    f.fill(Rect::new(0, hdr_h, hdr_w, h - hdr_h), HEADER);
+    f.fill(Rect::new(0, hdr_h, hdr_w, h - hdr_h), pal.header);
     for (k, pane) in panes.iter().enumerate().filter(|(_, p)| p.scroll_x == vp.scroll_x || fc == 0) {
         if k > 0 {
-            f.fill(Rect::new(0, pane.clip.y, hdr_w, pane.clip.h), HEADER);
+            f.fill(Rect::new(0, pane.clip.y, hdr_w, pane.clip.h), pal.header);
         }
         for r in pane.rows.iter().take_while(|r| r.i < rows) {
             if sel.is_some_and(|(r0, _, r1, _)| (r0..=r1).contains(&r.i)) {
-                f.fill(Rect::new(0, r.pos, hdr_w, r.len), SEL_HEADER);
+                f.fill(Rect::new(0, r.pos, hdr_w, r.len), pal.selection_header);
             }
-            f.fill(Rect::new(0, r.pos, hdr_w, 1), GRID);
+            f.fill(Rect::new(0, r.pos, hdr_w, 1), pal.grid);
             let ty = (r.pos + r.len - hdr_h + 2).max(r.pos + 1);
             f.text(Rect::new(pad, ty, hdr_w - pad, r.pos + r.len - ty), (r.i + 1).to_string(), style);
         }
     }
-    f.fill(Rect::new(0, 0, hdr_w, hdr_h), HEADER);
+    f.fill(Rect::new(0, 0, hdr_w, hdr_h), pal.header);
     f
 }
 
@@ -701,7 +699,7 @@ fn paint_pane(f: &mut Frame, src: &mut dyn GridSource, vp: &Viewport, lay: &Lay,
     let start = f.items.len();
     let clip = pane.clip;
     if pane.frozen {
-        f.fill(clip, BG);
+        f.fill(clip, lay.pal.paper);
     }
     let col_spans = &pane.cols;
     let row_spans = &pane.rows;
@@ -710,10 +708,10 @@ fn paint_pane(f: &mut Frame, src: &mut dyn GridSource, vp: &Viewport, lay: &Lay,
 
     // Grid lines over the whole pane, like an empty sheet beyond the data.
     for c in col_spans {
-        f.fill(Rect::new(c.pos, clip.y, 1, clip.h), GRID);
+        f.fill(Rect::new(c.pos, clip.y, 1, clip.h), lay.pal.grid);
     }
     for r in row_spans {
-        f.fill(Rect::new(clip.x, r.pos, clip.w, 1), GRID);
+        f.fill(Rect::new(clip.x, r.pos, clip.w, 1), lay.pal.grid);
     }
 
     // Merged areas that show in the window, with where they are.
@@ -825,7 +823,7 @@ fn paint_pane(f: &mut Frame, src: &mut dyn GridSource, vp: &Viewport, lay: &Lay,
 
     // Paint: covers, fills, borders, text.
     for c in covers {
-        f.fill(c, BG);
+        f.fill(c, lay.pal.paper);
     }
     for r in data_rows() {
         for c in data_cols() {
@@ -877,17 +875,17 @@ fn paint_pane(f: &mut Frame, src: &mut dyn GridSource, vp: &Viewport, lay: &Lay,
         (right > x && bottom > y).then(|| Rect::new(x, y, right - x, bottom - y))
     });
     if let Some(r) = sel_px {
-        f.fill(Rect::new(r.x + 1, r.y + 1, r.w - 1, r.h - 1), SEL);
+        f.fill(Rect::new(r.x + 1, r.y + 1, r.w - 1, r.h - 1), lay.pal.selection);
     }
     for (area, cell) in texts {
         lay.text(f, area, cell);
     }
     if let Some(r) = sel_px {
         let t = vp.px(2);
-        f.fill(Rect::new(r.x, r.y, r.w, t), SEL_EDGE);
-        f.fill(Rect::new(r.x, r.bottom() - t + 1, r.w, t), SEL_EDGE);
-        f.fill(Rect::new(r.x, r.y, t, r.h), SEL_EDGE);
-        f.fill(Rect::new(r.right() - t + 1, r.y, t, r.h), SEL_EDGE);
+        f.fill(Rect::new(r.x, r.y, r.w, t), lay.pal.selection_edge);
+        f.fill(Rect::new(r.x, r.bottom() - t + 1, r.w, t), lay.pal.selection_edge);
+        f.fill(Rect::new(r.x, r.y, t, r.h), lay.pal.selection_edge);
+        f.fill(Rect::new(r.right() - t + 1, r.y, t, r.h), lay.pal.selection_edge);
     }
 
     if pane.frozen {

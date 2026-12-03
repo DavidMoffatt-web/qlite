@@ -9,11 +9,14 @@ use crate::documents::FileBytes;
 
 use super::{
     codec::transfer::Base64,
-    flow::{Block, Budget, Cell, FlowDocument, Inline, Para, PictureSource, RunStyle, Table},
-    Color, Document,
+    flow::{Block, Budget, Cell, FlowDocument, Flowed, Inline, Para, PictureSource, RunStyle, Table},
+    theme::Palette,
+    Document,
 };
 
-const DIM: Color = Color::hex(0x6A6A6A);
+/// Parses a file's bytes into cards in a palette's colours (calendar and contact files).
+pub type Parse = fn(&[u8], &Palette) -> Result<Cards, String>;
+
 /// Label column and value column widths, in twips (scaled down to fit narrow windows).
 const GRID: [i32; 2] = [1700, 7300];
 /// Largest file read: calendars and address books above this are cut off (RAM budget).
@@ -61,6 +64,7 @@ pub struct Cards {
     pub photos: Vec<Range<usize>>,
     rows: Vec<Vec<Cell>>,
     budget: Budget,
+    pal: Palette,
 }
 
 fn para(inlines: Vec<Inline>, after: i32) -> Para {
@@ -87,7 +91,7 @@ impl Cards {
             self.blocks.push(Block::Rule);
         }
         if let Some(k) = kicker {
-            let style = RunStyle { size_pt: Some(9.0), color: Some(DIM), bold: Some(true), ..RunStyle::default() };
+            let style = RunStyle { size_pt: Some(9.0), color: Some(self.pal.soft), bold: Some(true), ..RunStyle::default() };
             self.blocks.push(Block::Para(para(text(self.budget.text(k), style), 40)));
         }
         let style = RunStyle { size_pt: Some(15.0), bold: Some(true), ..RunStyle::default() };
@@ -99,7 +103,7 @@ impl Cards {
         if s.trim().is_empty() {
             return;
         }
-        let style = RunStyle { size_pt: Some(11.0), color: Some(DIM), ..RunStyle::default() };
+        let style = RunStyle { size_pt: Some(11.0), color: Some(self.pal.soft), ..RunStyle::default() };
         self.blocks.push(Block::Para(para(text(self.budget.text(s), style), 120)));
     }
 
@@ -116,7 +120,7 @@ impl Cards {
         if value.is_empty() {
             return;
         }
-        let dim = RunStyle { size_pt: Some(10.0), color: Some(DIM), ..RunStyle::default() };
+        let dim = RunStyle { size_pt: Some(10.0), color: Some(self.pal.soft), ..RunStyle::default() };
         let cell = |inlines| Cell { span: 1, shade: None, blocks: vec![Block::Para(para(inlines, 40))] };
         self.rows.push(vec![cell(text(self.budget.text(label), dim)), cell(text(self.budget.text(value), RunStyle::default()))]);
     }
@@ -164,7 +168,7 @@ impl Cards {
     pub fn footer(&mut self, s: &str) {
         self.flush();
         self.blocks.push(Block::Rule);
-        let style = RunStyle { color: Some(DIM), ..RunStyle::default() };
+        let style = RunStyle { color: Some(self.pal.soft), ..RunStyle::default() };
         self.blocks.push(Block::Para(para(text(s, style), 0)));
     }
 
@@ -175,18 +179,39 @@ impl Cards {
         }
     }
 
-    /// The document showing these cards.
-    pub fn document(mut self, kind: &'static str, src: Source) -> Box<dyn Document> {
+    /// Cards drawn in `pal`'s colours, for plain content.
+    pub fn new(pal: &Palette) -> Cards {
+        Cards { pal: *pal, ..Cards::default() }
+    }
+
+    fn finish(mut self) -> (Flowed, Vec<Range<usize>>) {
         self.flush();
-        let Cards { blocks, photos, budget, .. } = self;
-        FlowDocument::boxed(kind, budget.finish(blocks), Photos { photos, src })
+        let Cards { blocks, photos, budget, pal, .. } = self;
+        (budget.finish_in(blocks, &pal), photos)
+    }
+
+    /// The document showing these cards, as an authored page (a PowerPoint outline).
+    pub fn document(self, kind: &'static str, src: Source) -> Box<dyn Document> {
+        let (flowed, photos) = self.finish();
+        FlowDocument::boxed(kind, flowed, Photos { photos, src, parse: None })
+    }
+
+    /// The document showing cards that `parse` made from `src` in this thread's palette, as
+    /// plain content: when the theme changes, `src` is parsed again in the other colours.
+    pub fn plain_document(self, kind: &'static str, src: Source, parse: Parse) -> Box<dyn Document> {
+        let pal = self.pal;
+        let (flowed, photos) = self.finish();
+        let reparse = |p: &Photos, pal: &Palette| Some((p.parse?)(p.src.bytes(), pal).ok()?.finish().0);
+        FlowDocument::plain_boxed(kind, flowed, pal, Photos { photos, src, parse: Some(parse) }, reparse)
     }
 }
 
-/// Pictures named "photo:N", the Nth base64 range in the source.
+/// Pictures named "photo:N", the Nth base64 range in the source, and how to parse the source
+/// again.
 struct Photos {
     photos: Vec<Range<usize>>,
     src: Source,
+    parse: Option<Parse>,
 }
 
 impl PictureSource for Photos {

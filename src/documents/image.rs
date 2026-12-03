@@ -34,7 +34,7 @@ fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     if src.pages() > 1 {
         return Ok(pages_document(src));
     }
-    let mut doc = ImageDoc::new(src);
+    let mut doc = ImageDoc::new(src, surround_bg);
     doc.path = Some(path.to_path_buf());
     Ok(Box::new(doc))
 }
@@ -124,9 +124,24 @@ impl PageSource for ImagePages {
     }
 }
 
-/// The image document: the picture fitted to the window and centred, never enlarged.
+/// The image document: the picture fitted to the window and centred, never enlarged, on the
+/// theme's surround.
 pub fn document(src: Box<dyn Source>) -> Box<dyn Document> {
-    Box::new(ImageDoc::new(src))
+    Box::new(ImageDoc::new(src, surround_bg))
+}
+
+/// [`document`] for a picture shown on a page (an email's attachment): see-through parts are
+/// blended onto the theme's paper instead of the surround.
+pub fn document_on_paper(src: Box<dyn Source>) -> Box<dyn Document> {
+    Box::new(ImageDoc::new(src, paper_bg))
+}
+
+fn surround_bg() -> Color {
+    theme::surround().bg
+}
+
+fn paper_bg() -> Color {
+    theme::palette().paper
 }
 
 struct ImageDoc {
@@ -144,13 +159,15 @@ struct ImageDoc {
     /// (a HEIC photo whose codec is missing) instead of the bare message.
     path: Option<std::path::PathBuf>,
     card: Option<Box<dyn Document>>,
-    /// The surround the cached pixels were decoded on (see-through pixels are blended onto
-    /// it): the theme changing makes them stale.
+    /// What the cached pixels were decoded on (see-through pixels are blended onto it): the
+    /// theme changing makes them stale.
     bg: Color,
+    /// What to decode on now: the surround, or a page's paper.
+    backdrop: fn() -> Color,
 }
 
 impl ImageDoc {
-    fn new(src: Box<dyn Source>) -> Self {
+    fn new(src: Box<dyn Source>, backdrop: fn() -> Color) -> Self {
         ImageDoc {
             src,
             cache: None,
@@ -159,7 +176,8 @@ impl ImageDoc {
             error: None,
             path: None,
             card: None,
-            bg: theme::surround().bg,
+            bg: backdrop(),
+            backdrop,
         }
     }
 }
@@ -180,8 +198,9 @@ impl Document for ImageDoc {
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
         let window = Size { width: vp.width, height: vp.height };
         let colors = theme::surround();
-        if colors.bg != self.bg {
-            self.bg = colors.bg;
+        let bg = (self.backdrop)();
+        if bg != self.bg {
+            self.bg = bg;
             self.cache = None;
             self.tiles.clear();
         }

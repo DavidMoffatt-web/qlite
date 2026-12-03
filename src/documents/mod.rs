@@ -143,13 +143,6 @@ pub trait Document {
         None
     }
 
-    /// True for plain content (text, code, a grid with no styling of its own): it draws in the
-    /// light colours and goes dark with the theme (see [`theme`]). False for authored pages,
-    /// which keep their own colours, and for views that pick their colours themselves.
-    fn themed(&self) -> bool {
-        false
-    }
-
     /// For a stack of pages: the page at the top of the window in `vp` (the last one whose
     /// top is at or above the window's top). `None` for other documents.
     fn page_at(&self, _vp: &Viewport) -> Option<usize> {
@@ -305,7 +298,7 @@ pub fn open_embedded(path: &Path, ctx: &OpenContext) -> Result<Embedded, String>
     if format.name == image::FORMAT.name {
         let src = image::open_source(path)?;
         let size = src.size();
-        return Ok(Embedded::Picture { doc: image::document(src), size });
+        return Ok(Embedded::Picture { doc: image::document_on_paper(src), size });
     }
     if format.name == sheet::FORMAT.name {
         let (book, first) = sheet::open_book(path, ctx)?;
