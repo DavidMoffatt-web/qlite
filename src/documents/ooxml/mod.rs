@@ -1,5 +1,5 @@
 //! Office Open XML pieces shared by docx, pptx, xlsx and odt: reading the zip package and its
-//! relationships, and a small XML tree.
+//! relationships, a small XML tree, and theme colours ([`color`]).
 //!
 //! Formats parse their own dialect (WordprocessingML, PresentationML) with these; how the text
 //! looks lives in [`flow::style`](super::flow::style).
@@ -7,6 +7,8 @@
 use std::{collections::HashMap, fs::File, io::Read, path::Path};
 
 use quick_xml::events::{BytesRef, BytesStart, Event};
+
+pub mod color;
 
 
 /// Parts bigger than this are refused, so a hostile package cannot inflate into the RAM budget.
