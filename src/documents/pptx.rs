@@ -20,9 +20,12 @@ use std::{collections::HashMap, path::Path, rc::Rc, sync::Arc};
 
 use super::{
     drawing::{self, FillMode, Outline, Step},
-    flow::{self, family_for, hex_color, RunStyle},
+    flow::{self, family_for, RunStyle},
     pictures::{Picture, Pictures},
-    ooxml::{on_off, Node, Package, PartError, Rel},
+    ooxml::{
+        color::{self, Scheme, Slot},
+        on_off, Node, Package, PartError, Rel,
+    },
     page_stack::{PageSource, PageStack, PagedDocument, PlacedPage},
     rich::{self, Atom},
     Align, Brush, Color, Dash, Document, Format, Frame, Item, Measure, OpenContext, Pen, Rect, Seg, Size, Vector,
@@ -186,34 +189,40 @@ impl Template {
 
 /// The theme's colour scheme, by scheme name (`accent1`, `dk1`...), and the fill and line
 /// styles shapes and backgrounds refer to by number (`a:fillRef idx="2"`).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Theme {
-    colors: HashMap<String, Color>,
-    /// The master's colour map: which scheme colours `tx1`, `bg1`, `tx2` and `bg2` mean
+    colors: Scheme,
+    /// The master's colour map: which scheme colours `bg1`, `tx1`, `bg2` and `tx2` mean
     /// (a dark master maps text to the light colour).
-    map: HashMap<String, String>,
+    map: [Slot; 4],
     fills: Vec<Node>,
     lines: Vec<Node>,
     bg_fills: Vec<Node>,
 }
 
+/// `bg1`, `tx1`, `bg2` and `tx2` when no master maps them.
+const DEFAULT_MAP: [Slot; 4] = [Slot::Lt1, Slot::Dk1, Slot::Lt2, Slot::Dk2];
+
+impl Default for Theme {
+    fn default() -> Theme {
+        Theme { colors: Scheme::default(), map: DEFAULT_MAP, fills: Vec::new(), lines: Vec::new(), bg_fills: Vec::new() }
+    }
+}
+
 impl Theme {
     fn parse(root: &Node) -> Theme {
-        let mut colors = HashMap::new();
-        if let Some(scheme) = root.find("clrScheme") {
-            for c in scheme.elems() {
-                if let Some(color) = c.elems().find_map(plain_color) {
-                    colors.insert(c.name.clone(), color);
-                }
-            }
-        }
         let styles = |k: &str| -> Vec<Node> { root.find(k).map(|l| l.elems().take(8).cloned().collect()).unwrap_or_default() };
-        Theme { colors, map: HashMap::new(), fills: styles("fillStyleLst"), lines: styles("lnStyleLst"), bg_fills: styles("bgFillStyleLst") }
+        Theme { colors: Scheme::parse(root), map: DEFAULT_MAP, fills: styles("fillStyleLst"), lines: styles("lnStyleLst"), bg_fills: styles("bgFillStyleLst") }
     }
 
     /// This theme as seen through a master's `p:clrMap`.
     fn mapped(&self, clr_map: &Node) -> Theme {
-        let map = ["bg1", "tx1", "bg2", "tx2"].iter().filter_map(|k| Some((k.to_string(), clr_map.attr(k)?.to_string()))).collect();
+        let mut map = DEFAULT_MAP;
+        for (slot, key) in map.iter_mut().zip(["bg1", "tx1", "bg2", "tx2"]) {
+            if let Some(s) = clr_map.attr(key).and_then(Slot::by_name) {
+                *slot = s;
+            }
+        }
         Theme { map, ..self.clone() }
     }
 
@@ -228,20 +237,18 @@ impl Theme {
         let base = if n.name == "schemeClr" && n.attr("val") == Some("phClr") {
             ph?
         } else if n.name == "schemeClr" {
-            let val = n.attr("val")?;
-            let name = match (self.map.get(val), val) {
-                (Some(m), _) => m.as_str(),
-                (None, "tx1") => "dk1",
-                (None, "bg1") => "lt1",
-                (None, "tx2") => "dk2",
-                (None, "bg2") => "lt2",
-                (None, v) => v,
+            let slot = match n.attr("val")? {
+                "bg1" => self.map[0],
+                "tx1" => self.map[1],
+                "bg2" => self.map[2],
+                "tx2" => self.map[3],
+                v => Slot::by_name(v)?,
             };
-            self.colors.get(name).copied()?
+            self.colors.get(slot)?
         } else {
-            plain_color(n)?
+            color::plain(n)?
         };
-        Some(transformed(base, n))
+        Some(color::transformed(base, n))
     }
 
     /// The colour inside `n` (a `solidFill`, `bgRef`...).
@@ -319,10 +326,10 @@ impl Paint {
     /// Lightened or darkened for a shaded face of a shape (a cube's top, a can's lid).
     fn shaded(&self, mode: FillMode) -> Paint {
         let f = |c: Color| match mode {
-            FillMode::Lighten => mix(c, Color::WHITE, 0.4),
-            FillMode::LightenLess => mix(c, Color::WHITE, 0.2),
-            FillMode::Darken => mix(c, Color::BLACK, 0.4),
-            FillMode::DarkenLess => mix(c, Color::BLACK, 0.2),
+            FillMode::Lighten => color::mix(c, Color::WHITE, 0.4),
+            FillMode::LightenLess => color::mix(c, Color::WHITE, 0.2),
+            FillMode::Darken => color::mix(c, Color::BLACK, 0.4),
+            FillMode::DarkenLess => color::mix(c, Color::BLACK, 0.2),
             FillMode::Norm | FillMode::None => c,
         };
         match self {
@@ -349,91 +356,6 @@ fn average(stops: &[(f32, Color)]) -> Color {
     let n = stops.len().max(1) as u32;
     let avg = |f: fn(&Color) -> u8| (stops.iter().map(|(_, c)| f(c) as u32).sum::<u32>() / n) as u8;
     Color { r: avg(|c| c.r), g: avg(|c| c.g), b: avg(|c| c.b) }
-}
-
-/// `base` with the shading children of colour element `n` applied in order: `lumMod`/`lumOff`
-/// (how theme tints like "Accent 1, lighter 40%" are stored), `satMod`, `tint` and `shade`.
-fn transformed(base: Color, n: &Node) -> Color {
-    let mut c = base;
-    for t in n.elems() {
-        let Some(v) = t.int("val").map(|v| v as f64 / 100_000.0) else { continue };
-        match t.name.as_str() {
-            "lumMod" | "lumOff" | "satMod" => {
-                let (h, mut s, mut l) = to_hsl(c);
-                match t.name.as_str() {
-                    "lumMod" => l *= v,
-                    "lumOff" => l += v,
-                    _ => s *= v,
-                }
-                c = from_hsl(h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
-            }
-            // Towards white by (1 - v), and towards black by (1 - v).
-            "tint" => c = mix(c, Color::WHITE, 1.0 - v.clamp(0.0, 1.0)),
-            "shade" => c = mix(c, Color::BLACK, 1.0 - v.clamp(0.0, 1.0)),
-            _ => {}
-        }
-    }
-    c
-}
-
-fn mix(a: Color, b: Color, t: f64) -> Color {
-    let m = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round().clamp(0.0, 255.0) as u8;
-    Color { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b) }
-}
-
-fn to_hsl(c: Color) -> (f64, f64, f64) {
-    let [r, g, b] = [c.r, c.g, c.b].map(|v| v as f64 / 255.0);
-    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
-    let l = (max + min) / 2.0;
-    if max == min {
-        return (0.0, 0.0, l);
-    }
-    let d = max - min;
-    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
-    let h = if max == r {
-        (g - b) / d + if g < b { 6.0 } else { 0.0 }
-    } else if max == g {
-        (b - r) / d + 2.0
-    } else {
-        (r - g) / d + 4.0
-    };
-    (h / 6.0, s, l)
-}
-
-fn from_hsl(h: f64, s: f64, l: f64) -> Color {
-    let ch = |v: f64| (v * 255.0).round().clamp(0.0, 255.0) as u8;
-    if s == 0.0 {
-        return Color { r: ch(l), g: ch(l), b: ch(l) };
-    }
-    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
-    let p = 2.0 * l - q;
-    let hue = |mut t: f64| {
-        t = t.rem_euclid(1.0);
-        if t < 1.0 / 6.0 {
-            p + (q - p) * 6.0 * t
-        } else if t < 0.5 {
-            q
-        } else if t < 2.0 / 3.0 {
-            p + (q - p) * (2.0 / 3.0 - t) * 6.0
-        } else {
-            p
-        }
-    };
-    Color { r: ch(hue(h + 1.0 / 3.0)), g: ch(hue(h)), b: ch(hue(h - 1.0 / 3.0)) }
-}
-
-/// A colour that needs no theme.
-fn plain_color(n: &Node) -> Option<Color> {
-    match n.name.as_str() {
-        "srgbClr" => hex_color(n.attr("val")?),
-        "sysClr" => hex_color(n.attr("lastClr")?),
-        "prstClr" => match n.attr("val")? {
-            "black" => Some(Color::BLACK),
-            "white" => Some(Color::WHITE),
-            _ => None,
-        },
-        _ => None,
-    }
 }
 
 /// A rectangle in EMU.

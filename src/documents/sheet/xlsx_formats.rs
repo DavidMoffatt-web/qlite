@@ -14,7 +14,10 @@ use quick_xml::{events::Event, Reader};
 
 use super::super::grid::{Axis, CellFont, CellStyle, Edge, Merge, Run, VAlign};
 use super::super::{Align, Color, Family};
-use super::super::ooxml::Package;
+use super::super::ooxml::{
+    color::{hex, tinted, Scheme, Slot},
+    Package,
+};
 use super::numfmt::{builtin_local, NumFmt};
 
 /// What a cell style (a `cellXfs` entry) says about how its cells show.
@@ -155,27 +158,9 @@ fn sheet_part(pkg: &mut Package, name: &str) -> Option<(String, bool)> {
     Some((rel.target, date1904))
 }
 
-/// The theme's colours in the order cell styles number them (`theme="4"` is accent 1).
-fn theme(pkg: &mut Package) -> Vec<Color> {
-    let Some(root) = pkg.xml("xl/theme/theme1.xml") else { return Vec::new() };
-    let Some(scheme) = root.find("clrScheme") else { return Vec::new() };
-    let get = |name: &str| {
-        let c = scheme.child(name)?;
-        c.elems().find_map(|v| match v.name.as_str() {
-            "srgbClr" => hex(v.attr("val")?),
-            "sysClr" => hex(v.attr("lastClr")?),
-            _ => None,
-        })
-    };
-    ["lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"]
-        .iter()
-        .map(|n| get(n).unwrap_or(Color::BLACK))
-        .collect()
-}
-
-fn hex(v: &str) -> Option<Color> {
-    let v = v.get(v.len().checked_sub(6)?..)?; // ARGB or RGB
-    u32::from_str_radix(v, 16).ok().map(Color::hex)
+/// The theme's colour scheme, which cell styles refer to by number (`theme="4"` is accent 1).
+fn theme(pkg: &mut Package) -> Scheme {
+    pkg.xml("xl/theme/theme1.xml").map(|root| Scheme::parse(&root)).unwrap_or_default()
 }
 
 /// Excel's legacy palette, for `indexed` colours.
@@ -190,51 +175,23 @@ const INDEXED: [u32; 64] = [
 
 /// A `<color>`/`<fgColor>` element's colour: `rgb`, `theme` (with `tint`) or `indexed`.
 /// `None` for automatic.
-fn color(e: &quick_xml::events::BytesStart, theme: &[Color]) -> Option<Color> {
+fn color(e: &quick_xml::events::BytesStart, theme: &Scheme) -> Option<Color> {
     if attr(e, b"auto").is_some_and(|v| v == "1" || v == "true") {
         return None;
     }
     let base = if let Some(v) = attr(e, b"rgb") {
         hex(&v)?
     } else if let Some(t) = attr(e, b"theme").and_then(|v| v.parse::<usize>().ok()) {
-        *theme.get(t)?
+        // A theme without this colour reads as black, as Excel shows it.
+        if theme.is_empty() {
+            return None;
+        }
+        theme.get(Slot::xlsx(t)?).unwrap_or(Color::BLACK)
     } else {
         Color::hex(*INDEXED.get(attr(e, b"indexed")?.parse::<usize>().ok()?)?)
     };
     let tint = attr(e, b"tint").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-    Some(if tint == 0.0 { base } else { tinted(base, tint) })
-}
-
-/// Excel's tint: lightness moved towards black (negative) or white (positive) in HSL.
-fn tinted(c: Color, tint: f64) -> Color {
-    let (r, g, b) = (c.r as f64 / 255.0, c.g as f64 / 255.0, c.b as f64 / 255.0);
-    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
-    let l = (max + min) / 2.0;
-    let d = max - min;
-    let s = if d == 0.0 { 0.0 } else { d / (1.0 - (2.0 * l - 1.0).abs()) };
-    let hue = if d == 0.0 {
-        0.0
-    } else if max == r {
-        ((g - b) / d).rem_euclid(6.0)
-    } else if max == g {
-        (b - r) / d + 2.0
-    } else {
-        (r - g) / d + 4.0
-    };
-    let l = if tint < 0.0 { l * (1.0 + tint) } else { l * (1.0 - tint) + tint };
-    let c2 = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let x = c2 * (1.0 - (hue.rem_euclid(2.0) - 1.0).abs());
-    let (r1, g1, b1) = match hue as i32 {
-        0 => (c2, x, 0.0),
-        1 => (x, c2, 0.0),
-        2 => (0.0, c2, x),
-        3 => (0.0, x, c2),
-        4 => (x, 0.0, c2),
-        _ => (c2, 0.0, x),
-    };
-    let m = l - c2 / 2.0;
-    let to = |v: f64| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
-    Color { r: to(r1), g: to(g1), b: to(b1) }
+    Some(tinted(base, tint))
 }
 
 /// A font as styles.xml gives it, before sizing against the default font.
@@ -276,7 +233,7 @@ fn edge_of(style: &str, color: Option<Color>) -> Option<Edge> {
 
 /// Every cell style (cellXfs entry): its number format, alignment, font, fill and borders.
 /// Also the workbook's default font size in points, which other sizes scale from.
-fn styles(pkg: &mut Package, theme: &[Color]) -> (Vec<Xf>, f64) {
+fn styles(pkg: &mut Package, theme: &Scheme) -> (Vec<Xf>, f64) {
     let Some(part) = pkg.stream("xl/styles.xml") else { return (Vec::new(), 11.0) };
     let mut r = reader(part);
     let mut custom: HashMap<u32, String> = HashMap::new();
@@ -472,7 +429,7 @@ fn cell_font(f: &RawFont, default_pt: f64) -> CellFont {
 /// The shared strings that mix fonts, by index, as runs. Plain strings are left out, so a
 /// workbook without rich text costs one pass over the part and nothing kept. Reads at most
 /// `budget` bytes of the part (`u64::MAX` for all of it).
-fn rich_strings(pkg: &mut Package, theme: &[Color], default_pt: f64, budget: u64) -> HashMap<u32, Vec<Run>> {
+fn rich_strings(pkg: &mut Package, theme: &Scheme, default_pt: f64, budget: u64) -> HashMap<u32, Vec<Run>> {
     let mut out = HashMap::new();
     let Some(part) = pkg.stream("xl/sharedStrings.xml") else { return out };
     let mut r = reader(part);
@@ -583,7 +540,7 @@ struct Scan {
 
 /// Reads the sheet's column widths, row heights and merged cells and, if `styled`, each
 /// cell's style index.
-fn scan_sheet(pkg: &mut Package, part: &str, styled: bool, (max_rows, max_cols): (u32, u32), merge_budget: u64, strings: &HashMap<u32, Vec<Run>>, theme: &[Color]) -> Option<Scan> {
+fn scan_sheet(pkg: &mut Package, part: &str, styled: bool, (max_rows, max_cols): (u32, u32), merge_budget: u64, strings: &HashMap<u32, Vec<Run>>, theme: &Scheme) -> Option<Scan> {
     let mut r = reader(pkg.stream(part)?);
     let mut buf = Vec::new();
     let (mut row, mut col) = (0u32, 0u32);
