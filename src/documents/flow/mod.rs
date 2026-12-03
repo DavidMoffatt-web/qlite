@@ -19,8 +19,9 @@ pub mod style;
 pub use budget::{Budget, Flowed};
 pub use document::{FlowDocument, NoPictures, PictureSource};
 
-pub use style::{family_for, hex_color, placeholder, Picture, Pictures, RunStyle, DEFAULT_COLOR, DEFAULT_PT, PLACEHOLDER_BORDER};
+pub use style::{family_for, hex_color, placeholder, RunStyle, DEFAULT_COLOR, DEFAULT_PT, PLACEHOLDER_BORDER};
 
+use super::pictures::{Picture, Pictures};
 use super::rich::{self, Atom};
 use super::{Align, Color, Frame, Item, Measure, Rect, Size, Steps, Viewport};
 
@@ -397,6 +398,9 @@ impl FlowView {
                 }
                 Placed::Placeholder { rect, label } => placeholder(&mut f, shift(*rect), label, label_style),
             }
+        }
+        if !vp.text_only {
+            pictures.end_view();
         }
         f
     }

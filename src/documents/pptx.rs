@@ -20,7 +20,8 @@ use std::{collections::HashMap, path::Path, rc::Rc, sync::Arc};
 
 use super::{
     drawing::{self, FillMode, Outline, Step},
-    flow::{self, family_for, hex_color, Picture, Pictures, RunStyle},
+    flow::{self, family_for, hex_color, RunStyle},
+    pictures::{Picture, Pictures},
     ooxml::{on_off, Node, Package, PartError, Rel},
     page_stack::{PageSource, PageStack, PagedDocument, PlacedPage},
     rich::{self, Atom},
@@ -967,6 +968,10 @@ impl PageSource for PptxSlides {
     /// through a deck of photos does not pile them all up in RAM.
     fn visible_changed(&mut self, _pages: std::ops::Range<usize>) {
         self.pictures.clear();
+    }
+
+    fn end_frame(&mut self) {
+        self.pictures.end_view();
     }
 
     fn draw_text(&mut self, f: &mut Frame, placed: &PlacedPage, scale: f64, m: &dyn Measure) {
