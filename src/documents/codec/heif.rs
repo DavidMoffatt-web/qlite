@@ -1,14 +1,35 @@
 //! The HEIF container around an HEVC photo (HEIC): which coded pictures make up the primary
 //! image, where their bytes are, and how to show them (size, grid layout, rotation, colour).
-//! Decoding the pictures is the platform's job; this only reads boxes, so a decoder can feed
-//! the HEVC decoder one grid tile at a time instead of asking it for the whole photo at once.
+//! [`Heif::decode`] plans the decode: which grid tiles to skip, where each decoded tile lands,
+//! when a row of tiles is complete, and the final rotation. Decoding the coded pictures
+//! themselves is the platform's job ([`PictureDecoder`]), fed one grid tile at a time instead
+//! of the whole photo at once.
 //!
 //! Only what a preview needs is read: `pitm`, `iinf`, `iloc` (+ `idat`), `iref` `dimg`,
 //! `ipco`/`ipma` (`hvcC`, `ispe`, `colr` nclx, `irot`, `imir`, `pixi`) and the `grid`
 //! descriptor. Anything else (`clap` crops, alpha planes, depth maps) is ignored. Malformed
 //! input gives `None`, never a panic.
 
-use crate::documents::{image::Orientation, Bitmap, Size};
+use super::yuv::{Planes, Shrink};
+use crate::documents::{
+    image::{fit_within, Orientation},
+    Bitmap, Size,
+};
+
+/// Rows shrunk at a time when a single picture is the whole photo.
+const STRIP: usize = 64;
+
+/// The platform's HEVC decoder, as [`Heif::decode`] uses it.
+pub trait PictureDecoder {
+    /// Decodes coded pictures (Annex-B, each one an intra picture) in order and passes each
+    /// one's planes, with its position in `streams`, to `use_planes` as it comes out. Returns
+    /// how many came out. A `None` stream (bytes missing) fails.
+    fn decode_all(
+        &mut self,
+        streams: impl Iterator<Item = Option<Vec<u8>>>,
+        use_planes: &mut impl FnMut(usize, Planes),
+    ) -> Result<usize, String>;
+}
 
 /// One coded picture: its HEVC parameter sets and slice data, ready to hand to a decoder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -381,6 +402,50 @@ impl<'a> Heif<'a> {
         }
         Some(out)
     }
+
+    /// The primary image, shrunk to fit `max` and turned upright. `decoder` must take pictures
+    /// of `pictures()[0]`'s size. A grid's tiles wholly outside the image are not decoded, and
+    /// each output row is converted as soon as the tiles covering it are in, so only those
+    /// rows are held.
+    pub fn decode(&self, max: Size, decoder: &mut impl PictureDecoder) -> Result<Bitmap, String> {
+        let target = self.orientation.displayed(fit_within(self.size(), max));
+        let mut shrink =
+            Shrink::new((self.width, self.height), (target.width as u32, target.height as u32), self.bit_depth, self.color);
+        let pictures = self.pictures();
+        let cols = self.columns() as usize;
+        let single = pictures.len() == 1;
+        let wanted: Vec<usize> = (0..pictures.len())
+            .filter(|&i| {
+                let p = &pictures[i];
+                (i % cols) * (p.width as usize) < self.width as usize && (i / cols) * (p.height as usize) < self.height as usize
+            })
+            .collect();
+        let streams = wanted.iter().map(|&i| self.annex_b(&pictures[i]));
+        let mut place = |n: usize, planes: Planes| {
+            let Some(&i) = wanted.get(n) else { return };
+            let pic = &pictures[i];
+            let (x0, y0) = ((i % cols) * pic.width as usize, (i / cols) * pic.height as usize);
+            let planes = Planes { width: pic.width as usize, height: (pic.height as usize).min(planes.height), ..planes };
+            if single {
+                for y in (0..planes.height).step_by(STRIP) {
+                    shrink.add(0, y, &planes.rows(y, STRIP));
+                    shrink.done_above(y + STRIP);
+                }
+            } else {
+                shrink.add(x0, y0, &planes);
+                // The last tile of a row of tiles: the rows it covers are complete.
+                if i % cols == cols - 1 || n + 1 == wanted.len() || wanted[n + 1] / cols != i / cols {
+                    shrink.done_above(y0 + pic.height as usize);
+                }
+            }
+        };
+        let decoded = decoder.decode_all(streams, &mut place)?;
+        if decoded != wanted.len() {
+            return Err(format!("The HEVC decoder gave {decoded} of {} pictures", wanted.len()));
+        }
+        let flat = shrink.finish();
+        Ok(if self.orientation == Orientation::UPRIGHT { flat } else { self.orientation.apply(&flat) })
+    }
 }
 
 /// An item's bytes, from the file or the `idat` box.
@@ -590,6 +655,151 @@ mod tests {
         assert_eq!(o, Orientation::from_exif(8));
         let o = orientation([Transform::Rotate(2), Transform::Mirror(1)].into_iter());
         assert_eq!(o, Orientation::from_exif(2));
+    }
+
+    /// Hands back each picture as a flat grey tile whose luma is 40 x the tag at the end of its
+    /// bitstream (see `slice`), as NV12 or P010, and records the tags it was given.
+    struct FakeDecoder {
+        width: usize,
+        height: usize,
+        p010: bool,
+        /// Stop after this many pictures (a decoder that drops some).
+        give: usize,
+        fed: Vec<u8>,
+    }
+
+    impl FakeDecoder {
+        fn new(width: usize, height: usize) -> Self {
+            FakeDecoder { width, height, p010: false, give: usize::MAX, fed: vec![] }
+        }
+    }
+
+    impl PictureDecoder for FakeDecoder {
+        fn decode_all(
+            &mut self,
+            streams: impl Iterator<Item = Option<Vec<u8>>>,
+            use_planes: &mut impl FnMut(usize, Planes),
+        ) -> Result<usize, String> {
+            let (w, h) = (self.width, self.height);
+            let mut out = 0;
+            for stream in streams {
+                let tag = *stream.ok_or("missing bytes")?.last().unwrap();
+                self.fed.push(tag);
+                if out == self.give {
+                    continue;
+                }
+                let luma = 40 * tag as u16;
+                let (y, uv): (Vec<u8>, Vec<u8>) = if self.p010 {
+                    let px = |v: u16| ((v << 2) << 6).to_le_bytes();
+                    (px(luma).repeat(w * h), px(128).repeat(w * h / 2))
+                } else {
+                    (vec![luma as u8; w * h], vec![128; w * h / 2])
+                };
+                let k = if self.p010 { 2 } else { 1 };
+                use_planes(
+                    out,
+                    Planes { y: &y, y_stride: w * k, uv: &uv, uv_stride: w * k, width: w, height: h, wide: self.p010 },
+                );
+                out += 1;
+            }
+            Ok(out)
+        }
+    }
+
+    const BIG: Size = Size { width: 1000, height: 1000 };
+
+    /// A 2 x 2 grid of 16 x 8 tiles (tags 1-4), shown at `w` x `h`, with `extra` grid properties.
+    fn grid_file(w: u16, h: u16, extra: Option<Vec<u8>>) -> Vec<u8> {
+        let mut grid = vec![0, 0, 1, 1];
+        grid.extend_from_slice(&w.to_be_bytes());
+        grid.extend_from_slice(&h.to_be_bytes());
+        let grid_props: &[u8] = if extra.is_some() { &[3, 4] } else { &[3] };
+        let mut props = vec![hvcc(8), ispe(16, 8), ispe(w as u32, h as u32)];
+        props.extend(extra);
+        file(
+            10,
+            &[(10, b"grid"), (1, b"hvc1"), (2, b"hvc1"), (3, b"hvc1"), (4, b"hvc1")],
+            &props,
+            &[(10, grid_props), (1, &[1, 2]), (2, &[1, 2]), (3, &[1, 2]), (4, &[1, 2])],
+            Some((10, &[1, 2, 3, 4])),
+            &[(10, grid, true), (1, slice(1), false), (2, slice(2), false), (3, slice(3), false), (4, slice(4), false)],
+        )
+    }
+
+    /// The grey level of pixel (x, y).
+    fn grey(b: &Bitmap, x: i32, y: i32) -> u8 {
+        let i = ((y * b.width + x) * 4) as usize;
+        assert_eq!(b.bgrx[i], b.bgrx[i + 2], "grey");
+        b.bgrx[i]
+    }
+
+    #[test]
+    fn grid_tiles_land_in_place_and_padding_is_cropped() {
+        let f = grid_file(30, 12, None);
+        let h = Heif::parse(&f).unwrap();
+        let mut d = FakeDecoder::new(16, 8);
+        let b = h.decode(BIG, &mut d).unwrap();
+        assert_eq!(d.fed, [1, 2, 3, 4]);
+        assert_eq!((b.width, b.height), (30, 12));
+        assert_eq!([grey(&b, 0, 0), grey(&b, 15, 7)], [40, 40]);
+        assert_eq!([grey(&b, 16, 0), grey(&b, 29, 7)], [80, 80]);
+        assert_eq!([grey(&b, 0, 8), grey(&b, 15, 11)], [120, 120]);
+        assert_eq!([grey(&b, 16, 8), grey(&b, 29, 11)], [160, 160]);
+    }
+
+    #[test]
+    fn tiles_wholly_outside_the_image_are_not_decoded() {
+        // 14 wide: the second column of tiles starts at x = 16, past the image.
+        let f = grid_file(14, 12, None);
+        let h = Heif::parse(&f).unwrap();
+        let mut d = FakeDecoder::new(16, 8);
+        let b = h.decode(BIG, &mut d).unwrap();
+        assert_eq!(d.fed, [1, 3]);
+        assert_eq!((b.width, b.height), (14, 12));
+        assert_eq!([grey(&b, 13, 7), grey(&b, 13, 8)], [40, 120]);
+    }
+
+    #[test]
+    fn rotated_grid_is_turned_after_shrinking() {
+        // irot 3 = 90 degrees clockwise: the stored top-left lands top-right.
+        let f = grid_file(30, 12, Some(bx(b"irot", &[3])));
+        let h = Heif::parse(&f).unwrap();
+        let b = h.decode(Size { width: 6, height: 15 }, &mut FakeDecoder::new(16, 8)).unwrap();
+        assert_eq!((b.width, b.height), (6, 15));
+        assert_eq!(grey(&b, 5, 0), 40, "stored top-left");
+        assert_eq!(grey(&b, 0, 0), 120, "stored bottom-left");
+        assert_eq!(grey(&b, 5, 14), 80, "stored top-right");
+        assert_eq!(grey(&b, 0, 14), 160, "stored bottom-right");
+    }
+
+    #[test]
+    fn single_picture_is_shrunk_in_strips() {
+        // Taller than one strip, so it goes in pieces.
+        let f = file(1, &[(1, b"hvc1")], &[hvcc(8), ispe(20, 150)], &[(1, &[1, 2])], None, &[(1, slice(5), false)]);
+        let h = Heif::parse(&f).unwrap();
+        let b = h.decode(Size { width: 10, height: 75 }, &mut FakeDecoder::new(20, 150)).unwrap();
+        assert_eq!((b.width, b.height), (10, 75));
+        assert!(b.bgrx.chunks(4).all(|p| p == [200, 200, 200, 255]));
+    }
+
+    #[test]
+    fn a_short_decode_is_an_error() {
+        let f = grid_file(30, 12, None);
+        let h = Heif::parse(&f).unwrap();
+        let mut d = FakeDecoder { give: 3, ..FakeDecoder::new(16, 8) };
+        assert_eq!(h.decode(BIG, &mut d).unwrap_err(), "The HEVC decoder gave 3 of 4 pictures");
+    }
+
+    #[test]
+    fn ten_bit_photo_is_right_as_nv12_or_p010() {
+        // A decoder may hand back NV12 (8-bit) for a 10-bit picture; it must not come out dark.
+        let f = file(1, &[(1, b"hvc1")], &[hvcc(10), ispe(8, 8)], &[(1, &[1, 2])], None, &[(1, slice(5), false)]);
+        let h = Heif::parse(&f).unwrap();
+        for p010 in [false, true] {
+            let b = h.decode(BIG, &mut FakeDecoder { p010, ..FakeDecoder::new(8, 8) }).unwrap();
+            // 200 of 255 is 800 of 1023, 199.4 after rounding back.
+            assert!(b.bgrx.chunks(4).all(|p| p == [199, 199, 199, 255]), "p010 {p010}: {:?}", &b.bgrx[..4]);
+        }
     }
 
     #[test]

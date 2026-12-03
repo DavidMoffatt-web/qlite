@@ -4,9 +4,10 @@
 //!
 //! WIC hands the decoder the whole photo and converts it to RGB at full size before scaling,
 //! which costs ~430 MB for a 12 MP photo. Here `codec::heif` finds the coded pictures (one,
-//! or a grid of tiles), each is decoded on its own, and its YUV rows are shrunk to the window
-//! as they come out (`codec::yuv`), so only one picture's decoder state and the output rows
-//! being filled are ever held. Anything this can't do (no HEVC decoder installed, a codec
+//! or a grid of tiles) and plans the decode; this file is only the Media Foundation side of
+//! it ([`PictureDecoder`]): each picture is decoded on its own and its YUV planes handed back
+//! as they come out, so only one picture's decoder state and the output rows being filled
+//! are ever held. Anything this can't do (no HEVC decoder installed, a codec
 //! error, 4:4:4) falls back to WIC, which also gives the "install the extensions" message.
 
 use std::borrow::Cow;
@@ -21,15 +22,12 @@ use windows::{
 
 use qlite::documents::{
     codec::{
-        heif::Heif,
-        yuv::{Planes, Shrink},
+        heif::{Heif, PictureDecoder},
+        yuv::Planes,
     },
-    image::{fit_within, Source},
+    image::Source,
     Bitmap, Color, Size,
 };
-
-/// Rows shrunk at a time when a single picture is the whole photo.
-const STRIP: usize = 64;
 
 /// A HEIC opened for decoding by [`HevcDecoder`]: the file's bytes and its parsed shape.
 pub struct HeifPhoto<'a> {
@@ -56,45 +54,9 @@ impl Source for HeifPhoto<'_> {
 
     fn decode(&mut self, max: Size, _bg: Color) -> Result<Bitmap, String> {
         let heif = Heif::parse(&self.data).ok_or("Cannot read this photo")?;
-        let target = heif.orientation.displayed(fit_within(self.size, max));
-        let mut shrink =
-            Shrink::new((heif.width, heif.height), (target.width as u32, target.height as u32), heif.bit_depth, heif.color);
-        let pictures = heif.pictures();
-        let cols = heif.columns() as usize;
-        let single = pictures.len() == 1;
-        // A grid's tiles wholly outside the image are not decoded.
-        let wanted: Vec<usize> = (0..pictures.len())
-            .filter(|&i| {
-                let p = &pictures[i];
-                (i % cols) * (p.width as usize) < heif.width as usize && (i / cols) * (p.height as usize) < heif.height as usize
-            })
-            .collect();
-        let mut decoder = HevcDecoder::new(pictures[0].width, pictures[0].height).map_err(err)?;
-        let streams = wanted.iter().map(|&i| heif.annex_b(&pictures[i]));
-        let mut place = |n: usize, planes: Planes| {
-            let i = wanted[n];
-            let pic = &pictures[i];
-            let (x0, y0) = ((i % cols) * pic.width as usize, (i / cols) * pic.height as usize);
-            let planes = Planes { width: pic.width as usize, height: (pic.height as usize).min(planes.height), ..planes };
-            if single {
-                for y in (0..planes.height).step_by(STRIP) {
-                    shrink.add(0, y, &planes.rows(y, STRIP));
-                    shrink.done_above(y + STRIP);
-                }
-            } else {
-                shrink.add(x0, y0, &planes);
-                // The last tile of a row of tiles: the rows it covers are complete.
-                if i % cols == cols - 1 || n + 1 == wanted.len() || wanted[n + 1] / cols != i / cols {
-                    shrink.done_above(y0 + pic.height as usize);
-                }
-            }
-        };
-        let decoded = decoder.decode_all(streams, &mut place).map_err(err)?;
-        if decoded != wanted.len() {
-            return Err(format!("The HEVC decoder gave {decoded} of {} pictures", wanted.len()));
-        }
-        let flat = shrink.finish();
-        Ok(if heif.orientation == qlite::documents::image::Orientation::UPRIGHT { flat } else { heif.orientation.apply(&flat) })
+        let first = &heif.pictures()[0];
+        let mut decoder = HevcDecoder::new(first.width, first.height, heif.bit_depth > 8).map_err(err)?;
+        heif.decode(max, &mut decoder)
     }
 }
 
@@ -105,6 +67,8 @@ fn err(e: windows::core::Error) -> String {
 /// The software HEVC decoder from the HEVC Video Extensions, as a Media Foundation transform.
 struct HevcDecoder {
     mft: IMFTransform,
+    /// P010 output wanted (a 10-bit picture), else NV12.
+    wide: bool,
 }
 
 const INPUT: MFT_REGISTER_TYPE_INFO = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_HEVC };
@@ -145,7 +109,7 @@ impl HevcDecoder {
         decoders().is_ok_and(|d| !d.is_empty())
     }
 
-    fn new(width: u32, height: u32) -> windows::core::Result<Self> {
+    fn new(width: u32, height: u32, wide: bool) -> windows::core::Result<Self> {
         let act = decoders()?.into_iter().next().ok_or_else(|| windows::core::Error::from(MF_E_TOPO_CODEC_NOT_FOUND))?;
         unsafe {
             let mft: IMFTransform = act.ActivateObject()?;
@@ -157,7 +121,7 @@ impl HevcDecoder {
             t.SetUINT64(&MF_MT_FRAME_SIZE, (width as u64) << 32 | height as u64)?;
             t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             mft.SetInputType(0, &t, 0)?;
-            let d = HevcDecoder { mft };
+            let d = HevcDecoder { mft, wide };
             d.pick_output()?;
             d.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             d.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
@@ -165,62 +129,29 @@ impl HevcDecoder {
         }
     }
 
-    /// NV12 for 8-bit pictures, P010 for 10-bit.
+    /// P010 for 10-bit pictures and NV12 for 8-bit, or the other one if that is all the decoder
+    /// offers (the planes say which they are, so either decodes right).
     fn pick_output(&self) -> windows::core::Result<()> {
+        let want = if self.wide { MFVideoFormat_P010 } else { MFVideoFormat_NV12 };
+        let mut other = None;
         for i in 0.. {
-            let t = unsafe { self.mft.GetOutputAvailableType(0, i) }?;
+            let t = match unsafe { self.mft.GetOutputAvailableType(0, i) } {
+                Ok(t) => t,
+                Err(e) if e.code() == MF_E_NO_MORE_TYPES => break,
+                Err(e) => return Err(e),
+            };
             let s = unsafe { t.GetGUID(&MF_MT_SUBTYPE) }?;
-            if s == MFVideoFormat_NV12 || s == MFVideoFormat_P010 {
+            if s == want {
                 return unsafe { self.mft.SetOutputType(0, &t, 0) };
             }
-        }
-        unreachable!()
-    }
-
-    /// Decodes coded pictures (Annex-B, each one an intra picture) in order and passes each
-    /// one's planes, with its position in `streams`, to `use_planes` as it comes out. Pictures
-    /// go in one after another and the decoder is drained only at the end: it takes no more
-    /// input after a drain. Returns how many came out. A `None` stream (bytes missing) fails.
-    fn decode_all(
-        &mut self,
-        streams: impl Iterator<Item = Option<Vec<u8>>>,
-        use_planes: &mut impl FnMut(usize, Planes),
-    ) -> windows::core::Result<usize> {
-        let mut out = 0usize;
-        let mut drain_to = |d: &Self, out: &mut usize| -> windows::core::Result<()> {
-            while let Some(sample) = d.next_output()? {
-                let n = *out;
-                d.with_planes(&sample, &mut |p| use_planes(n, p))?;
-                *out += 1;
+            if other.is_none() && (s == MFVideoFormat_NV12 || s == MFVideoFormat_P010) {
+                other = Some(t);
             }
-            Ok(())
-        };
-        for (k, stream) in streams.enumerate() {
-            let stream = stream.ok_or_else(|| windows::core::Error::from(MF_E_INVALID_STREAM_DATA))?;
-            unsafe {
-                let buf = MFCreateMemoryBuffer(stream.len() as u32)?;
-                let mut p = std::ptr::null_mut();
-                buf.Lock(&mut p, None, None)?;
-                std::ptr::copy_nonoverlapping(stream.as_ptr(), p, stream.len());
-                buf.Unlock()?;
-                buf.SetCurrentLength(stream.len() as u32)?;
-                let sample = MFCreateSample()?;
-                sample.AddBuffer(&buf)?;
-                sample.SetSampleTime(k as i64 * 400_000)?;
-                sample.SetSampleDuration(400_000)?;
-                loop {
-                    match self.mft.ProcessInput(0, &sample, 0) {
-                        Ok(()) => break,
-                        Err(e) if e.code() == MF_E_NOTACCEPTING => drain_to(self, &mut out)?,
-                        Err(e) => return Err(e),
-                    }
-                }
-            }
-            drain_to(self, &mut out)?;
         }
-        unsafe { self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)? };
-        drain_to(self, &mut out)?;
-        Ok(out)
+        match other {
+            Some(t) => unsafe { self.mft.SetOutputType(0, &t, 0) },
+            None => Err(MF_E_INVALIDMEDIATYPE.into()),
+        }
     }
 
     /// The next decoded picture, or `None` when the decoder wants more input.
@@ -284,6 +215,63 @@ impl HevcDecoder {
             buf.Unlock()
         }
     }
+}
+
+impl PictureDecoder for HevcDecoder {
+    fn decode_all(
+        &mut self,
+        streams: impl Iterator<Item = Option<Vec<u8>>>,
+        use_planes: &mut impl FnMut(usize, Planes),
+    ) -> Result<usize, String> {
+        self.feed_and_drain(streams, use_planes).map_err(err)
+    }
+}
+
+impl HevcDecoder {
+    /// [`PictureDecoder::decode_all`]. Pictures go in one after another and the decoder is
+    /// drained only at the end: it takes no more input after a drain.
+    fn feed_and_drain(
+        &mut self,
+        streams: impl Iterator<Item = Option<Vec<u8>>>,
+        use_planes: &mut impl FnMut(usize, Planes),
+    ) -> windows::core::Result<usize> {
+        let mut out = 0usize;
+        let mut drain_to = |d: &Self, out: &mut usize| -> windows::core::Result<()> {
+            while let Some(sample) = d.next_output()? {
+                let n = *out;
+                d.with_planes(&sample, &mut |p| use_planes(n, p))?;
+                *out += 1;
+            }
+            Ok(())
+        };
+        for (k, stream) in streams.enumerate() {
+            let stream = stream.ok_or_else(|| windows::core::Error::from(MF_E_INVALID_STREAM_DATA))?;
+            unsafe {
+                let buf = MFCreateMemoryBuffer(stream.len() as u32)?;
+                let mut p = std::ptr::null_mut();
+                buf.Lock(&mut p, None, None)?;
+                std::ptr::copy_nonoverlapping(stream.as_ptr(), p, stream.len());
+                buf.Unlock()?;
+                buf.SetCurrentLength(stream.len() as u32)?;
+                let sample = MFCreateSample()?;
+                sample.AddBuffer(&buf)?;
+                sample.SetSampleTime(k as i64 * 400_000)?;
+                sample.SetSampleDuration(400_000)?;
+                loop {
+                    match self.mft.ProcessInput(0, &sample, 0) {
+                        Ok(()) => break,
+                        Err(e) if e.code() == MF_E_NOTACCEPTING => drain_to(self, &mut out)?,
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            drain_to(self, &mut out)?;
+        }
+        unsafe { self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)? };
+        drain_to(self, &mut out)?;
+        Ok(out)
+    }
+
 }
 
 impl Drop for HevcDecoder {
