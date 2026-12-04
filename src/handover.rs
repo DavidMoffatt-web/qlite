@@ -113,9 +113,18 @@ pub const PIN_REFUSED: usize = 0x716c_7072; // "qlpr"
 pub const RAISE_IF_SHOWING: usize = 0x716c_7266; // "qlrf"
 /// Helper -> every Preview: the theme choice changed; the data is its settings name.
 pub const THEME: usize = 0x716c_7468; // "qlth"
+/// Helper -> every Preview: the preview key changed; the data is its settings name
+/// ([`crate::hotkey::Hotkey::name`]).
+pub const PREVIEW_KEY_CHANGED: usize = 0x716c_706b; // "qlpk"
+
+/// Helper -> every Preview: a Fill/Fit choice changed (F in another Preview, or the settings
+/// window); the data is [`save_message`] of the [`Change::View`]. A Preview keeps the settings
+/// it read at start and takes this instead of reading the file again on each hand-over.
+pub const VIEW: usize = 0x716c_7677; // "qlvw"
 
 /// Viewer -> Helper: make a [`Change`] in the settings file ([`save_message`]). The Helper
-/// owns the file: a sandboxed Viewer can't write it, and one writer keeps saves in order.
+/// writes qlite's own changes: a sandboxed Viewer can't write the file. The settings window
+/// writes the user's edits itself; both hold the settings lock while they save.
 pub const SAVE_SETTING: usize = 0x716c_7373; // "qlss"
 
 /// Settings window -> Helper: the settings file was saved; read it again (the preview key,

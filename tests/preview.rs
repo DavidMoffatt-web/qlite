@@ -334,3 +334,180 @@ fn documents_without_a_view_choice_have_no_toggle() {
     assert!(!p.over_toggle(400 - 9, 9));
     assert_eq!(p.take_view_change(), None);
 }
+
+/// Moving the content with the mouse: a left drag off the text of a page or picture bigger
+/// than the window, or a middle drag anywhere.
+mod pan {
+    use qlite::documents::{
+        page_stack::{PageSource, PageStack, PagedDocument, PlacedPage},
+        Color, Document, FixedMeasure, Frame, Measure, Nav, Rect, Size, TextStyle, ViewMode,
+    };
+    use qlite::preview::{Pointer, Preview};
+
+    /// Pages with one line of text near the top of each: "Hello world" at (100, 100) of the page.
+    struct Pages;
+
+    impl PageSource for Pages {
+        const KIND: &'static str = "pages";
+        const VIEW_KEY: &'static str = "pdf";
+        fn draw_page(&mut self, f: &mut Frame, placed: &PlacedPage, _scale: f64, _window: Size, _m: &dyn Measure) {
+            f.fill(placed.rect, Color::WHITE);
+        }
+        fn draw_text(&mut self, f: &mut Frame, placed: &PlacedPage, _scale: f64, _m: &dyn Measure) {
+            let r = placed.rect;
+            f.text(Rect::new(r.x + 100, r.y + 100, 200, 20), "Hello world", TextStyle::sized(16));
+        }
+    }
+
+    /// Three 600x800 pages in Fit, zoomed in twice: wider and taller than the 1000x700 window.
+    fn zoomed() -> Preview {
+        let doc: Box<dyn Document> = Box::new(PagedDocument::new(PageStack::new(vec![(600.0, 800.0); 3]), Pages));
+        let mut p = Preview::new(doc);
+        p.set_mode(ViewMode::Fit);
+        p.paint(1000, 700, &FixedMeasure);
+        p.zoom_wheel(4, 0, 0);
+        p.paint(1000, 700, &FixedMeasure);
+        p.navigate(Nav::Home);
+        p.navigate(Nav::LineRight);
+        p.navigate(Nav::LineDown);
+        p.paint(1000, 700, &FixedMeasure);
+        p
+    }
+
+    /// Window point of the page's text (the first page, scrolled as now).
+    fn text_point(p: &mut Preview) -> (i32, i32) {
+        let (frame, _) = p.paint(1000, 700, &FixedMeasure);
+        let page = frame
+            .items
+            .iter()
+            .find_map(|i| match i {
+                qlite::documents::Item::Fill { rect, .. } if rect.w > 500 => Some(*rect),
+                _ => None,
+            })
+            .expect("a page");
+        (page.x + 110, page.y + 105)
+    }
+
+    #[test]
+    fn a_drag_off_the_text_moves_the_content_with_the_mouse() {
+        let mut p = zoomed();
+        let before = p.viewport();
+        assert!(before.scroll_x > 0 && before.scroll_y > 0);
+        assert_eq!(p.pointer(900, 650, false, &FixedMeasure), Pointer::Hand);
+        p.press(900, 650, false, &FixedMeasure);
+        assert!(p.panning());
+        assert_eq!(p.pointer(900, 650, false, &FixedMeasure), Pointer::Grab);
+        assert!(!p.drag(902, 648, &FixedMeasure), "inside the drag threshold: nothing moves");
+        assert!(p.drag(880, 690, &FixedMeasure));
+        let after = p.viewport();
+        assert_eq!((after.scroll_x, after.scroll_y), (before.scroll_x + 20, before.scroll_y - 40), "1:1 with the mouse");
+        p.release();
+        assert!(!p.panning());
+        assert_eq!(p.copy(&FixedMeasure), None, "nothing selected");
+    }
+
+    #[test]
+    fn a_pan_stops_at_the_edges() {
+        let mut p = zoomed();
+        p.press(900, 650, false, &FixedMeasure);
+        p.drag(5000, 5000, &FixedMeasure);
+        assert_eq!((p.viewport().scroll_x, p.viewport().scroll_y), (0, 0));
+    }
+
+    #[test]
+    fn a_drag_from_the_text_still_selects_it() {
+        let mut p = zoomed();
+        let (x, y) = text_point(&mut p);
+        assert_eq!(p.pointer(x, y, false, &FixedMeasure), Pointer::Text);
+        let before = p.viewport();
+        p.press(x - 10, y, false, &FixedMeasure);
+        assert!(!p.panning());
+        p.drag(x + 200, y, &FixedMeasure);
+        assert_eq!(p.viewport(), before, "selecting does not move the content");
+        assert_eq!(p.copy(&FixedMeasure).as_deref(), Some("Hello world"));
+    }
+
+    #[test]
+    fn a_middle_drag_moves_the_content_even_over_text_and_keeps_the_selection() {
+        let mut p = zoomed();
+        p.select_all();
+        let (x, y) = text_point(&mut p);
+        let before = p.viewport();
+        p.pan_press(x, y);
+        assert!(p.drag(x + 30, y + 30, &FixedMeasure));
+        assert_eq!((p.viewport().scroll_x, p.viewport().scroll_y), (before.scroll_x - 30, before.scroll_y - 30));
+        p.release();
+        assert!(p.copy(&FixedMeasure).is_some(), "the selection is still there");
+    }
+
+    #[test]
+    fn a_ctrl_drag_from_the_text_moves_the_content() {
+        let mut p = zoomed();
+        let (x, y) = text_point(&mut p);
+        assert_eq!(p.pointer(x, y, true, &FixedMeasure), Pointer::Hand);
+        let before = p.viewport();
+        p.ctrl_press(x, y, &FixedMeasure);
+        assert!(p.drag(x + 30, y + 30, &FixedMeasure));
+        assert_eq!((p.viewport().scroll_x, p.viewport().scroll_y), (before.scroll_x - 30, before.scroll_y - 30));
+        p.release();
+        assert_eq!(p.copy(&FixedMeasure), None, "nothing selected");
+    }
+
+    #[test]
+    fn a_ctrl_press_on_the_toggle_still_switches_the_view() {
+        let mut p = zoomed();
+        p.ctrl_press(1000 - 50, 12, &FixedMeasure);
+        assert!(!p.panning());
+        assert_eq!(p.viewport().mode, ViewMode::Fill);
+    }
+
+    #[test]
+    fn the_toggle_never_pans() {
+        let mut p = zoomed();
+        assert_eq!(p.pointer(1000 - 12, 12, false, &FixedMeasure), Pointer::Arrow);
+        p.press(1000 - 50, 12, false, &FixedMeasure);
+        assert!(!p.panning());
+    }
+
+    #[test]
+    fn a_page_that_fits_the_window_does_not_pan() {
+        let doc: Box<dyn Document> = Box::new(PagedDocument::new(PageStack::new(vec![(600.0, 800.0)]), Pages));
+        let mut p = Preview::new(doc);
+        p.set_mode(ViewMode::Fit);
+        p.paint(1000, 700, &FixedMeasure);
+        assert!(!p.pans_from(900, 650, &FixedMeasure));
+        assert_eq!(p.pointer(900, 650, false, &FixedMeasure), Pointer::Text);
+    }
+
+    #[test]
+    fn sideways_wheel_scrolls_only_content_wider_than_the_window() {
+        let mut p = zoomed();
+        let x = p.viewport().scroll_x;
+        p.navigate(Nav::WheelSideways(1));
+        assert!(p.viewport().scroll_x > x, "to the right");
+        p.navigate(Nav::WheelSideways(-20));
+        assert_eq!(p.viewport().scroll_x, 0, "kept inside the content");
+
+        let doc: Box<dyn Document> = Box::new(PagedDocument::new(PageStack::new(vec![(600.0, 800.0); 3]), Pages));
+        let mut fitted = Preview::new(doc);
+        fitted.set_mode(ViewMode::Fit);
+        fitted.paint(1000, 700, &FixedMeasure);
+        fitted.navigate(Nav::WheelSideways(1));
+        assert_eq!((fitted.viewport().scroll_x, fitted.viewport().scroll_y), (0, 0), "nothing to scroll sideways");
+    }
+}
+
+#[test]
+fn documents_without_a_view_choice_do_not_pan_on_a_left_drag_but_do_on_a_middle_drag() {
+    let (doc, _) = Fake::plain(1000, 5000);
+    let mut p = Preview::new(doc);
+    paint(&mut p);
+    p.press(200, 200, false, &FixedMeasure);
+    assert!(!p.panning());
+    p.drag(200, 100, &FixedMeasure);
+    assert_eq!(p.viewport().scroll_y, 0, "the drag selects, it does not move the content");
+    p.release();
+    p.pan_press(200, 200);
+    assert!(p.drag(200, 100, &FixedMeasure));
+    assert_eq!(p.viewport().scroll_y, 100);
+}

@@ -3,6 +3,7 @@
 //! follows DPI changes. Every decision is in `qlite::placement`.
 
 use qlite::{
+    file_managers::{self, Switches},
     placement::{cascade, place, Monitor, CASCADE_STEP},
     settings::{self, WindowRect},
 };
@@ -15,9 +16,6 @@ use windows::Win32::{
     },
 };
 
-/// Windows a Preview opens beside: Explorer, and the Open/Save dialog (`#32770`) when Space
-/// was pressed in one. The desktop is not one: it has no window to sit beside.
-const EXPLORER_CLASSES: &[&str] = &["CabinetWClass", "ExploreWClass", "#32770"];
 
 fn rect_of(r: RECT) -> WindowRect {
     WindowRect { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top }
@@ -57,7 +55,9 @@ unsafe fn explorer_rect() -> Option<WindowRect> {
     let mut buf = [0u16; 64];
     let n = GetClassNameW(fg, &mut buf) as usize;
     let class = String::from_utf16_lossy(&buf[..n]);
-    if !EXPLORER_CLASSES.contains(&class.as_str()) {
+    // Explorer and the Open/Save dialogs (`Spec::beside`). The desktop has no window to sit
+    // beside, and the opt-in apps keep the saved placement.
+    if !file_managers::by_class(&class, Switches::default()).is_some_and(|m| file_managers::spec(m).beside) {
         return None;
     }
     let mut r = RECT::default();

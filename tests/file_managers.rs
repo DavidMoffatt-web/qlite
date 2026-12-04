@@ -1,0 +1,196 @@
+//! The file managers Space previews from, and everything that differs between them.
+
+use std::path::PathBuf;
+
+use qlite::file_managers::{by_class, by_exe, focus_on, parse_copied, spec, window_text_path, FileManager, FocusOn, Read, Switches, ALL};
+use qlite::helper::Selection;
+
+fn on(apps: &[FileManager]) -> Switches {
+    let mut s = Switches::default();
+    for &m in apps {
+        s.set(m, true);
+    }
+    s
+}
+
+#[test]
+fn explorer_the_desktop_and_file_dialogs_are_known_by_class_and_always_on() {
+    let off = Switches::default();
+    assert_eq!(by_class("CabinetWClass", off), Some(FileManager::Explorer));
+    assert_eq!(by_class("ExploreWClass", off), Some(FileManager::Explorer));
+    assert_eq!(by_class("Progman", off), Some(FileManager::Desktop));
+    assert_eq!(by_class("WorkerW", off), Some(FileManager::Desktop));
+    assert_eq!(by_class("#32770", off), Some(FileManager::FileDialog));
+    assert_eq!(by_class("Notepad", off), None);
+    assert_eq!(by_class("qlite_window", off), None);
+}
+
+#[test]
+fn everything_is_known_by_its_class_prefix_only_while_switched_on() {
+    let everything = on(&[FileManager::Everything]);
+    assert_eq!(by_class("EVERYTHING", everything), Some(FileManager::Everything));
+    assert_eq!(by_class("EVERYTHING_(1.5a)", everything), Some(FileManager::Everything));
+    assert_eq!(by_class("EVERYTHING_(1.5a)", Switches::default()), None);
+}
+
+#[test]
+fn copy_path_apps_are_known_by_exe_name_only_while_switched_on() {
+    let both = on(&[FileManager::FilePilot, FileManager::OneCommander]);
+    assert_eq!(by_exe("FPilot.exe", both), Some(FileManager::FilePilot));
+    assert_eq!(by_exe("filepilot.EXE", both), Some(FileManager::FilePilot));
+    assert_eq!(by_exe("OneCommander.exe", both), Some(FileManager::OneCommander));
+    assert_eq!(by_exe("explorer.exe", both), None);
+    assert_eq!(by_exe("FPilot.exe", on(&[FileManager::OneCommander])), None);
+    assert_eq!(by_exe("OneCommander.exe", on(&[FileManager::FilePilot])), None);
+    // Explorer's own exe never classifies a window: its windows go by class.
+    assert_eq!(by_exe("explorer.exe", on(&[FileManager::Explorer])), None);
+}
+
+#[test]
+fn switches_only_matter_for_opt_in_apps() {
+    let mut s = Switches::default();
+    assert!(s.on(FileManager::Explorer) && s.on(FileManager::Desktop) && s.on(FileManager::FileDialog));
+    assert!(!s.on(FileManager::Everything) && !s.any_copy_path());
+    s.set(FileManager::Explorer, false);
+    assert!(s.on(FileManager::Explorer), "built-in kinds can't be switched off");
+    s.set(FileManager::OneCommander, true);
+    assert!(s.on(FileManager::OneCommander) && s.any_copy_path());
+    assert_eq!(s.opt_in_on(), vec![FileManager::OneCommander]);
+    s.set(FileManager::OneCommander, false);
+    assert_eq!(s, Switches::default());
+}
+
+#[test]
+fn every_opt_in_app_has_a_settings_key_and_a_label() {
+    let opt_in: Vec<_> = ALL.iter().filter(|m| spec(**m).setting.is_some()).collect();
+    assert_eq!(opt_in, [&FileManager::Everything, &FileManager::FilePilot, &FileManager::OneCommander]);
+    let keys: Vec<_> = opt_in.iter().map(|m| spec(**m).setting.unwrap()).collect();
+    assert_eq!(keys, ["everything", "filepilot", "onecommander"], "the settings file's keys stay as they were");
+    for m in opt_in {
+        assert!(!spec(*m).label.is_empty() && !spec(*m).note.is_empty(), "{m:?}");
+        assert_eq!(FileManager::from_setting(spec(*m).setting.unwrap()), Some(*m));
+    }
+    assert_eq!(FileManager::from_setting("space_to_app"), None);
+    assert_eq!(FileManager::from_setting("explorer"), None);
+}
+
+#[test]
+fn each_kind_reads_its_selection_its_own_way() {
+    assert_eq!(spec(FileManager::Explorer).read, Read::Shell);
+    assert_eq!(spec(FileManager::Desktop).read, Read::Shell);
+    assert_eq!(spec(FileManager::FileDialog).read, Read::FileDialog);
+    assert_eq!(spec(FileManager::Everything).read, Read::WindowText);
+    assert_eq!(spec(FileManager::FilePilot).read, Read::CopyPathKeys);
+    assert_eq!(spec(FileManager::OneCommander).read, Read::CopyPathKeys);
+}
+
+#[test]
+fn only_clipboard_apps_keep_space_and_skip_arrows_and_clicks() {
+    for m in ALL {
+        let clipboard = spec(*m).read == Read::CopyPathKeys;
+        assert_eq!(spec(*m).follows_selection, !clipboard, "{m:?}");
+        assert_eq!(spec(*m).keeps_space, clipboard, "{m:?}");
+    }
+}
+
+#[test]
+fn previews_open_beside_explorer_and_dialogs_only() {
+    let beside: Vec<_> = ALL.iter().filter(|m| spec(**m).beside).collect();
+    assert_eq!(beside, [&FileManager::Explorer, &FileManager::FileDialog]);
+}
+
+#[test]
+fn the_focus_is_in_the_items_view_by_class_for_shell_views() {
+    let never = || panic!("shell views need no extra look");
+    for m in [FileManager::Explorer, FileManager::Desktop, FileManager::FileDialog] {
+        for class in ["DirectUIHWND", "SysListView32", "SHELLDLL_DefView"] {
+            assert_eq!(focus_on(m, class, never), FocusOn::Items, "{m:?} {class}");
+        }
+        assert_eq!(focus_on(m, "Edit", never), FocusOn::TextBox);
+        for class in ["SysTreeView32", "ComboBox", "Button", "Windows.UI.Input.InputSite.WindowClass"] {
+            assert_eq!(focus_on(m, class, never), FocusOn::Other, "{m:?} {class}");
+        }
+    }
+}
+
+#[test]
+fn everythings_result_list_is_found_by_its_hidden_window() {
+    assert_eq!(focus_on(FileManager::Everything, "EVERYTHING_LISTVIEW", || true), FocusOn::Items);
+    assert_eq!(focus_on(FileManager::Everything, "EVERYTHING_LISTVIEW", || false), FocusOn::Other);
+    // The search box is never the result list, whatever the hidden window says.
+    assert_eq!(focus_on(FileManager::Everything, "Edit", || true), FocusOn::TextBox);
+}
+
+#[test]
+fn a_showing_caret_means_typing_in_copy_path_apps() {
+    for m in [FileManager::FilePilot, FileManager::OneCommander] {
+        assert_eq!(focus_on(m, "anything", || false), FocusOn::Items);
+        assert_eq!(focus_on(m, "anything", || true), FocusOn::TextBox);
+    }
+}
+
+#[test]
+fn copied_text_is_one_path_or_several() {
+    assert_eq!(parse_copied("C:\\a\\b.pdf"), Selection::One(PathBuf::from("C:\\a\\b.pdf")));
+    assert_eq!(parse_copied("\"C:\\a b\\c.txt\"\r\n"), Selection::One(PathBuf::from("C:\\a b\\c.txt")));
+    assert_eq!(parse_copied("  \\\\server\\share\\x.png  "), Selection::One(PathBuf::from("\\\\server\\share\\x.png")));
+    assert_eq!(parse_copied("C:\\a.txt\r\nC:\\b.txt"), Selection::Many);
+    assert_eq!(parse_copied(""), Selection::Nothing);
+    assert_eq!(parse_copied("\r\n  \r\n"), Selection::Nothing);
+    assert_eq!(parse_copied("just some words"), Selection::Nothing);
+}
+
+#[test]
+fn everythings_window_text_is_the_focused_results_path() {
+    assert_eq!(window_text_path("C:\\x\\y.jpg"), Selection::One(PathBuf::from("C:\\x\\y.jpg")));
+    assert_eq!(window_text_path(" D:\\z.mp4 \0"), Selection::One(PathBuf::from("D:\\z.mp4")));
+    assert_eq!(window_text_path(""), Selection::Nothing);
+    assert_eq!(window_text_path("y.jpg"), Selection::Nothing);
+}
+
+mod remembered_app {
+    //! The hook remembers the last process it looked up, so it doesn't read the exe name on
+    //! every key press. What it remembers must stop counting once the switches change.
+
+    use qlite::file_managers::{ExeCache, FileManager, Switches};
+
+    fn with(m: FileManager) -> Switches {
+        let mut s = Switches::default();
+        s.set(m, true);
+        s
+    }
+
+    #[test]
+    fn the_same_process_with_the_same_switches_is_remembered() {
+        let s = with(FileManager::FilePilot);
+        let cache = ExeCache::remember(42, s, Some(FileManager::FilePilot));
+        assert_eq!(cache.recall(42, s), Some(Some(FileManager::FilePilot)));
+        let cache = ExeCache::remember(43, s, None);
+        assert_eq!(cache.recall(43, s), Some(None));
+    }
+
+    #[test]
+    fn another_process_is_looked_up_again() {
+        let s = with(FileManager::FilePilot);
+        assert_eq!(ExeCache::remember(42, s, None).recall(7, s), None);
+        assert_eq!(ExeCache::EMPTY.recall(0, s), None);
+    }
+
+    #[test]
+    fn switching_an_app_on_while_it_is_in_front_takes_effect_at_once() {
+        // One Commander in front while only File Pilot is on: remembered as no file manager.
+        let before = with(FileManager::FilePilot);
+        let cache = ExeCache::remember(42, before, None);
+        // Now One Commander is switched on too: the next key press must look again.
+        let mut after = before;
+        after.set(FileManager::OneCommander, true);
+        assert_eq!(cache.recall(42, after), None);
+    }
+
+    #[test]
+    fn it_round_trips_through_one_word() {
+        let s = with(FileManager::OneCommander);
+        let cache = ExeCache::remember(u32::MAX, s, Some(FileManager::OneCommander));
+        assert_eq!(ExeCache::from_bits(cache.bits()).recall(u32::MAX, s), Some(Some(FileManager::OneCommander)));
+    }
+}

@@ -176,11 +176,6 @@ pub fn set_theme(choice: Choice) {
     super::theme::menus(choice);
 }
 
-/// The theme choice the tray menu shows, as [`Choice::code`].
-pub fn theme_code() -> usize {
-    THEME.load(Ordering::Relaxed)
-}
-
 /// Removes the icon and ends the message loop, so the Helper exits.
 pub fn quit() {
     unsafe {

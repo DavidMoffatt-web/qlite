@@ -9,6 +9,7 @@ pub mod bench;
 pub mod cli;
 pub mod debug;
 pub mod documents;
+pub mod file_managers;
 pub mod file_dialog;
 pub mod handover;
 pub mod helper;

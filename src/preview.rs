@@ -5,9 +5,35 @@
 //! when they ask it to, and draws the [`Frame`] that [`Preview::paint`] returns. File I/O,
 //! timing, debug records and the bench report stay in the window.
 
-use crate::documents::select::{Kind, Selection};
+use crate::documents::select::{Kind, Selection, TextLayer};
 use crate::documents::toggle::ViewToggle;
-use crate::documents::{view_with_tabs, Document, Frame, Measure, Nav, Size, Steps, TabStrip, ViewMode, Viewport};
+use crate::documents::{view_with_tabs, Document, Frame, Measure, Nav, Rect, Size, Steps, TabStrip, ViewMode, Viewport};
+
+/// What the window shows the mouse as over a point of the Preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pointer {
+    Arrow,
+    /// I-beam: a press here selects text.
+    Text,
+    /// Open hand: a drag from here moves the content.
+    Hand,
+    /// Closed hand: the content is being moved.
+    Grab,
+}
+
+/// A drag that moves the content with the mouse (see [`Preview::pan_press`]).
+#[derive(Clone, Copy, Debug)]
+struct Pan {
+    /// Where the button went down, and the scroll position then.
+    from: (i32, i32),
+    scroll: (i32, i32),
+    /// Past the drag threshold: the content follows the mouse from here on.
+    moving: bool,
+}
+
+/// How far the mouse moves before a press becomes a pan, until the window says
+/// (Windows' drag threshold).
+const DRAG_SLOP: i32 = 4;
 
 /// Which paint of the Preview this was (first, first after a swap, or any other), for
 /// debug mode and the bench report. Shared with the debug log's paint events.
@@ -34,6 +60,13 @@ pub struct Preview {
     pressed_toggle: bool,
     /// A Fill/Fit choice the user made that the window has not saved yet.
     view_change: Option<(&'static str, ViewMode)>,
+    /// The drag under way moves the content instead of selecting.
+    pan: Option<Pan>,
+    /// Pixels the mouse moves before a press becomes a pan.
+    drag_slop: i32,
+    /// Where the lines of text are in the window, for the viewport they were found in: a press
+    /// on one selects, elsewhere on a page it pans. Found when first needed after a scroll.
+    text_lines: Option<(Viewport, Vec<Rect>)>,
 }
 
 impl Preview {
@@ -53,7 +86,15 @@ impl Preview {
             hover: false,
             pressed_toggle: false,
             view_change: None,
+            pan: None,
+            drag_slop: DRAG_SLOP,
+            text_lines: None,
         }
+    }
+
+    /// Windows' drag threshold in pixels: a press becomes a pan once the mouse moves further.
+    pub fn set_drag_slop(&mut self, px: i32) {
+        self.drag_slop = px.max(0);
     }
 
     pub fn document(&self) -> &dyn Document {
@@ -73,6 +114,8 @@ impl Preview {
     pub fn swap(&mut self, doc: Box<dyn Document>) {
         self.doc = doc;
         self.selection.clear();
+        self.pan = None;
+        self.text_lines = None;
         self.swapped = true;
         self.vp = self.vp.scrolled(0, 0).zoomed(1.0);
     }
@@ -83,6 +126,8 @@ impl Preview {
     pub fn reload(&mut self, doc: Box<dyn Document>) {
         self.doc = doc;
         self.selection.clear();
+        self.pan = None;
+        self.text_lines = None;
     }
 
     /// Fill or Fit, from the settings, for the document just opened or swapped in. Not a
@@ -186,8 +231,9 @@ impl Preview {
     }
 
     /// A mouse press at client point (`x`, `y`): a sheet tab or a link as in [`click`](Self::click),
-    /// otherwise the start of a cell or text selection (`extend`: Shift held, so the selection
-    /// grows to here). True when the window repaints.
+    /// the start of a pan where [`pans_from`](Self::pans_from) (off the text of a page or picture
+    /// bigger than the window), otherwise the start of a cell or text selection (`extend`: Shift
+    /// held, so the selection grows to here). True when the window repaints.
     pub fn press(&mut self, x: i32, y: i32, extend: bool, measure: &dyn Measure) -> bool {
         self.pressed_toggle = false;
         if let Some(mode) = self.toggle.hit(x, y) {
@@ -202,13 +248,112 @@ impl Preview {
             self.selection.clear();
             return true;
         }
+        if !extend && self.pans_from(x, y, measure) {
+            self.pan_press(x, y);
+            let had = self.selection != Selection::None;
+            self.selection.clear();
+            return had;
+        }
         self.selection.press(self.doc.as_mut(), &self.vp, x, y, extend, measure)
     }
 
+    /// A middle-button press at client point (`x`, `y`), or a left press where
+    /// [`pans_from`](Self::pans_from): the drag that follows moves the content with the mouse,
+    /// once it is past the drag threshold. Ends with [`release`](Self::release).
+    pub fn pan_press(&mut self, x: i32, y: i32) {
+        self.pressed_toggle = false;
+        self.pan = Some(Pan { from: (x, y), scroll: (self.vp.scroll_x, self.vp.scroll_y), moving: false });
+    }
+
+    /// Ctrl+press at (`x`, `y`): the drag that follows moves the content, over text and cells
+    /// too. On the Fill / Fit toggle it is a plain press instead. True when the window repaints.
+    pub fn ctrl_press(&mut self, x: i32, y: i32, measure: &dyn Measure) -> bool {
+        if self.over_toggle(x, y) {
+            return self.press(x, y, false, measure);
+        }
+        self.pan_press(x, y);
+        false
+    }
+
+    /// The button went up (or the window lost the mouse): ends a pan.
+    pub fn release(&mut self) {
+        self.pan = None;
+    }
+
+    /// True while a press is moving the content, not selecting (the window does not scroll at
+    /// the edges then).
+    pub fn panning(&self) -> bool {
+        self.pan.is_some()
+    }
+
+    /// True if a left press at (`x`, `y`) would move the content: on a page or picture (the
+    /// documents with Fill / Fit) bigger than the window, and not on a line of text.
+    pub fn pans_from(&mut self, x: i32, y: i32, measure: &dyn Measure) -> bool {
+        self.doc.view_key().is_some()
+            && self.can_pan()
+            && self.toggle.hit(x, y).is_none()
+            && !self.on_text(x, y, measure)
+    }
+
+    /// The content is bigger than the window, one way or the other.
+    fn can_pan(&self) -> bool {
+        self.extent.width > self.vp.width || self.extent.height > self.vp.height
+    }
+
+    /// True if window point (`x`, `y`) is on a line of selectable text.
+    fn on_text(&mut self, x: i32, y: i32, measure: &dyn Measure) -> bool {
+        if self.doc.selectable().kind() != Kind::Text {
+            return false;
+        }
+        let vp = Viewport { cells: None, ..self.vp };
+        if self.text_lines.as_ref().is_none_or(|(at, _)| *at != vp) {
+            let tvp = vp.text();
+            let frame = self.doc.view(&tvp, measure);
+            let lines = TextLayer::new(&frame, &tvp, measure).line_boxes();
+            self.text_lines = Some((vp, lines));
+        }
+        let pad = self.vp.px(4);
+        let lines = self.text_lines.as_ref().map(|(_, l)| l.as_slice()).unwrap_or_default();
+        lines.iter().any(|r| r.x - pad <= x && x < r.right() + pad && r.y <= y && y < r.bottom())
+    }
+
+    /// What the mouse looks like at window point (`x`, `y`), `ctrl` held or not.
+    pub fn pointer(&mut self, x: i32, y: i32, ctrl: bool, measure: &dyn Measure) -> Pointer {
+        if self.pan.is_some() {
+            Pointer::Grab
+        } else if self.over_toggle(x, y) {
+            Pointer::Arrow
+        } else if ctrl && self.can_pan() {
+            Pointer::Hand
+        } else if self.pans_from(x, y, measure) {
+            Pointer::Hand
+        } else if self.selects() == Kind::Text {
+            Pointer::Text
+        } else {
+            Pointer::Arrow
+        }
+    }
+
+    /// The mouse at (`x`, `y`) during a pan: the content follows it. True when it moved.
+    fn pan_to(&mut self, x: i32, y: i32) -> bool {
+        let Some(pan) = self.pan.as_mut() else { return false };
+        let (dx, dy) = (x - pan.from.0, y - pan.from.1);
+        if !pan.moving && dx.abs() <= self.drag_slop && dy.abs() <= self.drag_slop {
+            return false;
+        }
+        pan.moving = true;
+        let (sx, sy) = (pan.scroll.0.saturating_sub(dx), pan.scroll.1.saturating_sub(dy));
+        let next = self.vp.scrolled(sx, sy).clamped(self.extent);
+        std::mem::replace(&mut self.vp, next) != next
+    }
+
     /// The mouse moved to client point (`x`, `y`) with the button down, maybe outside the
-    /// window: the selection follows it, kept inside the window and above the tab strip.
-    /// True when the window repaints.
+    /// window: during a pan the content follows it; otherwise the selection does, kept inside
+    /// the window and above the tab strip. True when the window repaints.
     pub fn drag(&mut self, x: i32, y: i32, measure: &dyn Measure) -> bool {
+        if self.pan.is_some() {
+            return self.pan_to(x, y);
+        }
         if self.pressed_toggle {
             return false;
         }

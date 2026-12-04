@@ -3,9 +3,10 @@
 //!
 //! The file is read line by line rather than as one TOML document, so one bad line (a typo,
 //! a missing quote) only costs that value: it falls back to its default and is reported in
-//! [`Loaded::problems`], and every other value still applies. The Viewer writes the Preview's
-//! last placement back with [`with_window`], which edits only the `[window]` lines and keeps
-//! everything else the user wrote.
+//! [`Loaded::problems`], and every other value still applies. Writes are [`Edit`]s made in
+//! place ([`save_edits`]): the Helper saves a [`Change`] (a placement, a Fill/Fit choice, the
+//! tray's theme), the settings window saves what the user changed, and every other line,
+//! comments included, stays as the user wrote it.
 
 use std::{
     collections::BTreeSet,
@@ -14,6 +15,7 @@ use std::{
 };
 
 use crate::documents::{theme::Choice, OpenContext, ViewMode};
+use crate::file_managers::{self, spec, FileManager, Switches};
 use crate::hotkey::Hotkey;
 
 /// File types that can be switched off, by format name (see `documents::formats`), plus
@@ -148,13 +150,9 @@ pub struct Settings {
     pub autoplay: bool,
     /// The key that opens and closes a Preview.
     pub preview_key: Hotkey,
-    /// Preview from Everything's results (experimental, off unless asked).
-    pub everything: bool,
-    /// Preview from File Pilot through its copy-path keys and the clipboard (experimental,
-    /// off unless asked).
-    pub filepilot: bool,
-    /// Preview from One Commander the same way (experimental, off unless asked).
-    pub onecommander: bool,
+    /// The opt-in file managers switched on under `[apps]` (experimental, all off unless
+    /// asked): one key per [`crate::file_managers::Spec::setting`].
+    pub apps: Switches,
     /// Let Space through to File Pilot and One Commander too, after qlite acts on it.
     pub space_to_app: bool,
 }
@@ -172,12 +170,18 @@ impl Default for Settings {
             sandbox: true,
             autoplay: true,
             preview_key: Hotkey::default(),
-            everything: false,
-            filepilot: false,
-            onecommander: false,
+            apps: Switches::default(),
             space_to_app: false,
         }
     }
+}
+
+/// The values the Helper's keyboard hook and shell side go by: the preview key and `[apps]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HookKeys {
+    pub preview_key: Hotkey,
+    pub space_to_app: bool,
+    pub apps: Switches,
 }
 
 /// The settings, and what could not be read (each one fell back to its default).
@@ -217,10 +221,19 @@ impl Settings {
 
     /// The experimental file manager supports switched on, by name, for the notice.
     pub fn experimental_apps(&self) -> Vec<&'static str> {
-        [(self.everything, "Everything"), (self.filepilot, "File Pilot"), (self.onecommander, "One Commander")].iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect()
+        self.apps.opt_in_on().into_iter().map(|m| spec(m).name).collect()
     }
 
     /// Debug mode: asked for, or on because an experimental file manager support is.
+    /// What the Helper's keyboard hook goes by (see [`HookKeys`]).
+    pub fn keys(&self) -> HookKeys {
+        HookKeys {
+            preview_key: self.preview_key,
+            space_to_app: self.space_to_app,
+            apps: self.apps,
+        }
+    }
+
     pub fn debug_on(&self) -> bool {
         self.debug || !self.experimental_apps().is_empty()
     }
@@ -266,80 +279,27 @@ impl Settings {
                 continue;
             };
             let (key, value) = (key.trim(), value.trim());
-            match (section.as_str(), key) {
-                ("types", name) if TYPES.contains(&name) => match parse_bool(value) {
-                    Some(true) => {
-                        s.disabled.remove(name);
-                    }
-                    Some(false) => {
-                        s.disabled.insert(name.to_string());
-                    }
-                    None => bad(format!("types.{name} should be true or false, found {value:?}; using true")),
-                },
-                ("sheet", "max_rows") => match parse_count(value) {
-                    Some(v) => s.max_rows = v,
-                    None => bad(format!("sheet.max_rows should be a whole number above 0, found {value:?}; using 5000")),
-                },
-                ("sheet", "max_cols") => match parse_count(value) {
-                    Some(v) => s.max_cols = v,
-                    None => bad(format!("sheet.max_cols should be a whole number above 0, found {value:?}; using 60")),
-                },
-                ("debug", "enabled") => match parse_bool(value) {
-                    Some(v) => s.debug = v,
-                    None => bad(format!("debug.enabled should be true or false, found {value:?}; using false")),
-                },
-                ("security", "sandbox") => match parse_bool(value) {
-                    Some(v) => s.sandbox = v,
-                    None => bad(format!("security.sandbox should be true or false, found {value:?}; using true")),
-                },
-                ("media", "autoplay") => match parse_bool(value) {
-                    Some(v) => s.autoplay = v,
-                    None => bad(format!("media.autoplay should be true or false, found {value:?}; using true")),
-                },
-                ("apps", "everything") => match parse_bool(value) {
-                    Some(v) => s.everything = v,
-                    None => bad(format!("apps.everything should be true or false, found {value:?}; using false")),
-                },
-                ("apps", "filepilot") => match parse_bool(value) {
-                    Some(v) => s.filepilot = v,
-                    None => bad(format!("apps.filepilot should be true or false, found {value:?}; using false")),
-                },
-                ("apps", "onecommander") => match parse_bool(value) {
-                    Some(v) => s.onecommander = v,
-                    None => bad(format!("apps.onecommander should be true or false, found {value:?}; using false")),
-                },
-                ("apps", "space_to_app") => match parse_bool(value) {
-                    Some(v) => s.space_to_app = v,
-                    None => bad(format!("apps.space_to_app should be true or false, found {value:?}; using false")),
-                },
-                ("keys", "preview") => match Hotkey::parse(value.trim_matches('"')) {
-                    Ok(k) => s.preview_key = k,
-                    Err(why) => bad(format!("keys.preview: {why} (found {value:?}); using space")),
-                },
-                ("view", "theme") => match Choice::from_name(value.trim_matches('"')) {
-                    Some(c) => s.theme = c,
-                    None => bad(format!("view.theme should be \"system\", \"light\" or \"dark\", found {value:?}; using system")),
-                },
-                ("view", name) if VIEWS.iter().any(|(k, _)| *k == name) => {
-                    match ViewMode::from_name(value.trim_matches('"')) {
-                        Some(mode) => s.set_view_mode(name, mode),
-                        None => {
-                            let default = s.view_mode(name).name();
-                            bad(format!("view.{name} should be \"fill\" or \"fit\", found {value:?}; using {default}"))
-                        }
-                    }
-                }
-                ("window", k @ ("x" | "y" | "width" | "height")) => match value.parse::<i32>() {
-                    Ok(v) => match k {
+            if section == "window" && matches!(key, "x" | "y" | "width" | "height") {
+                match value.parse::<i32>() {
+                    Ok(v) => match key {
                         "x" => wx = Some(v),
                         "y" => wy = Some(v),
                         "width" => ww = Some(v),
                         _ => wh = Some(v),
                     },
-                    Err(_) => bad(format!("window.{k} should be a whole number, found {value:?}")),
-                },
-                (sec, key) => {
-                    let full = if sec.is_empty() { key.to_string() } else { format!("{sec}.{key}") };
+                    Err(_) => bad(format!("window.{key} should be a whole number, found {value:?}")),
+                }
+                continue;
+            }
+            match field(&section, key) {
+                Some(f) => {
+                    if let Err(why) = (f.read)(&mut s, key, value) {
+                        let default = (f.write)(&Settings::default(), key);
+                        bad(format!("{section}.{key} {why}, found {value:?}; using {}", default.trim_matches('"')));
+                    }
+                }
+                None => {
+                    let full = if section.is_empty() { key.to_string() } else { format!("{section}.{key}") };
                     bad(format!("unknown setting {full:?}, ignored"));
                 }
             }
@@ -353,6 +313,167 @@ impl Settings {
         }
         Loaded { settings: s, problems }
     }
+}
+
+/// One setting (or a family of them, like the file types) in the file: its section and keys,
+/// and how its value is read from and written to the file's text. Reading and every save go
+/// through this table, so a new setting is a field on [`Settings`], its default, a line in
+/// [`DEFAULT_FILE`] and one row here. The window placement is the one exception: its four
+/// values only count together.
+struct Field {
+    section: &'static str,
+    keys: Keys,
+    /// The value for `key` as the file writes it (strings quoted).
+    write: fn(&Settings, &str) -> String,
+    /// Takes the file's value for `key`; Err says what it should have been.
+    read: fn(&mut Settings, &str, &str) -> Result<(), String>,
+}
+
+#[derive(Clone, Copy)]
+enum Keys {
+    One(&'static str),
+    /// Every name in [`TYPES`].
+    Types,
+    /// Every key in [`VIEWS`].
+    Views,
+    /// Every opt-in file manager's switch ([`crate::file_managers::Spec::setting`]).
+    Apps,
+}
+
+impl Keys {
+    fn has(self, key: &str) -> bool {
+        match self {
+            Keys::One(k) => k == key,
+            Keys::Types => TYPES.contains(&key),
+            Keys::Views => VIEWS.iter().any(|(k, _)| *k == key),
+            Keys::Apps => FileManager::from_setting(key).is_some(),
+        }
+    }
+
+    fn each(self) -> Vec<&'static str> {
+        match self {
+            Keys::One(k) => vec![k],
+            Keys::Types => TYPES.to_vec(),
+            Keys::Views => VIEWS.iter().map(|(k, _)| *k).collect(),
+            Keys::Apps => file_managers::ALL.iter().filter_map(|m| spec(*m).setting).collect(),
+        }
+    }
+}
+
+fn want_bool(v: &str) -> Result<bool, String> {
+    parse_bool(v).ok_or_else(|| "should be true or false".to_string())
+}
+
+fn want_count(v: &str) -> Result<usize, String> {
+    parse_count(v).ok_or_else(|| "should be a whole number above 0".to_string())
+}
+
+fn quoted(v: &str) -> String {
+    format!("\"{v}\"")
+}
+
+/// A true/false setting held in one field of [`Settings`].
+macro_rules! flag {
+    ($section:literal, $key:literal, $field:ident) => {
+        Field {
+            section: $section,
+            keys: Keys::One($key),
+            write: |s, _| s.$field.to_string(),
+            read: |s, _, v| {
+                s.$field = want_bool(v)?;
+                Ok(())
+            },
+        }
+    };
+}
+
+/// Every setting, in the order [`DEFAULT_FILE`] lists them.
+const FIELDS: &[Field] = &[
+    Field {
+        section: "types",
+        keys: Keys::Types,
+        write: |s, k| (!s.disabled.contains(k)).to_string(),
+        read: |s, k, v| {
+            if want_bool(v)? {
+                s.disabled.remove(k);
+            } else {
+                s.disabled.insert(k.to_string());
+            }
+            Ok(())
+        },
+    },
+    Field {
+        section: "sheet",
+        keys: Keys::One("max_rows"),
+        write: |s, _| s.max_rows.to_string(),
+        read: |s, _, v| {
+            s.max_rows = want_count(v)?;
+            Ok(())
+        },
+    },
+    Field {
+        section: "sheet",
+        keys: Keys::One("max_cols"),
+        write: |s, _| s.max_cols.to_string(),
+        read: |s, _, v| {
+            s.max_cols = want_count(v)?;
+            Ok(())
+        },
+    },
+    Field {
+        section: "view",
+        keys: Keys::One("theme"),
+        write: |s, _| quoted(s.theme.name()),
+        read: |s, _, v| {
+            s.theme = Choice::from_name(v.trim_matches('"')).ok_or_else(|| "should be \"system\", \"light\" or \"dark\"".to_string())?;
+            Ok(())
+        },
+    },
+    Field {
+        section: "view",
+        keys: Keys::Views,
+        write: |s, k| quoted(s.view_mode(k).name()),
+        read: |s, k, v| {
+            let mode = ViewMode::from_name(v.trim_matches('"')).ok_or_else(|| "should be \"fill\" or \"fit\"".to_string())?;
+            s.set_view_mode(k, mode);
+            Ok(())
+        },
+    },
+    flag!("media", "autoplay", autoplay),
+    Field {
+        section: "keys",
+        keys: Keys::One("preview"),
+        write: |s, _| quoted(&s.preview_key.name()),
+        read: |s, _, v| {
+            s.preview_key = Hotkey::parse(v.trim_matches('"')).map_err(|why| format!("can't be used: {why}"))?;
+            Ok(())
+        },
+    },
+    Field {
+        section: "apps",
+        keys: Keys::Apps,
+        write: |s, k| FileManager::from_setting(k).is_some_and(|m| s.apps.on(m)).to_string(),
+        read: |s, k, v| {
+            if let Some(m) = FileManager::from_setting(k) {
+                s.apps.set(m, want_bool(v)?);
+            }
+            Ok(())
+        },
+    },
+    flag!("apps", "space_to_app", space_to_app),
+    flag!("debug", "enabled", debug),
+    flag!("security", "sandbox", sandbox),
+];
+
+/// The row for `section.key`, if qlite knows that setting.
+fn field(section: &str, key: &str) -> Option<&'static Field> {
+    FIELDS.iter().find(|f| f.section == section && f.keys.has(key))
+}
+
+/// Every setting the table knows, as `(section, key)`, in file order. The window placement
+/// isn't included.
+pub fn known_keys() -> Vec<(&'static str, &'static str)> {
+    FIELDS.iter().flat_map(|f| f.keys.each().into_iter().map(move |k| (f.section, k))).collect()
 }
 
 /// The settings file: `settings.toml` beside qlite.exe if there is one (portable use, say
@@ -412,8 +533,93 @@ pub fn load_or_create(path: &Path) -> Loaded {
     }
 }
 
+/// One value to write into the settings file, as the file holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Edit {
+    /// Sets `section.key` to `value` (already in the file's form: strings quoted).
+    Set { section: &'static str, key: &'static str, value: String },
+    /// Drops the Preview's remembered placement, so the next one opens beside Explorer.
+    ForgetWindow,
+}
+
+/// What it takes to turn `before` into `after`: one [`Edit`] per value that differs, and
+/// nothing for the rest. The settings window passes what it loaded and what its controls
+/// show, so only what the user changed is written, and whatever the file has gained since
+/// (a placement a Preview saved, a theme picked from the tray) stays.
+pub fn edits(before: &Settings, after: &Settings) -> Vec<Edit> {
+    let mut out = Vec::new();
+    for f in FIELDS {
+        for key in f.keys.each() {
+            let now = (f.write)(after, key);
+            if (f.write)(before, key) != now {
+                out.push(Edit::Set { section: f.section, key, value: now });
+            }
+        }
+    }
+    if before.window != after.window {
+        match after.window {
+            Some(rect) => out.extend(window_edits(rect)),
+            None => out.push(Edit::ForgetWindow),
+        }
+    }
+    out
+}
+
+fn window_edits(rect: WindowRect) -> Vec<Edit> {
+    [("x", rect.x), ("y", rect.y), ("width", rect.width), ("height", rect.height)]
+        .into_iter()
+        .map(|(key, v)| Edit::Set { section: "window", key, value: v.to_string() })
+        .collect()
+}
+
+/// `text` with `edits` made. Each value already in the file changes where it stands, keeping
+/// its comment; a missing one goes under its section's header (a missing section is added at
+/// the end). Every other line, comments included, is kept as the user wrote it.
+pub fn apply_edits(text: &str, edits: &[Edit]) -> String {
+    let mut sections: Vec<(&str, Vec<(&str, String)>)> = Vec::new();
+    let mut forget = false;
+    for e in edits {
+        match e {
+            Edit::Set { section, key, value } => match sections.iter_mut().find(|(s, _)| s == section) {
+                Some((_, values)) => values.push((key, value.clone())),
+                None => sections.push((section, vec![(key, value.clone())])),
+            },
+            Edit::ForgetWindow => forget = true,
+        }
+    }
+    let mut out = text.to_string();
+    for (section, values) in &sections {
+        out = with_values(&out, section, values);
+    }
+    if forget {
+        out = without_window(&out);
+    }
+    out
+}
+
+/// Makes `edits` in the settings file, read fresh (a missing file starts from
+/// [`DEFAULT_FILE`]). No edits, no write. The new text replaces the file in one step, so a
+/// reader never sees half of it. Two writers (the Helper and the settings window) must not
+/// run this at the same moment; on Windows they take the session's settings lock around it.
+pub fn save_edits(path: &Path, edits: &[Edit]) -> std::io::Result<()> {
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == ErrorKind::NotFound => DEFAULT_FILE.to_string(),
+        Err(e) => return Err(e),
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    replace_file(path, &apply_edits(text, edits))
+}
+
+/// The session-wide named mutex that the Helper and the settings window hold around
+/// [`save_edits`].
+pub const SETTINGS_LOCK: &str = "Local\\qlite-settings";
+
 /// One thing qlite writes back to the settings file by itself (everything else is the
-/// user's). Every write goes through [`save`].
+/// user's, through the settings window). Every one goes through [`save`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     /// Where the live Preview was when it closed.
@@ -425,26 +631,24 @@ pub enum Change {
 }
 
 impl Change {
+    /// The edits that make this change.
+    pub fn edits(&self) -> Vec<Edit> {
+        match *self {
+            Change::Window(rect) => window_edits(rect),
+            Change::View(key, mode) => vec![Edit::Set { section: "view", key, value: quoted(mode.name()) }],
+            Change::Theme(choice) => vec![Edit::Set { section: "view", key: "theme", value: quoted(choice.name()) }],
+        }
+    }
+
     /// `text` with this change made, every other line kept as the user wrote it.
     pub fn apply(&self, text: &str) -> String {
-        match *self {
-            Change::Window(rect) => with_window(text, rect),
-            Change::View(key, mode) => with_view(text, key, mode),
-            Change::Theme(choice) => with_theme(text, choice),
-        }
+        apply_edits(text, &self.edits())
     }
 }
 
-/// Makes `change` in the settings file, keeping everything else in it. A missing file starts
-/// from [`DEFAULT_FILE`]. The new text replaces the file in one step, so a reader (or another
-/// writer) never sees half of it.
+/// Makes `change` in the settings file, keeping everything else in it (see [`save_edits`]).
 pub fn save(path: &Path, change: &Change) -> std::io::Result<()> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == ErrorKind::NotFound => DEFAULT_FILE.to_string(),
-        Err(e) => return Err(e),
-    };
-    replace_file(path, &change.apply(&text))
+    save_edits(path, &change.edits())
 }
 
 /// Writes `text` to `settings.toml.new` beside `path` and renames it over `path`. If the
@@ -463,105 +667,17 @@ fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
 /// `text` with its `[window]` placement replaced by `rect`. Every other line, comments
 /// included, is kept as the user wrote it; a missing `[window]` section is added at the end.
 pub fn with_window(text: &str, rect: WindowRect) -> String {
-    let values = [("x", rect.x.to_string()), ("y", rect.y.to_string()), ("width", rect.width.to_string()), ("height", rect.height.to_string())];
-    with_values(text, "window", &values)
+    Change::Window(rect).apply(text)
 }
 
 /// `text` with `[view]`'s `theme` set to `choice`, every other line kept as the user wrote it.
 pub fn with_theme(text: &str, choice: Choice) -> String {
-    with_values(text, "view", &[("theme", format!("\"{}\"", choice.name()))])
+    Change::Theme(choice).apply(text)
 }
 
 /// `text` with `[view]`'s `key` set to `mode`, every other line kept as the user wrote it.
-pub fn with_view(text: &str, key: &str, mode: ViewMode) -> String {
-    with_values(text, "view", &[(key, format!("\"{}\"", mode.name()))])
-}
-
-/// `text` with every value in `new` that differs from what `text` says written in, the way
-/// the settings window saves: each changed value is set where it stands (as [`with_values`]
-/// does), unchanged lines and every comment are kept as the user wrote them, and a `new`
-/// with no window placement drops the `[window]` lines (the next Preview opens beside
-/// Explorer). Values `text` can't read count as their defaults, so a typo the window
-/// didn't touch stays for the user to see.
-pub fn rewrite(text: &str, new: &Settings) -> String {
-    let old = Settings::parse(text).settings;
-    let mut out = text.to_string();
-    let types: Vec<(&str, String)> = TYPES
-        .iter()
-        .filter(|t| old.disabled.contains(**t) != new.disabled.contains(**t))
-        .map(|t| (*t, (!new.disabled.contains(*t)).to_string()))
-        .collect();
-    if !types.is_empty() {
-        out = with_values(&out, "types", &types);
-    }
-    let mut sheet = Vec::new();
-    if old.max_rows != new.max_rows {
-        sheet.push(("max_rows", new.max_rows.to_string()));
-    }
-    if old.max_cols != new.max_cols {
-        sheet.push(("max_cols", new.max_cols.to_string()));
-    }
-    if !sheet.is_empty() {
-        out = with_values(&out, "sheet", &sheet);
-    }
-    let mut view = Vec::new();
-    if old.theme != new.theme {
-        view.push(("theme", format!("\"{}\"", new.theme.name())));
-    }
-    for (key, _) in VIEWS {
-        if old.view_mode(key) != new.view_mode(key) {
-            view.push((*key, format!("\"{}\"", new.view_mode(key).name())));
-        }
-    }
-    if !view.is_empty() {
-        out = with_values(&out, "view", &view);
-    }
-    if old.preview_key != new.preview_key {
-        out = with_values(&out, "keys", &[("preview", format!("\"{}\"", new.preview_key.name()))]);
-    }
-    let apps: Vec<(&str, String)> = [
-        ("everything", old.everything, new.everything),
-        ("filepilot", old.filepilot, new.filepilot),
-        ("onecommander", old.onecommander, new.onecommander),
-        ("space_to_app", old.space_to_app, new.space_to_app),
-    ]
-    .iter()
-    .filter(|(_, was, now)| was != now)
-    .map(|(k, _, now)| (*k, now.to_string()))
-    .collect();
-    if !apps.is_empty() {
-        out = with_values(&out, "apps", &apps);
-    }
-    if old.autoplay != new.autoplay {
-        out = with_values(&out, "media", &[("autoplay", new.autoplay.to_string())]);
-    }
-    if old.debug != new.debug {
-        out = with_values(&out, "debug", &[("enabled", new.debug.to_string())]);
-    }
-    if old.sandbox != new.sandbox {
-        out = with_values(&out, "security", &[("sandbox", new.sandbox.to_string())]);
-    }
-    match new.window {
-        Some(rect) if old.window != new.window => out = with_window(&out, rect),
-        None if old.window.is_some() => out = without_window(&out),
-        _ => {}
-    }
-    out
-}
-
-/// Writes [`rewrite`]'s result over the settings file (read fresh, so a placement a Preview
-/// saved a moment ago is kept unless `new` drops it), replacing it in one step as [`save`]
-/// does. Only the settings window calls this, as the user: unlike a [`Change`], what it
-/// writes (the sandbox switch, say) is never taken from a Viewer, so it doesn't go through
-/// the Helper. It tells the Helper to read the file again afterwards.
-pub fn save_all(path: &Path, new: &Settings) -> std::io::Result<()> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == ErrorKind::NotFound => DEFAULT_FILE.to_string(),
-        Err(e) => return Err(e),
-    };
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    replace_file(path, &rewrite(text, new))
+pub fn with_view(text: &str, key: &'static str, mode: ViewMode) -> String {
+    Change::View(key, mode).apply(text)
 }
 
 /// `text` without the `[window]` placement values; the section and its comments stay.

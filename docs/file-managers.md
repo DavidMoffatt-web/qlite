@@ -79,8 +79,9 @@ well. You have two ways to change that:
 - **Let Space through as well:** set `space_to_app = true` under `[apps]`. qlite still opens its
   preview, and the app's own Space action runs too.
 - **Give qlite its own key:** set `preview` under `[keys]`, for example `preview = "ctrl+q"` or
-  `"shift+enter"`. Space is then left to the app, and the key you chose opens and closes
-  qlite's preview everywhere, including Explorer.
+  `"f3"`. Space is then left to the app, and the key you chose opens and closes
+  qlite's preview everywhere, including Explorer. Keys the preview already uses (P, F, F5,
+  Ctrl+A, Ctrl+C, and Enter, which plays and pauses audio and video) can't be chosen.
 
 ## Other file managers (Total Commander, SpeedCommander, XYplorer, Directory Opus and others)
 

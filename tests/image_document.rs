@@ -333,3 +333,55 @@ fn a_tile_of_a_turned_photo_comes_from_the_matching_stored_pixels() {
         }
     }
 }
+
+#[test]
+fn zooming_into_a_picture_decodes_only_the_tiles_on_screen_at_the_zoomed_size() {
+    let rendered = Rc::new(RefCell::new(Vec::new()));
+    let mut doc = image::document(Box::new(TiledSource { size: sz(4000, 3000), rendered: rendered.clone() }));
+    // Fitted, 1067 x 800 in a 1200 x 800 window; zoomed 3 times: about 3200 x 2400.
+    let vp = fitted(Viewport::new(1200, 800)).zoomed(3.0);
+    let f = doc.view(&vp, &FixedMeasure);
+    assert_eq!(f.extent, sz(3201, 2400), "scrolls both ways");
+    let rects = bitmap_rects(&f);
+    assert!(!rects.is_empty());
+    assert!(rects.iter().all(|r| r.x < 1200 && r.y < 800 && r.right() > 0 && r.bottom() > 0), "{rects:?}");
+    let pixels: i32 = rendered.borrow().iter().map(|t| t.w * t.h).sum();
+    assert!(pixels < 3 * 1200 * 800, "about a window's worth decoded, not the whole picture: {pixels}");
+
+    // Scrolled to the bottom-right corner: tiles from there.
+    rendered.borrow_mut().clear();
+    doc.view(&vp.scrolled(2000, 1600), &FixedMeasure);
+    assert!(rendered.borrow().iter().all(|t| t.right() > 2000 && t.bottom() > 1600), "{:?}", rendered.borrow());
+}
+
+#[test]
+fn zooming_out_shrinks_the_fitted_picture() {
+    let (mut doc, decodes) = fake(4000, 3000);
+    let f = doc.view(&Viewport::new(1200, 800).zoomed(0.5), &FixedMeasure);
+    assert_eq!(f.extent, sz(1200, 800));
+    assert_eq!(bitmap_rects(&f), vec![Rect::new(333, 200, 534, 400)]);
+    assert_eq!(decodes.borrow().len(), 1);
+}
+
+#[test]
+fn zooming_a_photo_without_tiles_enlarges_the_fitted_pixels_on_screen_only() {
+    // A HEIC photo from the decoder process: decoded once at window size, never again.
+    let (mut doc, decodes) = fake(4000, 3000);
+    let vp = filled(Viewport::new(1200, 800)).zoomed(2.0);
+    let f = doc.view(&vp, &FixedMeasure);
+    assert_eq!(f.extent, sz(2134, 1600));
+    let bitmaps: Vec<_> = f
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Bitmap { rect, bitmap } => Some((*rect, bitmap.width, bitmap.height)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bitmaps.len(), 1);
+    let (rect, w, h) = bitmaps[0];
+    assert!(w <= 1200 / 2 + 2 && h <= 800 / 2 + 2 && w < 1067, "only the part on screen: {w} x {h}");
+    assert!(rect.x <= 0 && rect.y <= 0 && rect.right() >= 1200 && rect.bottom() >= 800, "{rect:?}");
+    doc.view(&vp.scrolled(900, 800), &FixedMeasure);
+    assert_eq!(*decodes.borrow(), vec![sz(1200, 800)], "no bigger decode");
+}

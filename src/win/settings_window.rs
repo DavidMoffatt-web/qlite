@@ -3,7 +3,7 @@
 //!
 //! It runs as a short-lived process of its own, so the resident Helper's memory is the same
 //! whether or not anyone ever opens it. It reads the file, shows it in four tabs, and on OK
-//! or Apply writes only the values that changed, in place (`qlite::settings::save_all`),
+//! or Apply writes only the values the user changed, in place (`qlite::settings::save_edits`),
 //! keeping every comment and line the user wrote. Then it asks the Helper to read the file
 //! again (`qlite::handover::RELOAD_SETTINGS`), so nothing needs a restart.
 //!
@@ -14,6 +14,7 @@
 use std::{cell::RefCell, path::PathBuf};
 
 use qlite::documents::{theme::Choice, ViewMode};
+use qlite::file_managers::{self, spec, FileManager};
 use qlite::handover::RELOAD_SETTINGS;
 use qlite::helper::{startup_command, Modifiers, ISSUES_URL};
 use qlite::hotkey::Hotkey;
@@ -108,11 +109,10 @@ const TYPE_LABELS: [(&str, &str); 20] = [
 
 const VIEW_LABELS: [(&str, &str); 4] = [("pdf", "PDFs"), ("pptx", "PowerPoint"), ("tiff", "TIFF scans, faxes"), ("image", "Pictures")];
 
-const APP_LABELS: [(&str, &str); 3] = [
-    ("Everything (voidtools)", "Space, the arrow keys and clicks in its results."),
-    ("File Pilot", "qlite presses Ctrl+Shift+C to read the path, then puts your clipboard back."),
-    ("One Commander", "The same way as File Pilot. Space only; the arrows don't follow."),
-];
+/// The opt-in file managers, in the order their checkboxes (from [`ID_APP`]) are listed.
+fn opt_in_apps() -> impl Iterator<Item = FileManager> {
+    file_managers::ALL.iter().copied().filter(|m| spec(*m).setting.is_some())
+}
 
 const KEY_HINT: &str = "Click the box, then press a key such as Ctrl+Space or F3.";
 const KEY_LISTENING: &str = "Press the key or combination you want (Tab leaves the box).";
@@ -132,7 +132,9 @@ struct Placed {
 
 struct State {
     path: Option<PathBuf>,
-    /// The settings as last read or saved; what OK and Apply compare against.
+    /// What the controls started from (as read at open, then as last applied). OK and Apply
+    /// save only what differs from it, so a value the file gained meanwhile (a placement a
+    /// Preview saved, a theme picked from the tray) is never written back over.
     saved: Settings,
     startup_saved: bool,
     /// The key in the key box.
@@ -421,14 +423,19 @@ unsafe fn build(hinst: HINSTANCE) {
         ISSUES_URL.trim_start_matches("https://")
     );
     label(apps, &warning, (10, 8, 450, 48));
-    group(apps, "Space in other file managers", (8, 64, 452, 196));
-    for (i, (name, what)) in APP_LABELS.iter().enumerate() {
+    let count = opt_in_apps().count() as i32;
+    debug_assert!(ID_APP + count <= ID_SPACE, "room for every app's checkbox id");
+    let group_h = 28 + count * 56;
+    group(apps, "Space in other file managers", (8, 64, 452, group_h));
+    for (i, m) in opt_in_apps().enumerate() {
         let y = 90 + i as i32 * 56;
-        check(apps, ID_APP + i as i32, name, (22, y, 420, 22));
-        note(apps, -1, what, (40, y + 24, 410, 30));
+        check(apps, ID_APP + i as i32, spec(m).label, (22, y, 420, 22));
+        note(apps, -1, spec(m).note, (40, y + 24, 410, 30));
     }
-    check(apps, ID_SPACE, "Let Space reach File Pilot or One Commander too", (10, 272, 440, 22));
-    note(apps, -1, "Off keeps their own side panel or preview from opening next to qlite's.", (28, 296, 420, 30));
+    let keepers: Vec<&str> = opt_in_apps().filter(|m| spec(*m).keeps_space).map(|m| spec(m).name).collect();
+    let space_y = 64 + group_h + 12;
+    check(apps, ID_SPACE, &format!("Let Space reach {} too", keepers.join(" or ")), (10, space_y, 440, 22));
+    note(apps, -1, "Off keeps their own side panel or preview from opening next to qlite's.", (28, space_y + 24, 420, 30));
 
     // Advanced.
     group(advanced, "Spreadsheets and CSV", (8, 6, 452, 64));
@@ -526,8 +533,8 @@ fn fill() {
     for (i, (name, _)) in TYPE_LABELS.iter().enumerate() {
         set_check(ID_TYPE + i as i32, !saved.disabled.contains(*name));
     }
-    for (i, on) in [saved.everything, saved.filepilot, saved.onecommander].iter().enumerate() {
-        set_check(ID_APP + i as i32, *on);
+    for (i, m) in opt_in_apps().enumerate() {
+        set_check(ID_APP + i as i32, saved.apps.on(m));
     }
     set_check(ID_SPACE, saved.space_to_app);
     set_check(ID_AUTOPLAY, saved.autoplay);
@@ -544,8 +551,8 @@ fn fill() {
 /// The parts that follow other controls: debug mode while a file manager is on, the Space
 /// switch, the sandbox and window notes.
 fn refresh() {
-    let any_app = (0..3).any(|i| checked(ID_APP + i));
-    let copy_path = checked(ID_APP + 1) || checked(ID_APP + 2);
+    let any_app = opt_in_apps().enumerate().any(|(i, _)| checked(ID_APP + i as i32));
+    let copy_path = opt_in_apps().enumerate().any(|(i, m)| spec(m).keeps_space && checked(ID_APP + i as i32));
     let debug = with(|s| s.debug).unwrap_or(false);
     set_check(ID_DEBUG, debug || any_app);
     enable(ID_DEBUG, !any_app);
@@ -628,9 +635,9 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
         }
     }
     debug_assert!(TYPE_LABELS.iter().all(|(n, _)| TYPES.contains(n)));
-    s.everything = checked(ID_APP);
-    s.filepilot = checked(ID_APP + 1);
-    s.onecommander = checked(ID_APP + 2);
+    for (i, m) in opt_in_apps().enumerate() {
+        s.apps.set(m, checked(ID_APP + i as i32));
+    }
     s.space_to_app = checked(ID_SPACE);
     s.autoplay = checked(ID_AUTOPLAY);
     s.sandbox = checked(ID_SANDBOX);
@@ -649,9 +656,10 @@ fn apply() -> bool {
             return false;
         }
     };
-    let Some((path, startup_was)) = with(|s| (s.path.clone(), s.startup_saved)) else { return false };
+    let Some((path, startup_was, before)) = with(|s| (s.path.clone(), s.startup_saved, s.saved.clone())) else { return false };
     if let Some(path) = &path {
-        if let Err(e) = qlite::settings::save_all(path, &new) {
+        let edits = qlite::settings::edits(&before, &new);
+        if let Err(e) = super::settings_save::locked(|| qlite::settings::save_edits(path, &edits)) {
             message(main, &format!("qlite couldn't save {}:\n{e}", path.display()));
             return false;
         }
@@ -664,11 +672,12 @@ fn apply() -> bool {
         instance::send(helper, RELOAD_SETTINGS, None);
     }
     theme::title_bar(main, theme::resolve(new.theme));
-    // What the file says now (a Preview may have saved its placement meanwhile).
+    // The controls are the new starting point. The placement is whatever the file says now
+    // (a Preview may have saved one meanwhile), so the Forget button follows it.
     let now = super::load_settings().settings;
     with(|s| {
         s.window = now.window;
-        s.saved = now;
+        s.saved = Settings { window: now.window, ..new };
         s.startup_saved = startup;
     });
     refresh();

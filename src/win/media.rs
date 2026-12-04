@@ -20,7 +20,7 @@ use std::{
 };
 
 use qlite::documents::{
-    media::{MediaInfo, PlayState, Player},
+    media::{Caps, Engine, Event, MediaInfo, Speed, Step},
     Bitmap,
 };
 use windows::{
@@ -93,9 +93,27 @@ fn reason(e: &windows::core::Error) -> String {
     }
 }
 
-pub fn open(path: &Path, autoplay: bool) -> Result<Box<dyn Player>, String> {
+pub fn open(path: &Path) -> Result<Box<dyn Engine>, String> {
     let mf = mf()?;
-    unsafe { MfPlayer::open(mf, path, autoplay) }.map(|p| Box::new(p) as Box<dyn Player>).map_err(|e| reason(&e))
+    // The last file's decoders and audio device are let go before this one takes its own.
+    wait_closed();
+    unsafe { MfEngine::open(mf, path) }.map(|p| Box::new(p) as Box<dyn Engine>).map_err(|e| reason(&e))
+}
+
+/// How long opening a file, or leaving the Viewer, waits for the last file to close.
+const CLOSE_LIMIT: Duration = Duration::from_millis(500);
+
+/// Signalled once the last file dropped has closed and let go of everything.
+static CLOSING: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
+
+/// Waits (briefly) for the last file dropped to finish closing. Closing runs in the
+/// background, so letting a preview go never waits; the next file, or the Viewer's exit,
+/// does instead.
+pub fn wait_closed() {
+    let closing = CLOSING.lock().unwrap().take();
+    if let Some(rx) = closing {
+        let _ = rx.recv_timeout(CLOSE_LIMIT);
+    }
 }
 
 /// The negotiated shape of the video frames: width, height and the distance from one row to
@@ -113,22 +131,17 @@ struct Shared {
 }
 
 struct Inner {
-    state: PlayState,
+    /// The session's news, for the transport to take.
+    events: Vec<Event>,
+    /// The speed last asked for, reported when the session says it changed.
+    speed: Speed,
     shape: Option<Shape>,
     frame: Option<Arc<Bitmap>>,
-    /// A video opened without autoplay runs at rate 0, which shows its first frame and holds.
-    scrubbing: bool,
-    /// Muted for tests (`QLITE_MUTE`): the session starts only once the sound is off.
-    start_muted: bool,
 }
 
 impl Shared {
-    fn set(&self, state: PlayState) {
-        let mut s = self.state.lock().unwrap();
-        // A failure stays on show.
-        if !matches!(s.state, PlayState::Failed(_)) {
-            s.state = if s.scrubbing && state == PlayState::Playing { PlayState::Paused } else { state };
-        }
+    fn event(&self, e: Event) {
+        self.state.lock().unwrap().events.push(e);
     }
 
     /// A frame from the grabber: copied upright into a bitmap the window can paint.
@@ -200,23 +213,25 @@ impl IMFSampleGrabberSinkCallback_Impl for Grabber_Impl {
 struct Free<T>(T);
 unsafe impl<T> Send for Free<T> {}
 
-struct MfPlayer {
+/// The Media Session for one file, taking the transport's steps one at a time. The rules for
+/// which step comes next are `qlite::documents::media::Transport`'s.
+struct MfEngine {
     session: IMFMediaSession,
-    source: IMFMediaSource,
     rate: Option<IMFRateControl>,
     clock: Option<IMFPresentationClock>,
     shared: Arc<Shared>,
     info: MediaInfo,
-    /// Signalled by the event thread once the session has closed.
-    closed: mpsc::Receiver<()>,
+    caps: Caps,
+    /// Signalled by the event thread once the session has closed and everything is let go.
+    closed: Option<mpsc::Receiver<()>>,
 }
 
 const PKEY_TITLE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xf29f85e0_4ff9_1068_ab91_08002b27b3d9), pid: 2 };
 const PKEY_MUSIC_ARTIST: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x56a3372e_ce9c_11d2_9f0e_006097c686f6), pid: 2 };
 const PKEY_MUSIC_ALBUM: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x56a3372e_ce9c_11d2_9f0e_006097c686f6), pid: 4 };
 
-impl MfPlayer {
-    unsafe fn open(mf: &'static Mf, path: &Path, autoplay: bool) -> windows::core::Result<MfPlayer> {
+impl MfEngine {
+    unsafe fn open(mf: &'static Mf, path: &Path) -> windows::core::Result<MfEngine> {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_LITE)?;
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -225,17 +240,17 @@ impl MfPlayer {
         let mut object: Option<IUnknown> = None;
         resolver.CreateObjectFromURL(PCWSTR(wide.as_ptr()), MF_RESOLUTION_MEDIASOURCE.0 as u32 | MF_RESOLUTION_READ.0 as u32, None, &mut kind, &mut object)?;
         let source: IMFMediaSource = object.ok_or_else(|| windows::core::Error::from(MF_E_UNSUPPORTED_BYTESTREAM_TYPE))?.cast()?;
-        let built = Self::build(mf, &source, autoplay);
+        let built = Self::build(mf, &source);
         if built.is_err() {
             let _ = source.Shutdown();
         }
         built
     }
 
-    unsafe fn build(mf: &'static Mf, source: &IMFMediaSource, autoplay: bool) -> windows::core::Result<MfPlayer> {
+    unsafe fn build(mf: &'static Mf, source: &IMFMediaSource) -> windows::core::Result<MfEngine> {
         let pd = source.CreatePresentationDescriptor()?;
         let duration = pd.GetUINT64(&MF_PD_DURATION).ok().map(|d| Duration::from_nanos(d.saturating_mul(100)));
-        let shared = Arc::new(Shared { state: Mutex::new(Inner { state: PlayState::Opening, shape: None, frame: None, scrubbing: false, start_muted: false }) });
+        let shared = Arc::new(Shared { state: Mutex::new(Inner { events: Vec::new(), speed: Speed::Normal, shape: None, frame: None }) });
         let topology: IMFTopology = out(|p| (mf.create_topology)(p))?;
         let (mut audio, mut video) = (false, false);
         for i in 0..pd.GetStreamDescriptorCount()? {
@@ -302,41 +317,37 @@ impl MfPlayer {
         let session: IMFMediaSession = out(|p| (mf.create_session)(std::ptr::null_mut(), p))?;
         session.SetTopology(0, &topology)?;
         let (tx, closed) = mpsc::channel();
-        let events = Free(session.clone());
+        let events = Free((session.clone(), source.clone()));
         let thread_shared = shared.clone();
         std::thread::spawn(move || {
-            let session = events;
-            pump(&session.0, &thread_shared);
+            let moved = events;
+            let (session, source) = moved.0;
+            pump(&session, &thread_shared);
+            // Closed (or shut down): let go of the decoders and the audio device here, off
+            // the window's thread.
+            let _ = source.Shutdown();
+            let _ = session.Shutdown();
+            let _ = MFShutdown();
             let _ = tx.send(());
         });
 
         let info = MediaInfo { duration, ..tags(mf, source) };
         let rate: Option<IMFRateControl> = service(mf, &session, &MF_RATE_CONTROL_SERVICE).ok();
-        let player = MfPlayer { session, source: source.clone(), rate, clock: None, shared, info, closed };
-        if autoplay && muted() {
-            // A file with no sound has nothing to mute.
-            if audio {
-                player.shared.state.lock().unwrap().start_muted = true;
-            } else {
-                player.session.Start(&GUID::zeroed(), &PROPVARIANT::new())?;
-            }
-        } else if autoplay {
-            player.session.Start(&GUID::zeroed(), &PROPVARIANT::new())?;
-        } else if video && player.rate.as_ref().is_some_and(|r| r.SetRate(false, 0.0).is_ok()) {
-            // Rate 0 shows the first frame and holds it.
-            player.shared.state.lock().unwrap().scrubbing = true;
-            player.session.Start(&GUID::zeroed(), &PROPVARIANT::new())?;
-        } else {
-            player.shared.set(PlayState::Paused);
-        }
-        Ok(player)
+        // Speed 0 shows one frame and holds it: how a paused video shows where it is.
+        let still = video
+            && rate.is_some()
+            && service::<IMFRateSupport>(mf, &session, &MF_RATE_CONTROL_SERVICE)
+                .is_ok_and(|r| r.IsRateSupported(false, 0.0, std::ptr::null_mut()).is_ok());
+        // A file with no sound has nothing to mute.
+        let caps = Caps { scrub: still, mute_first: audio && muted() };
+        Ok(MfEngine { session, rate, clock: None, shared, info, caps, closed: Some(closed) })
     }
 
-    fn clock(&mut self) -> Option<&IMFPresentationClock> {
+    /// The session's clock, kept once it exists (after the first start).
+    fn cache_clock(&mut self) {
         if self.clock.is_none() {
             self.clock = unsafe { self.session.GetClock().ok().and_then(|c| c.cast().ok()) };
         }
-        self.clock.as_ref()
     }
 }
 
@@ -349,31 +360,33 @@ fn pump(session: &IMFMediaSession, shared: &Shared) {
         if kind == MESessionClosed.0 {
             return;
         }
-        if status.is_err() {
-            shared.state.lock().unwrap().state = PlayState::Failed(reason(&status.into()));
+        let e = if status.is_err() {
+            Event::Failed(reason(&status.into()))
         } else if kind == MESessionTopologyStatus.0 {
             let ready = unsafe { event.GetUINT32(&MF_EVENT_TOPOLOGY_STATUS) }.ok() == Some(MF_TOPOSTATUS_READY.0 as u32);
-            if ready {
-                let start_muted = {
-                    let mut s = shared.state.lock().unwrap();
-                    if let Some(shape) = unsafe { negotiated(session) } {
-                        s.shape = Some(shape);
-                    }
-                    std::mem::take(&mut s.start_muted)
-                };
-                if start_muted {
-                    unsafe { start_without_sound(session) };
-                }
+            if !ready {
+                continue;
             }
+            if let Some(shape) = unsafe { negotiated(session) } {
+                shared.state.lock().unwrap().shape = Some(shape);
+            }
+            Event::Ready
         } else if kind == MESessionStarted.0 {
-            shared.set(PlayState::Playing);
-        } else if kind == MESessionPaused.0 || kind == MESessionStopped.0 {
-            shared.set(PlayState::Paused);
+            Event::Started
+        } else if kind == MESessionPaused.0 {
+            Event::Paused
+        } else if kind == MESessionStopped.0 {
+            Event::Stopped
+        } else if kind == MESessionScrubSampleComplete.0 {
+            Event::ScrubDone
+        } else if kind == MESessionRateChanged.0 {
+            Event::SpeedChanged(shared.state.lock().unwrap().speed)
         } else if kind == MESessionEnded.0 {
-            shared.set(PlayState::Ended);
+            Event::Ended
         } else {
             continue;
-        }
+        };
+        shared.event(e);
         super::platform::wake();
     }
 }
@@ -381,16 +394,6 @@ fn pump(session: &IMFMediaSession, shared: &Shared) {
 /// `QLITE_MUTE` set: play with the sound off, for testing on a machine someone is using.
 fn muted() -> bool {
     std::env::var_os("QLITE_MUTE").is_some()
-}
-
-/// Mutes the session's audio, then starts it. If muting fails it doesn't start, so nothing
-/// is ever heard in a muted test.
-unsafe fn start_without_sound(session: &IMFMediaSession) {
-    let Ok(mf) = mf() else { return };
-    let volume = service::<IMFSimpleAudioVolume>(mf, session, &MR_POLICY_VOLUME_SERVICE);
-    if volume.is_ok_and(|v| v.SetMute(true).is_ok()) {
-        let _ = session.Start(&GUID::zeroed(), &PROPVARIANT::new());
-    }
 }
 
 /// A video type's picture size: its display aperture where it has one (the decoder's frame
@@ -439,20 +442,17 @@ unsafe fn tags(mf: &Mf, source: &IMFMediaSource) -> MediaInfo {
     MediaInfo { duration: None, title: get(&PKEY_TITLE), artist: get(&PKEY_MUSIC_ARTIST), album: get(&PKEY_MUSIC_ALBUM) }
 }
 
-impl Player for MfPlayer {
+impl Engine for MfEngine {
     fn info(&self) -> MediaInfo {
         self.info.clone()
     }
 
-    fn state(&self) -> PlayState {
-        self.shared.state.lock().unwrap().state.clone()
+    fn caps(&self) -> Caps {
+        self.caps
     }
 
-    fn position(&self) -> Duration {
-        if self.state() == PlayState::Ended {
-            return self.info.duration.unwrap_or_default();
-        }
-        // `clock` caches the clock, which needs `&mut`; reading it fresh is just as cheap.
+    fn clock(&self) -> Duration {
+        // The cached clock is filled in by `run`; before that, read it fresh.
         let clock: Option<IMFPresentationClock> =
             self.clock.clone().or_else(|| unsafe { self.session.GetClock().ok().and_then(|c| c.cast().ok()) });
         let t = clock.and_then(|c| unsafe { c.GetTime() }.ok()).unwrap_or(0);
@@ -463,50 +463,53 @@ impl Player for MfPlayer {
         self.shared.state.lock().unwrap().frame.clone()
     }
 
-    fn play(&mut self) {
-        let scrubbing = std::mem::take(&mut self.shared.state.lock().unwrap().scrubbing);
-        unsafe {
-            if scrubbing {
-                if let Some(r) = &self.rate {
-                    let _ = r.SetRate(false, 1.0);
+    fn events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.shared.state.lock().unwrap().events)
+    }
+
+    fn run(&mut self, step: Step) -> Result<(), String> {
+        let done = unsafe {
+            match step {
+                Step::Start(at) => {
+                    let at = match at {
+                        Some(to) => PROPVARIANT::from((to.as_nanos() / 100).min(i64::MAX as u128) as i64),
+                        None => PROPVARIANT::new(),
+                    };
+                    let started = self.session.Start(&GUID::zeroed(), &at);
+                    self.cache_clock();
+                    started
                 }
-                self.shared.set(PlayState::Playing);
-            } else {
-                let _ = self.session.Start(&GUID::zeroed(), &PROPVARIANT::new());
+                Step::Pause => self.session.Pause(),
+                Step::Speed(speed) => match &self.rate {
+                    Some(r) => {
+                        self.shared.state.lock().unwrap().speed = speed;
+                        r.SetRate(false, if speed == Speed::Still { 0.0 } else { 1.0 })
+                    }
+                    None => Err(MF_E_UNSUPPORTED_RATE.into()),
+                },
+                Step::Mute => match mf() {
+                    Ok(mf) => service::<IMFSimpleAudioVolume>(mf, &self.session, &MR_POLICY_VOLUME_SERVICE).and_then(|v| v.SetMute(true)),
+                    Err(_) => Err(MF_E_SHUTDOWN.into()),
+                },
             }
-        }
-        let _ = self.clock();
-    }
-
-    fn pause(&mut self) {
-        unsafe {
-            let _ = self.session.Pause();
-        }
-    }
-
-    fn seek(&mut self, to: Duration) {
-        let hns = (to.as_nanos() / 100).min(i64::MAX as u128) as i64;
-        let paused = self.state() != PlayState::Playing;
-        unsafe {
-            let _ = self.session.Start(&GUID::zeroed(), &PROPVARIANT::from(hns));
-            if paused {
-                let _ = self.session.Pause();
-            }
-        }
+        };
+        done.map_err(|e| match step {
+            Step::Mute => "Muted test mode (QLITE_MUTE): the sound couldn't be turned off, so it doesn't play".to_string(),
+            _ => reason(&e),
+        })
     }
 }
 
-impl Drop for MfPlayer {
+impl Drop for MfEngine {
     fn drop(&mut self) {
+        // Closing is asynchronous; the event thread lets everything go once it's done (see
+        // `build`). Nothing here waits for it: the next file does (see `wait_closed`).
         unsafe {
-            // Close is asynchronous: wait (briefly) for it, so the decoders and the audio
-            // device are let go before the next file opens.
-            if self.session.Close().is_ok() {
-                let _ = self.closed.recv_timeout(Duration::from_millis(500));
+            if self.session.Close().is_err() {
+                // No closed event will come: shutting down ends the event thread's wait.
+                let _ = self.session.Shutdown();
             }
-            let _ = self.source.Shutdown();
-            let _ = self.session.Shutdown();
-            let _ = MFShutdown();
         }
+        *CLOSING.lock().unwrap() = self.closed.take();
     }
 }

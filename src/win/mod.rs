@@ -2,6 +2,8 @@
 
 pub mod debug;
 mod copy_path;
+mod cursor;
+mod file_managers;
 mod gdiplus;
 mod heif_mf;
 mod helper;
@@ -61,7 +63,9 @@ pub fn run(role: Role) {
             windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         );
     }
-    // Debug mode: `--debug`, or `[debug] enabled = true` in the settings file.
+    // Read once per process: a Viewer keeps this copy (Fill/Fit and theme changes are sent
+    // to it), so no hand-over reads the file again. Debug mode is `--debug`, or
+    // `[debug] enabled = true` in the file.
     let settings = load_settings().settings;
     // `--toggle` comes from another file manager's custom command: experimental, so logged.
     let toggled = matches!(&role, Role::Viewer(args) if args.toggle);
@@ -89,7 +93,7 @@ pub fn run(role: Role) {
             if settings.sandbox {
                 sandbox::viewer(job);
             }
-            viewer::run(args)
+            viewer::run(args, settings)
         }
         Role::Settings => settings_window::run(),
         Role::DecodePhoto(_) => {}

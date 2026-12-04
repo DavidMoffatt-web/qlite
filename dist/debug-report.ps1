@@ -6,6 +6,7 @@
 #     working set and private bytes, against the budget
 #   - keys the Helper saw and why it ignored the ones it did
 #   - selection lookups, Viewer starts and exits (crashes), panics
+#   - Space to Preview: where the time went between the key press and the first pixel
 #   - the Helper's private bytes over time (heartbeat, once a minute)
 param(
   [string]$Log = $(Join-Path $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "qlite" } else { "." }) "qlite-debug.log"),
@@ -82,6 +83,55 @@ if ($sel) {
   $ms = $sel.lookup_ms | ForEach-Object { [double]$_ } | Sort-Object
   Write-Host ("Selection lookups: {0}, median {1:N1} ms, worst {2:N1} ms" -f $ms.Count, $ms[[int][math]::Floor($ms.Count / 2)], $ms[-1])
   $sel | Group-Object result | ForEach-Object { Write-Host ("  {0}: {1}" -f $_.Name, $_.Count) }
+  Write-Host ""
+}
+
+# --- Space to Preview --------------------------------------------------------------------------
+# Each Space the Helper took, followed to the paint it led to. Waited: in Windows' input queue
+# before the hook ran (older logs have no waited_ms). Queue: hook to the worker starting the
+# lookup. Lookup: asking Explorer or the dialog. Start: lookup done until a new Viewer logged
+# its start (process start, plus its first read of the settings file). ToPixel: the Viewer's
+# own time to first pixel, or swap to paint. Total: key in Windows' queue to pixel.
+$spaces = @()
+# File order is write order, so each process's steps stay in sequence.
+$ordered = @($rows)
+for ($i = 0; $i -lt $ordered.Count; $i++) {
+  $k = $ordered[$i]
+  if (-not ($k.event -eq 'key' -and $k.key -eq 'Space' -and $k.check -eq "wanted")) { continue }
+  $s = $null; $how = $null; $first = $null; $vstart = $null
+  for ($j = $i + 1; $j -lt $ordered.Count; $j++) {
+    $r = $ordered[$j]
+    if ($r.event -eq 'key' -and $r.key -eq 'Space') { break }
+    if (-not $s) { if ($r.event -eq 'selection') { $s = $r }; continue }
+    if (-not $how) {
+      if ($r.event -in 'viewer_spawn', 'handover') { $how = $r }
+      continue
+    }
+    if ($how.event -eq 'viewer_spawn') {
+      if ($r.pid -eq $how.viewer_pid -and $r.event -eq 'start') { $vstart = $r }
+      if ($r.pid -eq $how.viewer_pid -and $r.event -eq 'first_paint') { $first = $r; break }
+    } elseif ($r.event -eq 'swap_paint') { $first = $r; break }
+  }
+  if (-not ($s -and $how -and $first)) { continue }
+  $waited = if ($null -ne $k.waited_ms) { [double]$k.waited_ms } else { 0 }
+  $spaces += [pscustomobject]@{
+    Time    = When $k.t
+    How     = if ($how.event -eq 'viewer_spawn') { 'new Viewer' } else { 'handed over' }
+    Waited  = $waited
+    Queue   = [math]::Round(($s.t - $k.t) - $s.lookup_ms, 1)
+    Lookup  = [math]::Round($s.lookup_ms, 1)
+    Start   = if ($vstart) { [math]::Round($vstart.t - $s.t, 1) } else { 0 }
+    ToPixel = if ($how.event -eq 'viewer_spawn') { $first.ttfp_ms } else { $first.swap_to_paint_ms }
+    Total   = [math]::Round(($first.t - $k.t) + $waited, 1)
+  }
+}
+if ($spaces) {
+  Write-Host "Space to Preview (ms; Total includes Waited)"
+  $spaces | Format-Table -AutoSize
+  foreach ($col in 'Waited', 'Queue', 'Lookup', 'Start', 'ToPixel', 'Total') {
+    $v = @($spaces | ForEach-Object { [double]$_.$col } | Sort-Object)
+    Write-Host ("  {0,-8} median {1,7:N1}   worst {2,7:N1}" -f $col, $v[[int][math]::Floor($v.Count / 2)], $v[-1])
+  }
   Write-Host ""
 }
 

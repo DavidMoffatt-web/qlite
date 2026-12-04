@@ -184,20 +184,23 @@ mod hook {
     //! The keyboard hook's cheap check: which key presses reach the Helper at all.
 
     use qlite::handover::VIEWER_WINDOW_CLASS;
+    use qlite::file_managers::{by_class, Switches};
     use qlite::helper::{hook_wants, Focus, Key, Modifiers};
 
     const NONE: Modifiers = Modifiers { ctrl: false, shift: false, alt: false, win: false };
 
-    fn focus(foreground: &'static str, focused: &'static str) -> Focus<'static> {
-        Focus { foreground_class: foreground, focus_class: focused }
+    /// The focus as the Win32 side reports it for a window found by its class.
+    fn focus(foreground: &str, focused: &str) -> Focus {
+        Focus::inside(by_class(foreground, Switches::default()), focused, || false)
     }
 
-    const EXPLORER_ITEMS: Focus<'static> = Focus { foreground_class: "CabinetWClass", focus_class: "DirectUIHWND" };
-    const DESKTOP_ICONS: Focus<'static> = Focus { foreground_class: "Progman", focus_class: "SysListView32" };
+    fn explorer_items() -> Focus {
+        focus("CabinetWClass", "DirectUIHWND")
+    }
 
     #[test]
     fn space_and_escape_in_an_explorer_items_view_or_on_the_desktop_reach_the_helper() {
-        for f in [EXPLORER_ITEMS, DESKTOP_ICONS, focus("WorkerW", "SysListView32"), focus("ExploreWClass", "DirectUIHWND")] {
+        for f in [explorer_items(), focus("Progman", "SysListView32"), focus("WorkerW", "SysListView32"), focus("ExploreWClass", "DirectUIHWND")] {
             assert!(hook_wants(Key::Space, NONE, f), "{f:?}");
             assert!(hook_wants(Key::Escape, NONE, f), "{f:?}");
         }
@@ -251,7 +254,7 @@ mod hook {
             Modifiers { alt: true, ..NONE },
             Modifiers { win: true, ..NONE },
         ] {
-            assert!(!hook_wants(Key::Space, m, EXPLORER_ITEMS), "{m:?}");
+            assert!(!hook_wants(Key::Space, m, explorer_items()), "{m:?}");
         }
     }
 }
@@ -463,15 +466,20 @@ fn a_pinned_preview_does_not_follow_clicks() {
     assert_eq!(h.handle(Event::Key(Key::Click)), vec![]);
 }
 
+/// The focus as the Win32 side reports it for a window found by its class.
+fn shell_focus(foreground: &str, focused: &str) -> qlite::helper::Focus {
+    qlite::helper::Focus::inside(qlite::file_managers::by_class(foreground, Default::default()), focused, || false)
+}
+
 #[test]
 fn the_hook_takes_clicks_only_in_an_items_view() {
-    use qlite::helper::{hook_check, Focus, HookCheck, Modifiers};
+    use qlite::helper::{hook_check, HookCheck, Modifiers};
     let none = Modifiers::default();
-    let items = Focus { foreground_class: "CabinetWClass", focus_class: "DirectUIHWND" };
-    let tree = Focus { foreground_class: "CabinetWClass", focus_class: "SysTreeView32" };
-    let desktop = Focus { foreground_class: "Progman", focus_class: "SysListView32" };
-    let dialog = Focus { foreground_class: "#32770", focus_class: "DirectUIHWND" };
-    let preview = Focus { foreground_class: "qlite_window", focus_class: "qlite_window" };
+    let items = shell_focus("CabinetWClass", "DirectUIHWND");
+    let tree = shell_focus("CabinetWClass", "SysTreeView32");
+    let desktop = shell_focus("Progman", "SysListView32");
+    let dialog = shell_focus("#32770", "DirectUIHWND");
+    let preview = shell_focus("qlite_window", "qlite_window");
     assert_eq!(hook_check(Key::Click, none, items), HookCheck::Wanted);
     assert_eq!(hook_check(Key::Click, none, desktop), HookCheck::Wanted);
     assert_eq!(hook_check(Key::Click, none, dialog), HookCheck::Wanted);
@@ -483,27 +491,35 @@ fn the_hook_takes_clicks_only_in_an_items_view() {
 
 #[test]
 fn everything_previews_from_its_result_list_only() {
-    use qlite::helper::{foreground_class, hook_wants, Focus, Key, Modifiers, EVERYTHING_RESULTS};
+    use qlite::file_managers::{by_class, FileManager, Switches};
+    use qlite::helper::{hook_wants, Focus, Key, Modifiers};
     const NONE: Modifiers = Modifiers { ctrl: false, shift: false, alt: false, win: false };
-    assert_eq!(foreground_class("EVERYTHING_(1.5a)"), "EVERYTHING");
-    assert_eq!(foreground_class("CabinetWClass"), "CabinetWClass");
-    let list = Focus { foreground_class: foreground_class("EVERYTHING_(1.5a)"), focus_class: EVERYTHING_RESULTS };
-    let search = Focus { foreground_class: "EVERYTHING", focus_class: "Edit" };
+    let mut on = Switches::default();
+    on.set(FileManager::Everything, true);
+    let everything = by_class("EVERYTHING_(1.5a)", on);
+    // The hidden "result list has the focus" window is there.
+    let list = Focus::inside(everything, "EVERYTHING_LISTVIEW", || true);
+    let search = Focus::inside(everything, "Edit", || false);
     for key in [Key::Space, Key::Arrow, Key::Click, Key::Escape] {
         assert!(hook_wants(key, NONE, list), "{key:?}");
     }
     assert!(!hook_wants(Key::Space, NONE, search), "typing a space in the search box");
     assert!(!hook_wants(Key::Escape, NONE, search));
-    // With the setting off the Win32 side passes Everything's own class, which is no browser.
-    assert!(!hook_wants(Key::Space, NONE, Focus { foreground_class: "EVERYTHING_(1.5a)", focus_class: EVERYTHING_RESULTS }));
+    // With the setting off Everything is no file manager.
+    let off = Focus::inside(by_class("EVERYTHING_(1.5a)", Switches::default()), "EVERYTHING_LISTVIEW", || true);
+    assert!(!hook_wants(Key::Space, NONE, off));
 }
 
 #[test]
 fn file_pilot_previews_on_space_only_and_never_while_typing() {
-    use qlite::helper::{hook_wants, Focus, Key, Modifiers, COPY_PATH_CLASS, COPY_PATH_ITEMS};
+    use qlite::file_managers::{by_exe, FileManager, Switches};
+    use qlite::helper::{hook_wants, Focus, Key, Modifiers};
     const NONE: Modifiers = Modifiers { ctrl: false, shift: false, alt: false, win: false };
-    let list = Focus { foreground_class: COPY_PATH_CLASS, focus_class: COPY_PATH_ITEMS };
-    let typing = Focus { foreground_class: COPY_PATH_CLASS, focus_class: "Edit" };
+    let mut on = Switches::default();
+    on.set(FileManager::FilePilot, true);
+    let pilot = by_exe("FPilot.exe", on);
+    let list = Focus::inside(pilot, "x", || false);
+    let typing = Focus::inside(pilot, "x", || true);
     assert!(hook_wants(Key::Space, NONE, list));
     assert!(hook_wants(Key::Escape, NONE, list));
     // Each read borrows the clipboard: arrows and clicks don't follow the selection here.
@@ -511,8 +527,9 @@ fn file_pilot_previews_on_space_only_and_never_while_typing() {
     assert!(!hook_wants(Key::Click, NONE, list));
     assert!(!hook_wants(Key::Space, NONE, typing));
     assert!(!hook_wants(Key::Escape, NONE, typing));
-    // Without the setting the Win32 side reports File Pilot's real class, which is no browser.
-    assert!(!hook_wants(Key::Space, NONE, Focus { foreground_class: "FilePilotWindowClass", focus_class: "x" }));
+    // Without the setting File Pilot is no file manager.
+    let off = Focus::inside(by_exe("FPilot.exe", Switches::default()), "x", || false);
+    assert!(!hook_wants(Key::Space, NONE, off));
 }
 
 #[test]
@@ -522,7 +539,9 @@ fn an_experimental_file_manager_says_so_once_with_where_to_report() {
     let mut h = Helper::default();
     let loaded = Settings::parse("[apps]\neverything = true\n");
     let actions = h.handle(Event::SettingsLoaded(loaded.clone()));
-    match actions.as_slice() {
+    // The hook and debug mode change too (see `reload`): only the notices matter here.
+    let notices: Vec<_> = actions.into_iter().filter(|a| matches!(a, Action::Notice(_))).collect();
+    match notices.as_slice() {
         [Action::Notice(text)] => {
             assert!(text.contains("Everything") && text.contains("experimental") && text.contains(ISSUES_URL), "{text}");
             assert!(!text.contains("File Pilot"));
@@ -535,25 +554,112 @@ fn an_experimental_file_manager_says_so_once_with_where_to_report() {
 
 #[test]
 fn space_is_kept_from_copy_path_apps_and_for_a_picked_key_only() {
-    use qlite::helper::{keep_from_app, Focus, Key, COPY_PATH_CLASS, COPY_PATH_ITEMS};
-    let explorer = Focus { foreground_class: "CabinetWClass", focus_class: "DirectUIHWND" };
-    let pilot = Focus { foreground_class: COPY_PATH_CLASS, focus_class: COPY_PATH_ITEMS };
+    use qlite::file_managers::{FileManager, FocusOn};
+    use qlite::helper::{keep_from_app, Focus, Key};
+    let explorer = shell_focus("CabinetWClass", "DirectUIHWND");
+    for app in [FileManager::FilePilot, FileManager::OneCommander] {
+        let pilot = Focus { manager: Some(app), on: FocusOn::Items };
+        assert!(keep_from_app(Key::Space, true, false, pilot), "{app:?}'s own Space action stays shut");
+        assert!(!keep_from_app(Key::Space, true, true, pilot), "unless space_to_app lets it through");
+        assert!(keep_from_app(Key::Space, false, true, pilot), "a picked key stays qlite's either way");
+        assert!(!keep_from_app(Key::Escape, true, false, pilot));
+    }
     assert!(!keep_from_app(Key::Space, true, false, explorer), "plain Space reaches Explorer as before");
     assert!(keep_from_app(Key::Space, false, false, explorer), "a picked key is qlite's");
-    assert!(keep_from_app(Key::Space, true, false, pilot), "File Pilot's own Space panel stays shut");
-    assert!(!keep_from_app(Key::Space, true, true, pilot), "unless space_to_app lets it through");
-    assert!(keep_from_app(Key::Space, false, true, pilot), "a picked key stays qlite's either way");
-    assert!(!keep_from_app(Key::Escape, true, false, pilot));
     assert!(!keep_from_app(Key::Arrow, false, false, explorer));
 }
 
 #[test]
-fn a_viewers_settings_change_is_saved_in_the_order_asked() {
+fn a_viewers_settings_change_is_saved_in_the_order_asked_and_fill_fit_reaches_the_previews() {
     use qlite::documents::ViewMode;
     use qlite::settings::{Change, WindowRect};
     let mut h = Helper::new();
     let view = Change::View("pdf", ViewMode::Fit);
     let place = Change::Window(WindowRect { x: 1, y: 2, width: 300, height: 400 });
-    assert_eq!(h.handle(Event::SaveSetting(view.clone())), vec![Action::SaveSetting(view)]);
+    assert_eq!(h.handle(Event::SaveSetting(view.clone())), vec![Action::SaveSetting(view), Action::PushView("pdf", ViewMode::Fit)]);
     assert_eq!(h.handle(Event::SaveSetting(place.clone())), vec![Action::SaveSetting(place)]);
+}
+
+mod reload {
+    //! A settings reload applies exactly what changed since the settings the Helper last had.
+
+    use qlite::documents::theme::Choice;
+    use qlite::helper::{Action, Event, Helper, TrayCommand};
+    use qlite::hotkey::Hotkey;
+    use qlite::settings::Settings;
+
+    fn load(h: &mut Helper, text: &str) -> Vec<Action> {
+        h.handle(Event::SettingsLoaded(Settings::parse(text)))
+    }
+
+    fn key(name: &str) -> Hotkey {
+        Hotkey::parse(name).unwrap()
+    }
+
+    #[test]
+    fn the_same_file_again_changes_nothing() {
+        let mut h = Helper::new();
+        let text = "[keys]\npreview = \"ctrl+space\"\n[view]\ntheme = \"dark\"\n[debug]\nenabled = true\n";
+        assert!(!load(&mut h, text).is_empty());
+        assert_eq!(load(&mut h, text), vec![]);
+    }
+
+    #[test]
+    fn a_new_preview_key_reaches_the_hook_and_the_open_previews() {
+        let mut h = Helper::new();
+        let actions = load(&mut h, "[keys]\npreview = \"ctrl+space\"\n");
+        let keys = Settings::parse("[keys]\npreview = \"ctrl+space\"\n").settings.keys();
+        assert_eq!(actions, vec![Action::ApplyKeys(keys), Action::SendPreviewKey(key("ctrl+space"))]);
+        // Back to Space: both again.
+        let actions = load(&mut h, "");
+        assert_eq!(actions, vec![Action::ApplyKeys(Settings::default().keys()), Action::SendPreviewKey(Hotkey::default())]);
+    }
+
+    #[test]
+    fn other_app_switches_reach_the_hook_but_not_the_previews() {
+        let mut h = Helper::new();
+        let actions = load(&mut h, "[apps]\nspace_to_app = true\n");
+        assert_eq!(actions, vec![Action::ApplyKeys(Settings::parse("[apps]\nspace_to_app = true\n").settings.keys())]);
+    }
+
+    #[test]
+    fn a_new_theme_is_shown_once_without_saving_it_again() {
+        let mut h = Helper::new();
+        assert_eq!(load(&mut h, "[view]\ntheme = \"dark\"\n"), vec![Action::ShowTheme(Choice::Dark)]);
+        assert_eq!(load(&mut h, "[view]\ntheme = \"dark\"\n"), vec![]);
+    }
+
+    #[test]
+    fn a_theme_picked_in_the_tray_is_not_shown_twice_when_the_file_is_read_again() {
+        let mut h = Helper::new();
+        assert_eq!(h.handle(Event::Tray(TrayCommand::Theme(Choice::Light))), vec![Action::SetTheme(Choice::Light)]);
+        assert_eq!(load(&mut h, "[view]\ntheme = \"light\"\n"), vec![]);
+    }
+
+    #[test]
+    fn debug_mode_follows_the_file() {
+        let mut h = Helper::new();
+        assert_eq!(load(&mut h, "[debug]\nenabled = true\n"), vec![Action::SetDebug(true)]);
+        assert_eq!(load(&mut h, "[debug]\nenabled = false\n"), vec![Action::SetDebug(false)]);
+    }
+
+    #[test]
+    fn what_each_preview_reads_when_it_opens_needs_nothing() {
+        let mut h = Helper::new();
+        let text = "[sheet]\nmax_rows = 100\n[media]\nautoplay = false\n[security]\nsandbox = false\n\
+                    [types]\nsheet = false\n[window]\nx = 10\ny = 10\nwidth = 800\nheight = 600\n";
+        assert_eq!(load(&mut h, text), vec![]);
+    }
+
+    #[test]
+    fn several_changes_come_in_one_reload_in_a_fixed_order() {
+        let mut h = Helper::new();
+        let text = "[keys]\npreview = \"f2\"\n[view]\ntheme = \"dark\"\n[debug]\nenabled = true\n";
+        let actions = load(&mut h, text);
+        let keys = Settings::parse(text).settings.keys();
+        assert_eq!(
+            actions,
+            vec![Action::ApplyKeys(keys), Action::SendPreviewKey(key("f2")), Action::SetDebug(true), Action::ShowTheme(Choice::Dark)]
+        );
+    }
 }

@@ -2,13 +2,14 @@
 
 mod support;
 
+use qlite::file_managers::{by_class, Switches};
 use qlite::helper::{hook_wants, Focus, Key, Modifiers};
 
 const NONE: Modifiers = Modifiers { ctrl: false, shift: false, alt: false, win: false };
 
 /// Every common file dialog, old or new style, is a `#32770` top-level window.
-fn in_dialog(focused: &'static str) -> Focus<'static> {
-    Focus { foreground_class: "#32770", focus_class: focused }
+fn in_dialog(focused: &'static str) -> Focus {
+    Focus::inside(by_class("#32770", Switches::default()), focused, || false)
 }
 
 #[test]

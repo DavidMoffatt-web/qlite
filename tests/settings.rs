@@ -4,7 +4,13 @@ mod support;
 
 use qlite::documents::{theme::Choice, ViewMode};
 use qlite::hotkey::Hotkey;
-use qlite::settings::{load_or_create, rewrite, save, save_all, with_window, Change, Settings, WindowRect, DEFAULT_FILE};
+use qlite::settings::{apply_edits, edits, known_keys, load_or_create, save, save_edits, with_window, Change, Edit, Settings, WindowRect, DEFAULT_FILE};
+
+/// What the settings window used to do in one step: write whatever in `new` differs from
+/// what `text` says.
+fn rewrite(text: &str, new: &Settings) -> String {
+    apply_edits(text, &edits(&Settings::parse(text).settings, new))
+}
 use support::TempDir;
 
 const LEFT: WindowRect = WindowRect { x: 120, y: -40, width: 900, height: 700 };
@@ -263,7 +269,7 @@ fn the_preview_key_is_space_unless_the_file_names_another() {
     assert_eq!(s.settings.preview_key, Hotkey { vk: vk::SPACE, mods: ctrl });
 
     // A key qlite can't use falls back to Space and says why.
-    for bad in ["\"escape\"", "\"ctrl+\"", "\"p\"", "\"ctrl+c\"", "\"delete\"", "\"up\"", "\"a+b\"", "\"ctrl+ctrl+q\""] {
+    for bad in ["\"escape\"", "\"ctrl+\"", "\"p\"", "\"ctrl+c\"", "\"delete\"", "\"up\"", "\"a+b\"", "\"ctrl+ctrl+q\"", "\"enter\""] {
         let s = Settings::parse(&format!("[keys]\npreview = {bad}\n"));
         assert!(s.settings.preview_key.is_plain_space(), "{bad}");
         assert_eq!(s.problems.len(), 1, "{bad}: {:?}", s.problems);
@@ -271,10 +277,18 @@ fn the_preview_key_is_space_unless_the_file_names_another() {
 }
 
 #[test]
-fn file_pilot_is_off_unless_asked_for() {
-    assert!(!Settings::default().filepilot);
-    let s = Settings::parse("[apps]\nfilepilot = true\n");
-    assert!(s.problems.is_empty() && s.settings.filepilot);
+fn file_managers_are_off_unless_asked_for() {
+    use qlite::file_managers::FileManager;
+    for (key, app) in [("everything", FileManager::Everything), ("filepilot", FileManager::FilePilot), ("onecommander", FileManager::OneCommander)] {
+        assert!(!Settings::default().apps.on(app), "{key}");
+        let s = Settings::parse(&format!("[apps]\n{key} = true\n"));
+        assert!(s.problems.is_empty() && s.settings.apps.on(app), "{key}");
+        assert_eq!(s.settings.apps.opt_in_on(), vec![app], "{key} switches on only itself");
+        let bad = Settings::parse(&format!("[apps]\n{key} = maybe\n"));
+        assert_eq!(bad.problems, vec![format!("line 2: apps.{key} should be true or false, found \"maybe\"; using false")]);
+    }
+    let all = Settings::parse("[apps]\neverything = true\nfilepilot = true\nonecommander = true\n").settings;
+    assert_eq!(all.experimental_apps(), ["Everything", "File Pilot", "One Commander"]);
 }
 
 #[test]
@@ -294,7 +308,8 @@ fn an_experimental_file_manager_turns_on_debug_mode() {
     assert!(s.debug_on() && !s.debug, "debug follows the apps without changing [debug]");
 }
 
-// The settings window saves through `rewrite`: only what changed is written, in place.
+// The settings window saves the edits between what it loaded and what its controls show:
+// only what changed is written, in place.
 
 #[test]
 fn the_window_saving_unchanged_settings_leaves_the_file_byte_for_byte() {
@@ -328,12 +343,14 @@ fn the_window_adds_keys_and_apps_sections_an_older_file_lacks() {
     let old = "[types]\npdf = true\n";
     let mut s = Settings::parse(old).settings;
     s.preview_key = Hotkey::parse("ctrl+space").unwrap();
-    s.filepilot = true;
+    s.apps.set(qlite::file_managers::FileManager::FilePilot, true);
     let out = rewrite(old, &s);
     let back = Settings::parse(&out);
     assert!(back.problems.is_empty(), "{:?}", back.problems);
     assert_eq!(back.settings, s);
     assert!(out.contains("[keys]\npreview = \"ctrl+space\""), "{out}");
+    assert!(out.contains("filepilot = true"), "{out}");
+    assert!(!out.contains("everything"), "only changed apps are written: {out}");
 }
 
 #[test]
@@ -348,18 +365,109 @@ fn forgetting_the_window_position_drops_only_the_placement_lines() {
 }
 
 #[test]
-fn save_all_keeps_a_placement_a_preview_saved_while_the_window_was_open() {
-    let dir = TempDir::new("settings_save_all");
+fn the_window_keeps_a_placement_a_preview_saved_while_it_was_open() {
+    let dir = TempDir::new("settings_window_placement");
     let path = dir.path().join("settings.toml");
     let opened = load_or_create(&path).settings;
+    // A Preview closes while the window is open.
     save(&path, &Change::Window(LEFT)).unwrap();
-    let mut s = opened.clone();
-    s.window = Settings::parse(&std::fs::read_to_string(&path).unwrap()).settings.window;
-    s.max_rows = 123;
-    save_all(&path, &s).unwrap();
+    // The window's controls start from what it loaded, and the user changes one value.
+    let mut shown = opened.clone();
+    shown.max_rows = 123;
+    save_edits(&path, &edits(&opened, &shown)).unwrap();
     let back = load_or_create(&path).settings;
     assert_eq!(back.window, Some(LEFT));
     assert_eq!(back.max_rows, 123);
+}
+
+#[test]
+fn the_window_keeps_a_theme_and_fill_fit_chosen_while_it_was_open() {
+    let dir = TempDir::new("settings_window_theme");
+    let path = dir.path().join("settings.toml");
+    let opened = load_or_create(&path).settings;
+    save(&path, &Change::Theme(Choice::Dark)).unwrap();
+    save(&path, &Change::View("pdf", ViewMode::Fit)).unwrap();
+    let mut shown = opened.clone();
+    shown.sandbox = false;
+    save_edits(&path, &edits(&opened, &shown)).unwrap();
+    let back = load_or_create(&path).settings;
+    assert_eq!(back.theme, Choice::Dark);
+    assert_eq!(back.view_mode("pdf"), ViewMode::Fit);
+    assert!(!back.sandbox);
+}
+
+#[test]
+fn forget_in_the_window_drops_a_placement_even_one_saved_since() {
+    let dir = TempDir::new("settings_window_forget");
+    let path = dir.path().join("settings.toml");
+    std::fs::write(&path, with_window(DEFAULT_FILE, LEFT)).unwrap();
+    let opened = load_or_create(&path).settings;
+    save(&path, &Change::Window(WindowRect { x: 1, y: 2, width: 300, height: 200 })).unwrap();
+    let mut shown = opened.clone();
+    shown.window = None;
+    assert_eq!(edits(&opened, &shown), vec![Edit::ForgetWindow]);
+    save_edits(&path, &edits(&opened, &shown)).unwrap();
+    assert_eq!(load_or_create(&path).settings.window, None);
+}
+
+#[test]
+fn the_window_untouched_writes_nothing() {
+    let dir = TempDir::new("settings_window_nothing");
+    let path = dir.path().join("settings.toml");
+    let opened = load_or_create(&path).settings;
+    save(&path, &Change::Theme(Choice::Light)).unwrap();
+    let before = std::fs::read_to_string(&path).unwrap();
+    assert!(edits(&opened, &opened).is_empty());
+    save_edits(&path, &[]).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
+fn every_setting_the_table_knows_is_in_the_default_file() {
+    let loaded = Settings::parse(DEFAULT_FILE);
+    assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+    let mut section = "";
+    let mut seen = Vec::new();
+    for line in DEFAULT_FILE.lines() {
+        let line = line.split('#').next().unwrap().trim();
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name;
+        } else if let Some((k, _)) = line.split_once('=') {
+            seen.push((section.to_string(), k.trim().to_string()));
+        }
+    }
+    let known: Vec<(String, String)> = known_keys().into_iter().map(|(s, k)| (s.to_string(), k.to_string())).collect();
+    assert_eq!(seen, known, "DEFAULT_FILE lists every setting once, in table order");
+}
+
+#[test]
+fn every_setting_round_trips_through_its_edit() {
+    let mut s = Settings {
+        disabled: qlite::settings::TYPES.iter().map(|t| t.to_string()).collect(),
+        max_rows: 7,
+        max_cols: 8,
+        theme: Choice::Dark,
+        ..Settings::default()
+    };
+    for (key, mode) in qlite::settings::VIEWS {
+        s.set_view_mode(key, if *mode == ViewMode::Fill { ViewMode::Fit } else { ViewMode::Fill });
+    }
+    s.autoplay = false;
+    s.preview_key = Hotkey::parse("alt+q").unwrap();
+    for app in qlite::file_managers::ALL {
+        s.apps.set(*app, true);
+    }
+    s.space_to_app = true;
+    s.debug = true;
+    s.sandbox = false;
+    s.window = Some(LEFT);
+    let all = edits(&Settings::default(), &s);
+    assert_eq!(all.len(), known_keys().len() + 4, "one edit per setting, four for the placement");
+    let out = apply_edits(DEFAULT_FILE, &all);
+    let back = Settings::parse(&out);
+    assert!(back.problems.is_empty(), "{:?}", back.problems);
+    assert_eq!(back.settings, s);
+    assert_eq!(out.lines().count(), DEFAULT_FILE.lines().count() + 4, "values change in place; only the placement is added");
 }
 
 #[test]

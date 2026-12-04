@@ -8,7 +8,7 @@
 
 use std::{io, path::Path, sync::OnceLock};
 
-use super::{image::Source, media::Player, Bitmap, Color, Size};
+use super::{image::Source, media::Engine, Bitmap, Color, Size};
 use crate::photo_pipe::{Pipes, PhotoInput};
 
 /// A wall-clock date and time to the minute.
@@ -40,8 +40,8 @@ pub struct Platform {
     /// Asks the window to paint again: called from a background thread when something it
     /// was waiting for is ready (a picture decoded off the paint path). Never blocks.
     pub wake: fn(),
-    /// Opens an audio or video file for playing, started at once if `autoplay`.
-    pub open_media: fn(&Path, bool) -> Result<Box<dyn Player>, String>,
+    /// Opens an audio or video file for playing (it starts when the preview says so).
+    pub open_media: fn(&Path) -> Result<Box<dyn Engine>, String>,
 }
 
 const NO_DECODER: &str = "Images are decoded by Windows Imaging Component, which needs Windows";
@@ -56,7 +56,7 @@ pub const PORTABLE: Platform = Platform {
     spawn_photo_decoder: |_| Err(io::Error::new(io::ErrorKind::Unsupported, NO_DECODER)),
     photo_decoded: |_| {},
     wake: || {},
-    open_media: |_, _| Err(NO_PLAYER.to_string()),
+    open_media: |_| Err(NO_PLAYER.to_string()),
 };
 
 const NO_PLAYER: &str = "Audio and video are played by Windows Media Foundation, which needs Windows";

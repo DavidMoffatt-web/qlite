@@ -4,13 +4,22 @@
 //! ordinary memory and are painted like any picture, so playback never needs a GPU. The
 //! player lives on the Windows side (`src/win/media.rs`) and reaches this module through
 //! [`platform`](super::platform); the layout, the controls and the cover art found in the
-//! file's tags are plain Rust, tested on Linux through a [`Player`] stand-in.
+//! file's tags are plain Rust, tested on Linux through an [`Engine`] stand-in. The rules for
+//! playing, pausing and seeking are the [`Transport`]'s (see `transport.rs`).
 //!
 //! The window under a preview keeps Explorer's keyboard focus, so the controls are the
 //! mouse's: a click on the picture or the button plays and pauses, a click on the bar seeks.
 //! With the Preview focused, Enter plays and pauses and Left/Right jump [`JUMP`].
 
-use std::{path::Path, sync::Arc, time::Duration};
+mod transport;
+
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+pub use transport::{Caps, Event, PlayState, Speed, Step, Transport, STEP_LIMIT};
 
 use super::{
     image, theme, Bitmap, Brush, Color, Document, Format, Frame, Item, Measure, OpenContext, Rect, Selectable, Seg, Size,
@@ -30,6 +39,10 @@ pub const JUMP: Duration = Duration::from_secs(5);
 /// each frame.
 const TICK_MS: u32 = 500;
 
+/// How often a preview looks again while a step waits for the player (its event normally
+/// wakes the window first).
+const STEP_POLL_MS: u32 = 250;
+
 /// What the file says about itself, as far as Windows can tell.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaInfo {
@@ -39,31 +52,20 @@ pub struct MediaInfo {
     pub album: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum PlayState {
-    /// Still being set up: nothing to show yet.
-    Opening,
-    Playing,
-    Paused,
-    /// Played to the end. Playing again starts from the beginning.
-    Ended,
-    /// Can't be played; the reason is shown.
-    Failed(String),
-}
-
-/// A file being played: Media Foundation on Windows, a stand-in in tests. Every call is
-/// cheap and never waits for the player.
-pub trait Player {
+/// A file open for playing: Media Foundation on Windows, a stand-in in tests. It takes
+/// single [`Step`]s and reports [`Event`]s; the rules for which step comes next are the
+/// [`Transport`]'s. Every call is cheap and never waits for the player.
+pub trait Engine {
     fn info(&self) -> MediaInfo;
-    fn state(&self) -> PlayState;
-    /// How far playback has got.
-    fn position(&self) -> Duration;
+    fn caps(&self) -> Caps;
+    /// The engine's own clock: how far playback has got.
+    fn clock(&self) -> Duration;
     /// The latest video frame, upright; `None` for audio, or before the first frame.
     fn frame(&self) -> Option<Arc<Bitmap>>;
-    fn play(&mut self);
-    fn pause(&mut self);
-    /// Moves playback to `to`, keeping it playing or paused.
-    fn seek(&mut self, to: Duration);
+    /// What has happened since the last call, oldest first.
+    fn events(&mut self) -> Vec<Event>;
+    /// Asks for one step. An error says why it was refused at once (no event follows).
+    fn run(&mut self, step: Step) -> Result<(), String>;
 }
 
 /// The keys a media preview takes while the Preview has the focus.
@@ -78,40 +80,48 @@ pub enum PlayKey {
 }
 
 fn open_audio(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let player = (super::platform::get().open_media)(path, ctx.autoplay)?;
+    let engine = (super::platform::get().open_media)(path)?;
     // Tags hold the cover; they are at the start of an MP3 or FLAC and anywhere in an M4A.
     let cover = std::fs::File::open(path)
         .ok()
         .and_then(|f| super::map_file(&f, &OpenContext::default()).ok())
         .and_then(|bytes| cover_art(&bytes).map(|c| c.to_vec()));
-    Ok(document(player, file_name(path), false, cover))
+    Ok(document(engine, file_name(path), false, cover, ctx.autoplay))
 }
 
 fn open_video(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let player = (super::platform::get().open_media)(path, ctx.autoplay)?;
-    Ok(document(player, file_name(path), true, None))
+    let engine = (super::platform::get().open_media)(path)?;
+    Ok(document(engine, file_name(path), true, None, ctx.autoplay))
 }
 
 fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
 }
 
-/// A preview of `player`: a video's picture, or an audio file's name, tags and `cover` (an
-/// encoded picture), with the controls along the bottom.
-pub fn document(player: Box<dyn Player>, name: String, video: bool, cover: Option<Vec<u8>>) -> Box<dyn Document> {
-    Box::new(MediaDoc { player, name, video, cover: cover.map(Cover::Encoded).unwrap_or(Cover::None) })
+/// A preview of `engine`: a video's picture, or an audio file's name, tags and `cover` (an
+/// encoded picture), with the controls along the bottom. Playing at once if `autoplay`.
+pub fn document(engine: Box<dyn Engine>, name: String, video: bool, cover: Option<Vec<u8>>, autoplay: bool) -> Box<dyn Document> {
+    let info = engine.info();
+    let transport = Transport::new(engine.caps(), info.duration, autoplay);
+    let mut doc = MediaDoc { engine, transport, info, name, video, cover: cover.map(Cover::Encoded).unwrap_or(Cover::None) };
+    doc.sync();
+    Box::new(doc)
 }
 
 enum Cover {
     None,
     Encoded(Vec<u8>),
-    /// Decoded to fit a box this many pixels square.
-    Decoded(Arc<Bitmap>, i32),
+    /// Decoded to fit a box `side` pixels square, see-through parts over `bg`. The file's
+    /// `bytes` are kept only if the picture can have see-through parts (anything but a JPEG),
+    /// to decode it again on another theme's surround.
+    Decoded { bitmap: Arc<Bitmap>, side: i32, bg: Color, bytes: Option<Vec<u8>> },
     Failed,
 }
 
 pub struct MediaDoc {
-    player: Box<dyn Player>,
+    engine: Box<dyn Engine>,
+    transport: Transport,
+    info: MediaInfo,
     name: String,
     video: bool,
     cover: Cover,
@@ -164,36 +174,30 @@ fn fit(inner: Size, outer: Rect) -> Rect {
 }
 
 impl MediaDoc {
-    fn toggle(&mut self) {
-        match self.player.state() {
-            PlayState::Playing => self.player.pause(),
-            PlayState::Ended => {
-                self.player.seek(Duration::ZERO);
-                self.player.play();
-            }
-            PlayState::Failed(_) => {}
-            _ => self.player.play(),
-        }
+    /// Hands the player's news to the transport and the transport's next steps to the player.
+    fn sync(&mut self) {
+        self.transport.sync(self.engine.as_mut(), Instant::now());
+    }
+
+    fn position(&self) -> Duration {
+        self.transport.position(self.engine.clock())
     }
 
     /// Left/Right: moves [`JUMP`] forward or back, kept inside the file.
     fn jump(&mut self, forward: bool) {
-        let at = self.player.position();
-        let to = if forward { at + JUMP } else { at.saturating_sub(JUMP) };
-        let to = match self.player.info().duration {
-            Some(d) => to.min(d),
-            None => to,
-        };
-        self.player.seek(to);
+        let at = self.position();
+        self.transport.seek(if forward { at + JUMP } else { at.saturating_sub(JUMP) });
     }
 
     /// A key while the Preview has the focus. True when it was a media key.
     pub fn key(&mut self, key: PlayKey) -> bool {
+        self.sync();
         match key {
-            PlayKey::Toggle => self.toggle(),
+            PlayKey::Toggle => self.transport.toggle(),
             PlayKey::Back => self.jump(false),
             PlayKey::Forward => self.jump(true),
         }
+        self.sync();
         true
     }
 
@@ -216,7 +220,7 @@ impl MediaDoc {
 
     fn draw_controls(&self, f: &mut Frame, vp: &Viewport, l: &Layout, c: &Colors, m: &dyn Measure) {
         f.fill(l.controls, c.strip);
-        let state = self.player.state();
+        let state = self.transport.state();
         // The button shows what a click does: pause while playing, play otherwise.
         let g = vp.px(14);
         let gx = l.button.x + (l.button.w - g) / 2;
@@ -233,8 +237,8 @@ impl MediaDoc {
             };
             f.items.push(Item::Shape { rect: Rect::new(gx + g / 8, gy, g, g), shape: Arc::new(tri) });
         }
-        let duration = self.player.info().duration;
-        let at = self.player.position();
+        let duration = self.info.duration;
+        let at = self.position();
         let bar_h = vp.px(4);
         let bar = Rect::new(l.track.x, l.track.y + (l.track.h - bar_h) / 2, l.track.w, bar_h);
         f.fill(bar, c.track);
@@ -251,32 +255,41 @@ impl MediaDoc {
         f.text(Rect::new(l.time.x, l.time.y + (l.time.h - lh) / 2, l.time.w, lh), text, style);
     }
 
-    /// An audio file's cover, decoded once for a box `side` pixels square (again if the box
-    /// grows).
+    /// An audio file's cover, decoded once for a box `side` pixels square. A cover that can
+    /// have see-through parts is decoded again when the theme's surround changes or the box
+    /// grows; a JPEG keeps its first decode.
     fn cover(&mut self, side: i32) -> Option<Arc<Bitmap>> {
         if side <= 0 {
             return None;
         }
-        let bytes = match &self.cover {
-            Cover::Decoded(b, at) if *at >= side => return Some(b.clone()),
-            Cover::Decoded(..) | Cover::Encoded(_) => match std::mem::replace(&mut self.cover, Cover::Failed) {
-                Cover::Encoded(bytes) => bytes,
-                Cover::Decoded(b, at) => {
-                    // Keep the smaller one if a bigger decode fails.
-                    self.cover = Cover::Decoded(b, at);
-                    return self.cover(side.min(at));
-                }
-                _ => unreachable!(),
-            },
-            Cover::None | Cover::Failed => return None,
-        };
-        match image::decode_bytes(&bytes, Size { width: side, height: side }, theme::surround().bg) {
-            Ok(b) => {
-                let b = Arc::new(b);
-                self.cover = Cover::Decoded(b.clone(), side);
-                Some(b)
+        let bg = theme::surround().bg;
+        let (bytes, before) = match std::mem::replace(&mut self.cover, Cover::Failed) {
+            Cover::Encoded(bytes) => (bytes, None),
+            Cover::Decoded { bitmap, side: at, bg: was, bytes: Some(bytes) } if was != bg || at < side => {
+                (bytes, Some((bitmap, at, was)))
             }
-            Err(_) => None,
+            Cover::Decoded { bitmap, side: at, bg: was, bytes } => {
+                self.cover = Cover::Decoded { bitmap: bitmap.clone(), side: at, bg: was, bytes };
+                return Some(bitmap);
+            }
+            other => {
+                self.cover = other;
+                return None;
+            }
+        };
+        match image::decode_bytes(&bytes, Size { width: side, height: side }, bg) {
+            Ok(b) => {
+                let bitmap = Arc::new(b);
+                // A JPEG has no see-through parts: its bytes are never needed again.
+                let bytes = (!bytes.starts_with(&[0xFF, 0xD8])).then_some(bytes);
+                self.cover = Cover::Decoded { bitmap: bitmap.clone(), side, bg, bytes };
+                Some(bitmap)
+            }
+            // Keep the cover already decoded, and don't try again on every paint.
+            Err(_) => before.map(|(bitmap, at, was)| {
+                self.cover = Cover::Decoded { bitmap: bitmap.clone(), side: at, bg: was, bytes: None };
+                bitmap
+            }),
         }
     }
 
@@ -291,7 +304,7 @@ impl MediaDoc {
             f.items.push(Item::Bitmap { rect: r, bitmap: b.clone() });
             text_x = inner.x + side + pad;
         }
-        let info = self.player.info();
+        let info = &self.info;
         let title = TextStyle { bold: true, ..TextStyle::sized(vp.px(18)) }.colored(c.text);
         let body = TextStyle::sized(vp.px(13)).colored(c.soft);
         let mut lines: Vec<(String, TextStyle)> = vec![(info.title.clone().unwrap_or_else(|| self.name.clone()), title)];
@@ -299,7 +312,7 @@ impl MediaDoc {
         if info.title.is_some() {
             lines.push((self.name.clone(), body));
         }
-        if let PlayState::Failed(why) = self.player.state() {
+        if let PlayState::Failed(why) = self.transport.state() {
             lines.push((why, body));
         }
         let gap = vp.px(4);
@@ -314,10 +327,10 @@ impl MediaDoc {
     }
 
     fn draw_video(&self, f: &mut Frame, vp: &Viewport, area: Rect, c: &Colors, m: &dyn Measure) {
-        if let Some(b) = self.player.frame() {
+        if let Some(b) = self.engine.frame() {
             let r = fit(Size { width: b.width, height: b.height }, area);
             f.items.push(Item::Bitmap { rect: r, bitmap: b });
-        } else if let PlayState::Failed(why) = self.player.state() {
+        } else if let PlayState::Failed(why) = self.transport.state() {
             let style = TextStyle { align: super::Align::Center, ..TextStyle::sized(vp.px(13)) }.colored(c.text);
             let lh = m.line_height(&style);
             f.text(Rect::new(area.x, area.y + (area.h - lh) / 2, area.w, lh), why, style);
@@ -343,7 +356,12 @@ impl Document for MediaDoc {
         }
     }
 
+    fn stop_before_exit(&self) -> bool {
+        true
+    }
+
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
+        self.sync();
         let c = self.colors();
         let mut f = Frame::new(c.bg, Size { width: vp.width, height: vp.height }, Steps::for_viewport(vp));
         let l = layout(vp);
@@ -359,15 +377,17 @@ impl Document for MediaDoc {
     fn click(&mut self, vp: &Viewport, _m: &dyn Measure, x: i32, y: i32) -> Option<Viewport> {
         let l = layout(vp);
         let inside = |r: Rect| x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
+        self.sync();
         if inside(l.track) {
-            let d = self.player.info().duration?;
+            let d = self.info.duration?;
             let at = ((x - l.track.x) as f64 / l.track.w.max(1) as f64).clamp(0.0, 1.0);
-            self.player.seek(Duration::from_secs_f64(d.as_secs_f64() * at));
+            self.transport.seek(Duration::from_secs_f64(d.as_secs_f64() * at));
         } else if inside(l.button) || (self.video && inside(l.content)) {
-            self.toggle();
+            self.transport.toggle();
         } else {
             return None;
         }
+        self.sync();
         Some(vp.clone())
     }
 
@@ -380,8 +400,13 @@ impl Document for MediaDoc {
     }
 
     fn repaint_after(&self) -> Option<u32> {
-        // Video repaints as frames arrive; audio has only the clock to show.
-        (!self.video && self.player.state() == PlayState::Playing).then_some(TICK_MS)
+        // Video repaints as frames arrive; audio has only the clock to show. A step waiting
+        // for the player is looked at again in case its event never comes.
+        if self.transport.busy() {
+            Some(STEP_POLL_MS)
+        } else {
+            (!self.video && self.transport.state() == PlayState::Playing).then_some(TICK_MS)
+        }
     }
 }
 

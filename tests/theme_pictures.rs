@@ -178,3 +178,42 @@ fn an_open_email_header_follows_a_change_of_theme() {
     assert_eq!(picture_colour(&dark), Some(Palette::DARK.paper), "the attached picture is decoded again on dark paper");
     theme::set_dark(false);
 }
+
+/// A player that never plays: enough for an audio file's cover and tags.
+struct Silent;
+
+impl documents::media::Engine for Silent {
+    fn info(&self) -> documents::media::MediaInfo {
+        documents::media::MediaInfo { duration: Some(Duration::from_secs(60)), ..Default::default() }
+    }
+    fn caps(&self) -> documents::media::Caps {
+        documents::media::Caps::default()
+    }
+    fn clock(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn frame(&self) -> Option<std::sync::Arc<Bitmap>> {
+        None
+    }
+    fn events(&mut self) -> Vec<documents::media::Event> {
+        Vec::new()
+    }
+    fn run(&mut self, _: documents::media::Step) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn an_audio_files_see_through_cover_follows_a_change_of_theme() {
+    install();
+    theme::set_dark(false);
+    let mut doc = documents::media::document(Box::new(Silent), "song.mp3".into(), false, Some(png(40, 40)), false);
+    let light = view(&mut doc);
+    assert_eq!(picture_colour(&light), Some(theme::surround().bg));
+    theme::set_dark(true);
+    let dark = view(&mut doc);
+    assert_eq!(dark.background, theme::surround().bg);
+    assert_eq!(picture_colour(&dark), Some(theme::surround().bg), "the cover is decoded again on the dark surround");
+    assert_ne!(picture_colour(&light), picture_colour(&dark));
+    theme::set_dark(false);
+}
