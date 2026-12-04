@@ -146,6 +146,13 @@ pub trait Document {
         None
     }
 
+    /// True if the document runs something of the system's (an audio or video player) that is
+    /// stopped when the document is let go. The Viewer lets every document go before it ends,
+    /// and gives one like this a time limit, in case stopping it hangs.
+    fn stop_before_exit(&self) -> bool {
+        false
+    }
+
     /// For a stack of pages: the page at the top of the window in `vp` (the last one whose
     /// top is at or above the window's top). `None` for other documents.
     fn page_at(&self, _vp: &Viewport) -> Option<usize> {

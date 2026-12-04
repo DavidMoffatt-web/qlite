@@ -337,6 +337,23 @@ impl<'a> TextLayer<'a> {
         self.runs.is_empty()
     }
 
+    /// Each line's box in window coordinates: from its first character to its last, a line
+    /// high. A press inside one starts a text selection; elsewhere on a page it pans.
+    pub fn line_boxes(&self) -> Vec<Rect> {
+        let mut spans: Vec<(i32, i32)> = vec![(i32::MAX, i32::MIN); self.lines.len()];
+        for r in &self.runs {
+            let s = &mut spans[r.line];
+            s.0 = s.0.min(r.x);
+            s.1 = s.1.max(r.x.saturating_add(r.w));
+        }
+        self.lines
+            .iter()
+            .zip(spans)
+            .filter(|(_, (x0, x1))| x0 < x1)
+            .map(|(l, (x0, x1))| Rect::new(x0 - self.scroll_x, l.top - self.scroll_y, x1 - x0, l.bottom - l.top))
+            .collect()
+    }
+
     /// The line holding content y `y`, if any.
     fn line_at(&self, y: i32) -> Option<usize> {
         self.lines.iter().position(|l| l.top <= y && y < l.bottom)

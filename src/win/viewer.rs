@@ -21,10 +21,10 @@ use qlite::{
     bench::Run,
     cli::ViewerArgs,
     documents::{self, select::Kind, theme::Choice, Nav},
-    preview::PaintKind,
+    preview::{PaintKind, Pointer},
     shown::{Pin, ShownFile},
-    settings::WindowRect,
-    handover::{self, Unpin, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, SHOW_PATH, THEME, UNPINNED, VIEWER_MUTEX, VIEWER_WINDOW_CLASS},
+    settings::{Change, Settings, WindowRect},
+    handover::{self, Unpin, PINNED, PIN_REFUSED, PREVIEW_KEY_CHANGED, RAISE_IF_SHOWING, SHOW_PATH, THEME, UNPINNED, VIEW, VIEWER_MUTEX, VIEWER_WINDOW_CLASS},
 };
 use windows::{
     core::{w, PCWSTR},
@@ -66,8 +66,9 @@ struct Viewer {
     mutex: Option<HANDLE>,
     /// While pinned: the watch on the file, for reloading it when it is saved.
     watch: Option<Watch>,
-    /// Light, dark or as Windows is, from the settings file and then the tray menu.
-    theme: Choice,
+    /// The settings read when this Viewer started, kept current by the Helper: the theme
+    /// (tray menu) and the Fill/Fit choices (F in another Preview, the settings window).
+    settings: Settings,
 }
 
 /// The window menu's Pin item (a system command id: below 0xF000, low four bits clear).
@@ -84,12 +85,13 @@ const MEDIA_TIMER: usize = 3;
 /// a feature this crate does not otherwise need).
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
-/// The preview key from the settings file: it closes the Preview as Space does.
-static PREVIEW_KEY: std::sync::OnceLock<qlite::hotkey::Hotkey> = std::sync::OnceLock::new();
+/// The preview key from the settings file ([`qlite::hotkey::Hotkey::pack`]): it closes the
+/// Preview as Space does. Read when the Preview opens, and changed by the Helper when the
+/// settings window saves a new one.
+static PREVIEW_KEY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(qlite::hotkey::vk::SPACE as u32);
 
-/// Whether this key press is the settings file's preview key (Space always closes too).
-unsafe fn is_preview_key(vk: VIRTUAL_KEY) -> bool {
-    let Some(key) = PREVIEW_KEY.get() else { return false };
+/// What this key press does, from the shared key map (the preview key comes first).
+unsafe fn key_action(vk: VIRTUAL_KEY) -> Option<qlite::hotkey::Action> {
     let down = |k: VIRTUAL_KEY| GetKeyState(k.0 as i32) < 0;
     let held = qlite::helper::Modifiers {
         ctrl: down(VK_CONTROL),
@@ -97,14 +99,14 @@ unsafe fn is_preview_key(vk: VIRTUAL_KEY) -> bool {
         alt: down(VK_MENU),
         win: down(VK_LWIN) || down(VK_RWIN),
     };
-    !key.is_plain_space() && key.matches(vk.0, held)
+    qlite::hotkey::Hotkey::unpack(PREVIEW_KEY.load(std::sync::atomic::Ordering::Relaxed)).action(vk.0, held)
 }
 
 thread_local! {
     static STATE: RefCell<Option<Viewer>> = const { RefCell::new(None) };
 }
 
-pub fn run(args: ViewerArgs) {
+pub fn run(args: ViewerArgs, settings: Settings) {
     let start = start_time();
     set_trace(args.trace);
     trace(&format!("start {}", args.file.display()));
@@ -131,9 +133,7 @@ pub fn run(args: ViewerArgs) {
     // depend on the document: pay them on a second thread while the document opens.
     std::thread::spawn(|| unsafe { warm_up() });
 
-    // Read fresh for every Preview, so edits to the file apply to the next one.
-    let settings = super::load_settings().settings;
-    let _ = PREVIEW_KEY.set(settings.preview_key);
+    PREVIEW_KEY.store(settings.preview_key.pack(), std::sync::atomic::Ordering::Relaxed);
     // Before the document opens: a picture blends its see-through pixels onto the surround.
     documents::theme::set_dark(win_theme::resolve(settings.theme));
     let ctx = settings.open_context(args.pdfium.clone());
@@ -147,6 +147,7 @@ pub fn run(args: ViewerArgs) {
     if let Some(key) = shown.preview().document().view_key() {
         shown.preview_mut().set_mode(settings.view_mode(key));
     }
+    let window = settings.window;
     STATE.with(|s| {
         *s.borrow_mut() = Some(Viewer {
             shown,
@@ -157,29 +158,38 @@ pub fn run(args: ViewerArgs) {
             swapped_at: None,
             mutex,
             watch: None,
-            theme: settings.theme,
+            settings,
         })
     });
 
-    unsafe { run_window(&title, settings.window) };
+    unsafe { run_window(&title, window) };
 
+    // The window is gone: the next Space may start a fresh Viewer right away.
+    if let Some(m) = STATE.with(|s| s.borrow_mut().as_mut().and_then(|v| v.mutex.take())) {
+        win_instance::release(m);
+    }
     // Audio and video are stopped and let go here, while Media Foundation's threads still
     // run. Left to the process exit, the player's teardown ran after Windows had ended those
     // threads: the Viewer never finished exiting, kept playing with no window, and held
-    // qlite.exe and the Viewer mutex. Other documents are left for the exit to free, which
-    // is quicker.
-    let media = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| matches!(v.shown.preview().document().kind(), "audio" | "video")));
-    if media {
+    // qlite.exe and the Viewer mutex.
+    let stop = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.preview().document().stop_before_exit()));
+    if stop {
         // If letting the player go ever hangs, the process ends anyway.
         std::thread::spawn(|| {
             std::thread::sleep(MEDIA_EXIT_LIMIT);
             end_now();
         });
         drop(STATE.with(|s| s.borrow_mut().take()));
-        // Nothing is left to do, and the DLLs' own exit work (Media Foundation's included) is
-        // the part that hung: end here without it. The debug log is written unbuffered.
-        end_now();
+        // Dropping the player only starts its close; let it finish before ending.
+        super::media::wait_closed();
     }
+    // Every document is let go here (an email deletes the attachment copies it wrote), then
+    // the process ends without the DLLs' own exit work. On a Citrix host that work took over
+    // three seconds after the window closed, and until the process was gone the Helper took
+    // the Preview for still open: the next Space "closed" it and nothing appeared. The debug
+    // log is written unbuffered, and window placement was sent to the Helper on WM_DESTROY.
+    drop(STATE.with(|s| s.borrow_mut().take()));
+    end_now();
 }
 
 /// How long a media Viewer may take to stop its player once its window has closed.
@@ -227,8 +237,8 @@ fn swap_to(hwnd: HWND, path: &Path) -> bool {
             return false;
         }
         if let Some(key) = v.shown.preview().document().view_key() {
-            // Read again: a pinned window may have changed the choice since this opened.
-            v.shown.preview_mut().set_mode(super::load_settings().settings.view_mode(key));
+            // As last saved: a change in a pinned window or the settings window is sent here.
+            v.shown.preview_mut().set_mode(v.settings.view_mode(key));
         }
         log_open(true, &v.shown, opening, false);
         v.swapped_at = Some(opening);
@@ -248,10 +258,17 @@ fn swap_to(hwnd: HWND, path: &Path) -> bool {
 /// F or a click on the Fill / Fit toggle: saves the choice the Preview just made, for the
 /// next Preview of that kind (this window and pinned ones keep what they show).
 fn save_view_change() {
-    let change = STATE.with(|s| s.borrow_mut().as_mut().filter(|v| !v.bench).and_then(|v| v.shown.preview_mut().take_view_change()));
+    let change = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let v = s.as_mut().filter(|v| !v.bench)?;
+        let (key, mode) = v.shown.preview_mut().take_view_change()?;
+        // The next file handed to this window opens the same way.
+        v.settings.set_view_mode(key, mode);
+        Some((key, mode))
+    });
     let Some((key, mode)) = change else { return };
     trace(&format!("view {key} = {}", mode.name()));
-    super::settings_save::save(qlite::settings::Change::View(key, mode));
+    super::settings_save::save(Change::View(key, mode));
 }
 
 /// F: switches between Fill and Fit.
@@ -528,9 +545,11 @@ unsafe fn run_window(title: &str, saved: Option<WindowRect>) {
     win_instance::signal_ready();
     trace("window created");
     let scale = placement::scale_of(hwnd);
+    let slop = GetSystemMetrics(SM_CXDRAG).max(GetSystemMetrics(SM_CYDRAG));
     STATE.with(|s| {
         if let Some(v) = s.borrow_mut().as_mut() {
             v.shown.preview_mut().set_scale(scale);
+            v.shown.preview_mut().set_drag_slop(slop);
         }
     });
     // Shown without activation: Explorer keeps the keyboard, so Space/Esc and (later) the
@@ -566,6 +585,7 @@ unsafe fn set_icons(hwnd: HWND) {
 const MK_LBUTTON: usize = 0x0001;
 const MK_SHIFT: usize = 0x0004;
 const MK_CONTROL: usize = 0x0008;
+const MK_MBUTTON: usize = 0x0010;
 
 /// Ctrl+C: puts the selected cells on the clipboard as text. The text exists only for the
 /// copy; nothing is kept in the Viewer afterwards.
@@ -599,30 +619,9 @@ fn copy(hwnd: HWND) {
     }
 }
 
-fn key_nav(vk: VIRTUAL_KEY) -> Option<Nav> {
-    Some(match vk {
-        VK_UP => Nav::LineUp,
-        VK_DOWN => Nav::LineDown,
-        VK_LEFT => Nav::LineLeft,
-        VK_RIGHT => Nav::LineRight,
-        VK_PRIOR => Nav::PageUp,
-        VK_NEXT => Nav::PageDown,
-        VK_HOME => Nav::Home,
-        VK_END => Nav::End,
-        _ => return None,
-    })
-}
-
 /// Enter, Left and Right for audio and video: play or pause, and jump back or forward.
-/// False for other keys and other documents.
-fn media_key(hwnd: HWND, vk: VIRTUAL_KEY) -> bool {
-    use qlite::documents::media::PlayKey;
-    let key = match vk {
-        VK_RETURN => PlayKey::Toggle,
-        VK_LEFT => PlayKey::Back,
-        VK_RIGHT => PlayKey::Forward,
-        _ => return false,
-    };
+/// False for other documents.
+fn media_key(hwnd: HWND, key: qlite::documents::media::PlayKey) -> bool {
     let took = STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().document_mut().media_key(key)));
     if took {
         unsafe {
@@ -679,7 +678,8 @@ fn drag(hwnd: HWND, x: i32, y: i32) {
         let (repaint, scrolls) = STATE.with(|s| {
             let mut s = s.borrow_mut();
             let Some(v) = s.as_mut() else { return (false, false) };
-            let scrolls = over != 0 && v.shown.preview_mut().selects() != Kind::Nothing;
+            let p = v.shown.preview_mut();
+            let scrolls = over != 0 && !p.panning() && p.selects() != Kind::Nothing;
             if scrolls {
                 v.shown.preview_mut().scroll_by(over.clamp(-200, 200));
             }
@@ -696,10 +696,35 @@ fn drag(hwnd: HWND, x: i32, y: i32) {
     }
 }
 
+/// Shows the mouse as the Preview says for where it is now: I-beam over text, open hand where a
+/// drag (or any Ctrl+drag) moves the content, closed hand while it does. Shown again when the
+/// mouse moves, so pressing Ctrl alone changes it at the next move.
+fn set_pointer(hwnd: HWND) {
+    unsafe {
+        let mut pt = windows::Win32::Foundation::POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = ScreenToClient(hwnd, &mut pt);
+        let pointer = STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            let v = s.as_mut()?;
+            // Asked of the keyboard as a whole: Explorer usually has the focus.
+            let ctrl = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0;
+            Some(v.shown.preview_mut().pointer(pt.x, pt.y, ctrl, &v.gdi))
+        });
+        let cursor = match pointer.unwrap_or(Pointer::Arrow) {
+            Pointer::Arrow => LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            Pointer::Text => LoadCursorW(None, IDC_IBEAM).unwrap_or_default(),
+            Pointer::Hand => super::cursor::open_hand(),
+            Pointer::Grab => super::cursor::closed_hand(),
+        };
+        SetCursor(cursor);
+    }
+}
+
 /// Draws in the theme the Viewer's choice means now (Windows' app mode for "system"), title
 /// bar included. Repaints only if that changed.
 fn apply_theme(hwnd: HWND) {
-    let Some(choice) = STATE.with(|s| s.borrow().as_ref().map(|v| v.theme)) else { return };
+    let Some(choice) = STATE.with(|s| s.borrow().as_ref().map(|v| v.settings.theme)) else { return };
     let dark = win_theme::resolve(choice);
     if dark == documents::theme::is_dark() {
         return;
@@ -724,34 +749,35 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_KEYDOWN => {
-                let vk = VIRTUAL_KEY(wparam.0 as u16);
-                let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
-                if is_preview_key(vk) {
-                    close_on_preview_key(hwnd);
-                } else if ctrl && vk == VK_A {
-                    if STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().select_all())) {
-                        let _ = InvalidateRect(hwnd, None, false);
+                use qlite::hotkey::Action;
+                match key_action(VIRTUAL_KEY(wparam.0 as u16)) {
+                    Some(Action::PreviewKey) => close_on_preview_key(hwnd),
+                    Some(Action::Close) => {
+                        let _ = DestroyWindow(hwnd);
                     }
-                } else if ctrl && (vk == VK_C || vk == VK_INSERT) {
-                    copy(hwnd);
-                } else if vk == VK_ESCAPE {
-                    let _ = DestroyWindow(hwnd);
-                } else if vk == VK_SPACE {
-                    close_on_preview_key(hwnd);
-                } else if vk == VK_P && !ctrl {
-                    toggle_pin(hwnd);
-                } else if vk == VK_F && !ctrl {
-                    toggle_view(hwnd);
-                } else if vk == VK_F5 {
-                    reload(hwnd);
-                } else if media_key(hwnd, vk) {
-                } else if let Some(nav) = key_nav(vk) {
-                    navigate(hwnd, nav);
+                    Some(Action::SelectAll) => {
+                        if STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().select_all())) {
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                    }
+                    Some(Action::Copy) => copy(hwnd),
+                    Some(Action::Pin) => toggle_pin(hwnd),
+                    Some(Action::ToggleView) => toggle_view(hwnd),
+                    Some(Action::Reload) => reload(hwnd),
+                    Some(Action::Play(key)) => {
+                        media_key(hwnd, key);
+                    }
+                    Some(Action::Move { play, nav }) => {
+                        if !play.is_some_and(|key| media_key(hwnd, key)) {
+                            navigate(hwnd, nav);
+                        }
+                    }
+                    None => {}
                 }
                 LRESULT(0)
             }
             // An Alt+ preview key arrives as a system key.
-            WM_SYSKEYDOWN if is_preview_key(VIRTUAL_KEY(wparam.0 as u16)) => {
+            WM_SYSKEYDOWN if key_action(VIRTUAL_KEY(wparam.0 as u16)) == Some(qlite::hotkey::Action::PreviewKey) => {
                 close_on_preview_key(hwnd);
                 LRESULT(0)
             }
@@ -759,7 +785,29 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
                 // Keep getting the mouse while the button is down, so a drag can leave the window.
                 SetCapture(hwnd);
-                click(hwnd, x, y, wparam.0 & MK_SHIFT != 0);
+                if wparam.0 & MK_CONTROL != 0 {
+                    // Ctrl+drag moves the content, even over text and cells.
+                    let repaint = STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().ctrl_press(x, y, &v.gdi)));
+                    save_view_change();
+                    if repaint {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                } else {
+                    click(hwnd, x, y, wparam.0 & MK_SHIFT != 0);
+                }
+                set_pointer(hwnd);
+                LRESULT(0)
+            }
+            // The middle button moves the content in any Preview, over text and cells too.
+            WM_MBUTTONDOWN => {
+                let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
+                SetCapture(hwnd);
+                STATE.with(|s| {
+                    if let Some(v) = s.borrow_mut().as_mut() {
+                        v.shown.preview_mut().pan_press(x, y);
+                    }
+                });
+                set_pointer(hwnd);
                 LRESULT(0)
             }
             WM_LBUTTONDBLCLK => {
@@ -770,7 +818,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 save_view_change();
                 LRESULT(0)
             }
-            WM_MOUSEMOVE if wparam.0 & MK_LBUTTON != 0 && GetCapture() == hwnd => {
+            WM_MOUSEMOVE if wparam.0 & (MK_LBUTTON | MK_MBUTTON) != 0 && GetCapture() == hwnd => {
                 let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
                 drag(hwnd, x, y);
                 LRESULT(0)
@@ -802,22 +850,23 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 }
                 LRESULT(0)
             }
-            WM_LBUTTONUP => {
+            WM_LBUTTONUP | WM_MBUTTONUP => {
                 let _ = KillTimer(hwnd, AUTOSCROLL_TIMER);
                 let _ = ReleaseCapture();
                 LRESULT(0)
             }
-            WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
-                let mut pt = windows::Win32::Foundation::POINT::default();
-                let _ = GetCursorPos(&mut pt);
-                let _ = ScreenToClient(hwnd, &mut pt);
-                let text = STATE.with(|s| {
-                    s.borrow_mut().as_mut().is_some_and(|v| {
-                        let p = v.shown.preview_mut();
-                        !p.over_toggle(pt.x, pt.y) && p.selects() == Kind::Text
-                    })
+            // The button went up, or something else took the mouse: a pan ends either way.
+            WM_CAPTURECHANGED => {
+                STATE.with(|s| {
+                    if let Some(v) = s.borrow_mut().as_mut() {
+                        v.shown.preview_mut().release();
+                    }
                 });
-                SetCursor(LoadCursorW(None, if text { IDC_IBEAM } else { IDC_ARROW }).unwrap_or_default());
+                set_pointer(hwnd);
+                LRESULT(0)
+            }
+            WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
+                set_pointer(hwnd);
                 LRESULT(1)
             }
             // Windows sends the wheel to the window under the cursor, so this scrolls the
@@ -825,6 +874,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_MOUSEWHEEL => {
                 let notches = ((wparam.0 >> 16) as i16) as i32 / 120;
                 if notches == 0 {
+                } else if wparam.0 & MK_SHIFT != 0 {
+                    // Shift+wheel scrolls sideways: away from the user goes left.
+                    navigate(hwnd, Nav::WheelSideways(-notches));
                 } else if wparam.0 & MK_CONTROL != 0 {
                     // The cursor position comes in screen coordinates.
                     let mut pt = windows::Win32::Foundation::POINT {
@@ -835,6 +887,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     zoom(hwnd, notches, pt.x, pt.y);
                 } else {
                     navigate(hwnd, Nav::Wheel(notches));
+                }
+                LRESULT(0)
+            }
+            // A tilt wheel or a touchpad's sideways swipe: positive is to the right.
+            WM_MOUSEHWHEEL => {
+                let notches = ((wparam.0 >> 16) as i16) as i32 / 120;
+                if notches != 0 {
+                    navigate(hwnd, Nav::WheelSideways(notches));
                 }
                 LRESULT(0)
             }
@@ -864,13 +924,32 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         if let Some(choice) = choice {
                             STATE.with(|s| {
                                 if let Some(v) = s.borrow_mut().as_mut() {
-                                    v.theme = choice;
+                                    v.settings.theme = choice;
                                 }
                             });
                             apply_theme(hwnd);
                         }
                         LRESULT(choice.is_some() as isize)
                     }
+                    Some((PREVIEW_KEY_CHANGED, Some(name))) => {
+                        let key = name.to_str().and_then(|n| qlite::hotkey::Hotkey::parse(n).ok());
+                        if let Some(key) = key {
+                            PREVIEW_KEY.store(key.pack(), std::sync::atomic::Ordering::Relaxed);
+                        }
+                        LRESULT(key.is_some() as isize)
+                    }
+                    // Checked like a Viewer's save: only a known Fill/Fit choice is taken.
+                    Some((VIEW, Some(data))) => match data.to_str().and_then(handover::parse_save) {
+                        Some(Change::View(key, mode)) => {
+                            STATE.with(|s| {
+                                if let Some(v) = s.borrow_mut().as_mut() {
+                                    v.settings.set_view_mode(key, mode);
+                                }
+                            });
+                            LRESULT(1)
+                        }
+                        _ => LRESULT(0),
+                    },
                     _ => LRESULT(0),
                 }
             }

@@ -2,10 +2,12 @@
 //! names another (`[keys] preview = "ctrl+space"`).
 //!
 //! Written as modifiers and one key joined by `+`, in any case: `space`, `ctrl+space`,
-//! `alt+q`, `f3`, `ctrl+shift+p`. Keys that already mean something to the Helper or the
-//! Preview (Esc, the arrows, paging, Delete, and the Preview's own P, F, F5, Ctrl+A,
-//! Ctrl+C) can't be chosen.
+//! `alt+q`, `f3`, `ctrl+shift+p`. Keys that already mean something to the Helper (Esc, the
+//! arrows, paging, Delete) have no name here, and a key the Preview's [key map](Hotkey::action)
+//! gives another job can't be chosen.
 
+use crate::documents::media::PlayKey;
+use crate::documents::Nav;
 use crate::helper::Modifiers;
 
 /// Virtual-key codes (the Win32 `VK_*` values), kept here so this module needs no Windows API.
@@ -13,6 +15,15 @@ pub mod vk {
     pub const SPACE: u16 = 0x20;
     pub const ENTER: u16 = 0x0D;
     pub const TAB: u16 = 0x09;
+    pub const ESCAPE: u16 = 0x1B;
+    pub const PRIOR: u16 = 0x21;
+    pub const NEXT: u16 = 0x22;
+    pub const END: u16 = 0x23;
+    pub const HOME: u16 = 0x24;
+    pub const LEFT: u16 = 0x25;
+    pub const UP: u16 = 0x26;
+    pub const RIGHT: u16 = 0x27;
+    pub const DOWN: u16 = 0x28;
     pub const INSERT: u16 = 0x2D;
     pub const F1: u16 = 0x70;
     pub const A: u16 = 0x41;
@@ -65,11 +76,7 @@ impl Hotkey {
             *flag = true;
         }
         let Some(vk) = key else { return Err("only modifiers; add a key such as space".into()) };
-        let hotkey = Hotkey { vk, mods };
-        if hotkey.taken() {
-            return Err("that key already does something in the Preview".into());
-        }
-        Ok(hotkey)
+        Hotkey { vk, mods }.free()
     }
 
     /// The key pressed in the settings window's key box: virtual-key code `vk` with `mods`
@@ -80,11 +87,7 @@ impl Hotkey {
         if !known {
             return Err("qlite can't use that key; try Space, a letter, a digit or F1 to F24".into());
         }
-        let hotkey = Hotkey { vk, mods };
-        if hotkey.taken() {
-            return Err("that key already does something in the Preview".into());
-        }
-        Ok(hotkey)
+        Hotkey { vk, mods }.free()
     }
 
     /// For people: `Ctrl + Space`, `F3`.
@@ -117,11 +120,34 @@ impl Hotkey {
         *self == Hotkey::default()
     }
 
-    /// The Preview's own keys, which the preview key can't take over.
-    fn taken(&self) -> bool {
-        let none = !self.mods.any();
-        let ctrl_only = self.mods == Modifiers { ctrl: true, ..Modifiers::default() };
-        (none && [vk::P, vk::F, vk::F5].contains(&self.vk)) || (ctrl_only && [vk::A, vk::C, vk::INSERT].contains(&self.vk))
+    /// What pressing `vk` with exactly `held` does in a Preview whose preview key is `self`.
+    /// The preview key comes first; anything else is looked up in [`KEYS`].
+    pub fn action(&self, vk: u16, held: Modifiers) -> Option<Action> {
+        if self.matches(vk, held) {
+            return Some(Action::PreviewKey);
+        }
+        map_entry(vk, held).map(|e| e.action)
+    }
+
+    /// `Ok(self)` unless the key map already gives this key a job other than the preview key's.
+    fn free(self) -> Result<Hotkey, String> {
+        match map_entry(self.vk, self.mods) {
+            Some(e) if e.action != Action::PreviewKey => Err(format!("{} already {} in the Preview", self.label(), e.does)),
+            _ => Ok(self),
+        }
+    }
+
+    /// The key in one word, so a keyboard hook or a window reads it with a single atomic
+    /// load: the virtual-key code, then one bit per modifier.
+    pub fn pack(&self) -> u32 {
+        let m = self.mods;
+        self.vk as u32 | (m.ctrl as u32) << 16 | (m.shift as u32) << 17 | (m.alt as u32) << 18 | (m.win as u32) << 19
+    }
+
+    /// The key [`Hotkey::pack`] made this word from.
+    pub fn unpack(v: u32) -> Hotkey {
+        let bit = |n: u32| v & (1 << n) != 0;
+        Hotkey { vk: v as u16, mods: Modifiers { ctrl: bit(16), shift: bit(17), alt: bit(18), win: bit(19) } }
     }
 
     /// As the settings file would write it, e.g. `ctrl+space`.
@@ -134,6 +160,82 @@ impl Hotkey {
         parts.push(key_name(self.vk));
         parts.join("+")
     }
+}
+
+/// What a key press does in the Preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Close, as the preview key does (a pinned Preview stays open).
+    PreviewKey,
+    /// Esc: close the Preview, pinned or not.
+    Close,
+    SelectAll,
+    Copy,
+    Pin,
+    /// Fill or fit.
+    ToggleView,
+    Reload,
+    /// Audio and video only; other documents ignore it.
+    Play(PlayKey),
+    /// Audio and video take `play` when it is set; everything else moves by `nav`.
+    Move {
+        play: Option<PlayKey>,
+        nav: Nav,
+    },
+}
+
+/// Which modifiers a [`KEYS`] entry fires with.
+#[derive(Clone, Copy)]
+enum Held {
+    /// No modifier at all.
+    None,
+    /// Ctrl and nothing else.
+    Ctrl,
+    /// Any mix of Ctrl, Shift and Win. Alt turns a press into a system key, which the
+    /// Preview leaves to Windows (Alt+Space opens the window menu).
+    AnyButAlt,
+}
+
+struct Entry {
+    vk: u16,
+    held: Held,
+    action: Action,
+    /// For the settings window, after "<key> already".
+    does: &'static str,
+}
+
+/// The Preview's keys, besides its preview key. The Preview window acts on these and the
+/// preview key may not be any of them, so the two can't disagree.
+const KEYS: &[Entry] = &[
+    Entry { vk: vk::SPACE, held: Held::AnyButAlt, action: Action::PreviewKey, does: "closes it" },
+    Entry { vk: vk::ESCAPE, held: Held::AnyButAlt, action: Action::Close, does: "closes it" },
+    Entry { vk: vk::A, held: Held::Ctrl, action: Action::SelectAll, does: "selects everything" },
+    Entry { vk: vk::C, held: Held::Ctrl, action: Action::Copy, does: "copies" },
+    Entry { vk: vk::INSERT, held: Held::Ctrl, action: Action::Copy, does: "copies" },
+    Entry { vk: vk::P, held: Held::None, action: Action::Pin, does: "pins it" },
+    Entry { vk: vk::F, held: Held::None, action: Action::ToggleView, does: "switches between fill and fit" },
+    Entry { vk: vk::F5, held: Held::None, action: Action::Reload, does: "reloads the file" },
+    Entry { vk: vk::ENTER, held: Held::AnyButAlt, action: Action::Play(PlayKey::Toggle), does: "plays and pauses audio and video" },
+    Entry { vk: vk::LEFT, held: Held::AnyButAlt, action: Action::Move { play: Some(PlayKey::Back), nav: Nav::LineLeft }, does: "moves" },
+    Entry { vk: vk::RIGHT, held: Held::AnyButAlt, action: Action::Move { play: Some(PlayKey::Forward), nav: Nav::LineRight }, does: "moves" },
+    Entry { vk: vk::UP, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::LineUp }, does: "moves" },
+    Entry { vk: vk::DOWN, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::LineDown }, does: "moves" },
+    Entry { vk: vk::PRIOR, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::PageUp }, does: "moves" },
+    Entry { vk: vk::NEXT, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::PageDown }, does: "moves" },
+    Entry { vk: vk::HOME, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::Home }, does: "moves" },
+    Entry { vk: vk::END, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::End }, does: "moves" },
+];
+
+fn map_entry(vk: u16, held: Modifiers) -> Option<&'static Entry> {
+    let ctrl_only = Modifiers { ctrl: true, ..Modifiers::default() };
+    KEYS.iter().find(|e| {
+        e.vk == vk
+            && match e.held {
+                Held::None => !held.any(),
+                Held::Ctrl => held == ctrl_only,
+                Held::AnyButAlt => !held.alt,
+            }
+    })
 }
 
 /// The key names the settings file takes. Esc, the arrows, Home/End/Page keys, Delete and

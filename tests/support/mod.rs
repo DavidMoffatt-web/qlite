@@ -1,6 +1,8 @@
 //! Shared helpers for document tests. Test inputs are generated here, never committed.
 #![allow(dead_code)]
 
+pub mod media_engine;
+
 use std::{
     io::Write,
     path::{Path, PathBuf},

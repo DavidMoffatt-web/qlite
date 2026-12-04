@@ -12,8 +12,10 @@ use std::{
     time::Duration,
 };
 
-use crate::documents::theme::Choice;
-use crate::settings::{Change, Loaded, Settings};
+use crate::documents::{theme::Choice, ViewMode};
+use crate::file_managers::{focus_on, spec, FileManager, FocusOn};
+use crate::hotkey::Hotkey;
+use crate::settings::{Change, HookKeys, Loaded, Settings, VIEWS};
 
 pub mod runtime;
 
@@ -57,60 +59,31 @@ impl Modifiers {
     }
 }
 
-/// Where the keyboard focus is, as window class names: the foreground top-level window and
-/// the window inside it that has the focus.
+/// Where the keyboard focus is: the file manager in front (`None` for any other window),
+/// and where inside it the focus sits. The Win32 side works both out through
+/// [`crate::file_managers`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Focus<'a> {
-    pub foreground_class: &'a str,
-    pub focus_class: &'a str,
+pub struct Focus {
+    pub manager: Option<FileManager>,
+    pub on: FocusOn,
 }
 
-/// Top-level windows whose items view previews on Space: Explorer (windows and Win11 tabs),
-/// the desktop, and the standard Open/Save dialogs (`#32770`, old and new style). Other
-/// `#32770` dialogs have no items view, so the focus check below leaves them alone.
-const BROWSER_CLASSES: &[&str] = &["CabinetWClass", "ExploreWClass", "Progman", "WorkerW", "#32770", EVERYTHING_CLASS, COPY_PATH_CLASS];
-
-/// A file manager read through its copy-path keys (File Pilot, One Commander), as the Win32
-/// side names its window: only when that app's `[apps]` switch is on. Their controls aren't
-/// standard windows, so the focus is reported as [`COPY_PATH_ITEMS`], or as `Edit` while a
-/// text caret is showing (typing a name, a path or a search).
-pub const COPY_PATH_CLASS: &str = "COPY_PATH_APP";
-
-/// Such an app's file list, with no text caret.
-pub const COPY_PATH_ITEMS: &str = "COPY_PATH_ITEMS";
-
-/// Everything (voidtools)'s search window, as [`foreground_class`] names it.
-pub const EVERYTHING_CLASS: &str = "EVERYTHING";
-
-/// A hidden child window Everything keeps while its result list has the keyboard focus. Its
-/// text is the focused result's full path. The Win32 side reports it as the focus class,
-/// so Everything's search box is left alone like Explorer's.
-pub const EVERYTHING_RESULTS: &str = "EVERYTHING_RESULT_LIST_FOCUS";
-
-/// The class name the checks below go by. Everything's window class carries its instance
-/// name after "EVERYTHING" (`EVERYTHING_(1.5a)`), so any such class is Everything. The Win32
-/// side names it so only while `[apps] everything` is on.
-pub fn foreground_class(raw: &str) -> &str {
-    if raw.starts_with(EVERYTHING_CLASS) {
-        EVERYTHING_CLASS
-    } else {
-        raw
+impl Focus {
+    /// The focus inside `manager`'s window (see [`crate::file_managers::focus_on`]); any
+    /// other window is no file manager, wherever its focus is.
+    pub fn inside(manager: Option<FileManager>, focus_class: &str, cue: impl FnOnce() -> bool) -> Focus {
+        match manager {
+            Some(m) => Focus { manager, on: focus_on(m, focus_class, cue) },
+            None => Focus { manager: None, on: FocusOn::Other },
+        }
     }
 }
 
-/// Focused windows that are an items view. This is an allow-list on purpose: the rename box
-/// ("Edit"), the Win10 address bar ("Edit"), the Win11 address and search boxes (XAML
-/// islands) and the navigation pane all fall outside it, so typing there is never touched.
-const ITEMS_VIEW_CLASSES: &[&str] = &["DirectUIHWND", "SysListView32", "SHELLDLL_DefView", EVERYTHING_RESULTS];
-
-/// The rename box (and the Win10 address bar), where Esc cancels the edit.
-const RENAME_CLASS: &str = "Edit";
-
 /// The keyboard hook's whole check, cheap enough to run on every key press: does this key
 /// press go to the Helper? Space and the arrows only from an items view; Esc from anywhere
-/// in Explorer, the desktop or a file dialog except the rename box, so it always closes an
-/// open Preview (with none open the Helper ignores it). It never blocks or swallows the key;
-/// the shell is asked later, off the hook thread, which of the items is selected.
+/// in a file manager except a text box, so it always closes an open Preview (with none open
+/// the Helper ignores it). It never blocks or swallows the key; the shell is asked later,
+/// off the hook thread, which of the items is selected.
 pub fn hook_wants(key: Key, mods: Modifiers, focus: Focus) -> bool {
     hook_check(key, mods, focus) == HookCheck::Wanted
 }
@@ -121,11 +94,12 @@ pub enum HookCheck {
     Wanted,
     /// Ctrl, Shift, Alt or Win was held.
     Modifier,
-    /// The foreground window is not Explorer, the desktop, a dialog or Everything.
+    /// The foreground window is not a file manager qlite previews from (or its support is off).
     NotABrowser,
-    /// Esc in the rename box or the Win10 address bar.
+    /// Esc in the rename box, the Win10 address bar or another text box.
     RenameBox,
-    /// Space or an arrow with the focus outside the items view.
+    /// Space or an arrow with the focus outside the items view, or an arrow or click in a
+    /// file manager whose selection is only read on Space.
     NotItemsView,
 }
 
@@ -146,29 +120,26 @@ pub fn hook_check(key: Key, mods: Modifiers, focus: Focus) -> HookCheck {
     if mods.any() {
         return HookCheck::Modifier;
     }
-    if !BROWSER_CLASSES.contains(&focus.foreground_class) {
-        return HookCheck::NotABrowser;
-    }
-    match key {
-        Key::Escape if focus.focus_class == RENAME_CLASS => HookCheck::RenameBox,
-        // Reading these apps' selection goes through the clipboard, so only Space does it;
-        // the Preview doesn't follow arrows or clicks there.
-        Key::Space if focus.foreground_class == COPY_PATH_CLASS && focus.focus_class == COPY_PATH_ITEMS => HookCheck::Wanted,
-        Key::Space | Key::Arrow | Key::Click if focus.foreground_class == COPY_PATH_CLASS => HookCheck::NotItemsView,
-        Key::Escape => HookCheck::Wanted,
-        Key::Space | Key::Arrow | Key::Click if ITEMS_VIEW_CLASSES.contains(&focus.focus_class) => HookCheck::Wanted,
-        Key::Space | Key::Arrow | Key::Click => HookCheck::NotItemsView,
+    let Some(manager) = focus.manager else { return HookCheck::NotABrowser };
+    match (key, focus.on) {
+        (Key::Escape, FocusOn::TextBox) => HookCheck::RenameBox,
+        (Key::Escape, _) => HookCheck::Wanted,
+        (Key::Space | Key::Arrow | Key::Click, FocusOn::TextBox | FocusOn::Other) => HookCheck::NotItemsView,
+        (Key::Arrow | Key::Click, FocusOn::Items) if !spec(manager).follows_selection => HookCheck::NotItemsView,
+        (Key::Space | Key::Arrow | Key::Click, FocusOn::Items) => HookCheck::Wanted,
     }
 }
 
 /// Whether a key the hook passed on is also kept from the app. Only the preview key ever is:
 /// when it isn't plain Space (the user picked it for qlite, and Ctrl+Space would change
-/// Explorer's selection), and in apps read through their copy-path keys, whose own use of
-/// Space (File Pilot's side panel, One Commander's preview) would open alongside qlite's.
-/// Plain Space in Explorer goes on as it always has, and so does plain Space in those apps
-/// when the user asked for it (`space_to_app`).
+/// Explorer's selection), and in file managers whose own use of Space (File Pilot's side
+/// panel, One Commander's preview) would open alongside qlite's
+/// ([`crate::file_managers::Spec::keeps_space`]). Plain Space in Explorer goes on as it
+/// always has, and so does plain Space in those apps when the user asked for it
+/// (`space_to_app`).
 pub fn keep_from_app(key: Key, plain_space: bool, space_to_app: bool, focus: Focus) -> bool {
-    key == Key::Space && (!plain_space || (focus.foreground_class == COPY_PATH_CLASS && !space_to_app))
+    let keeps = focus.manager.is_some_and(|m| spec(m).keeps_space);
+    key == Key::Space && (!plain_space || (keeps && !space_to_app))
 }
 
 /// What the shell says is selected in the focused items view.
@@ -225,6 +196,33 @@ pub struct PinCheck {
     pub raised: bool,
     /// Any pinned window is open at all.
     pub any_open: bool,
+}
+
+/// What has to happen for settings read from the file to take effect, given the settings the
+/// Helper had before (at start: the defaults, which the Win32 side starts out with). Only
+/// what changed: the rest (types, sheet caps, sandbox, autoplay, placement) each
+/// Preview reads when it opens.
+fn applied(before: &Settings, after: &Settings) -> Vec<Action> {
+    let mut actions = Vec::new();
+    if before.keys() != after.keys() {
+        actions.push(Action::ApplyKeys(after.keys()));
+    }
+    if before.preview_key != after.preview_key {
+        actions.push(Action::SendPreviewKey(after.preview_key));
+    }
+    if before.debug_on() != after.debug_on() {
+        actions.push(Action::SetDebug(after.debug_on()));
+    }
+    if before.theme != after.theme {
+        actions.push(Action::ShowTheme(after.theme));
+    }
+    for &(key, _) in VIEWS {
+        let mode = after.view_mode(key);
+        if before.view_mode(key) != mode {
+            actions.push(Action::PushView(key, mode));
+        }
+    }
+    actions
 }
 
 /// Where people report problems with qlite.
@@ -299,6 +297,20 @@ pub enum Action {
     SetTheme(Choice),
     /// Make this change in the settings file, after any asked for before it.
     SaveSetting(Change),
+    /// The settings file was read again with new hook values: the keyboard hook and the
+    /// shell side go by these from now on.
+    ApplyKeys(HookKeys),
+    /// The preview key changed: tell every open Preview (pinned ones too), so it closes on
+    /// the new key.
+    SendPreviewKey(Hotkey),
+    /// Debug mode as the settings file now asks (the `--debug` flag still forces it on).
+    SetDebug(bool),
+    /// The settings file has a new theme choice: show it in the tray menu and tell every
+    /// open Preview to redraw in it. Unlike [`Action::SetTheme`], nothing is saved.
+    ShowTheme(Choice),
+    /// Tell every open Preview (pinned ones too) that this Fill/Fit choice changed, so the
+    /// next file handed over opens in it.
+    PushView(&'static str, ViewMode),
     /// Remove the tray icon and stop the Helper.
     Exit,
     /// If a pinned window shows this file, bring it to the front; report
@@ -376,8 +388,8 @@ impl Helper {
             Event::ViewerCrashed => self.crashed(),
             Event::SettingsLoaded(loaded) => {
                 let apps = loaded.settings.experimental_apps();
+                let mut actions = applied(&self.settings, &loaded.settings);
                 self.settings = loaded.settings;
-                let mut actions = Vec::new();
                 if !loaded.problems.is_empty() {
                     let text = format!(
                         "Some qlite settings couldn't be read and use their defaults:\n{}",
@@ -423,7 +435,13 @@ impl Helper {
                 vec![Action::Adopt]
             }
             Event::PinRefused => vec![Action::Notice(PIN_LIMIT_NOTICE.to_string())],
-            Event::SaveSetting(change) => vec![Action::SaveSetting(change)],
+            Event::SaveSetting(change) => match change {
+                Change::View(key, mode) => {
+                    self.settings.set_view_mode(key, mode);
+                    vec![Action::SaveSetting(change), Action::PushView(key, mode)]
+                }
+                _ => vec![Action::SaveSetting(change)],
+            },
             Event::PinnedChecked(check) => {
                 self.pins_open = check.any_open;
                 match self.pending_space.take() {

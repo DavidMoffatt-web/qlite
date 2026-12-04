@@ -208,10 +208,10 @@ impl Document for ImageDoc {
         if vp.width <= 0 || vp.height <= 0 {
             return f;
         }
-        if vp.mode == ViewMode::Fill && self.error.is_none() && !self.no_tiles {
-            let full = fill_width(self.src.size(), vp.width);
-            if full.height > vp.height {
-                if self.view_filled(&mut f, vp, full) {
+        if self.error.is_none() && !self.no_tiles {
+            let shown = shown_size(self.src.size(), vp, true);
+            if shown.width > vp.width || shown.height > vp.height {
+                if self.view_tiled(&mut f, vp, shown) {
                     return f;
                 }
                 self.no_tiles = true;
@@ -239,8 +239,16 @@ impl Document for ImageDoc {
             return card.view(vp, m);
         }
         if let Some(b) = &self.cache {
-            let (x, y) = ((vp.width - target.width) / 2, (vp.height - target.height) / 2);
-            f.items.push(Item::Bitmap { rect: Rect::new(x, y, target.width, target.height), bitmap: b.clone() });
+            let shown = shown_size(self.src.size(), vp, false);
+            let (extent, rect) = place(shown, vp);
+            f.extent = extent;
+            if extent == window {
+                f.items.push(Item::Bitmap { rect, bitmap: b.clone() });
+            } else if let Some((part, on_screen)) = visible_part(b, rect, window) {
+                // Zoomed in on a picture that can't decode tiles (a photo from the decoder
+                // process): the fitted pixels enlarged, only the part in the window.
+                f.items.push(Item::Bitmap { rect: on_screen, bitmap: Arc::new(part) });
+            }
         } else if let Some(e) = &self.error {
             let style = TextStyle::sized(vp.px(12)).colored(colors.soft);
             let pad = vp.px(16);
@@ -251,13 +259,13 @@ impl Document for ImageDoc {
 }
 
 impl ImageDoc {
-    /// Fill, for a picture taller than the window at `full` size: its tiles on screen, scrolled.
-    /// False if the source can't decode tiles.
-    fn view_filled(&mut self, f: &mut Frame, vp: &Viewport, full: Size) -> bool {
+    /// A picture bigger than the window at `full` size (Fill on a tall picture, or zoomed in):
+    /// only its tiles on screen are decoded, at that size. False if the source can't decode tiles.
+    fn view_tiled(&mut self, f: &mut Frame, vp: &Viewport, full: Size) -> bool {
         self.cache = None; // the fitted picture isn't shown: let its pixels go
-        f.extent = Size { width: vp.width, height: full.height };
-        let top = vp.scroll_y.clamp(0, (full.height - vp.height).max(0));
-        let placed = PlacedPage { index: 0, rect: Rect::new((vp.width - full.width) / 2, -top, full.width, full.height) };
+        let (extent, rect) = place(full, vp);
+        f.extent = extent;
+        let placed = PlacedPage { index: 0, rect };
         let window = Size { width: vp.width, height: vp.height };
         let ImageDoc { src, tiles, bg, .. } = self;
         let bg = *bg;
@@ -272,6 +280,65 @@ impl ImageDoc {
         self.tiles.end_frame();
         !failed
     }
+}
+
+/// Largest side a zoomed picture is drawn at, in pixels.
+const MAX_SHOWN: f64 = 65536.0;
+
+/// The size a picture of `native` size is shown at in `vp`: Fill or Fit (with `tiles`; without,
+/// always the fitted picture), times the zoom.
+fn shown_size(native: Size, vp: &Viewport, tiles: bool) -> Size {
+    let window = Size { width: vp.width, height: vp.height };
+    let base = if tiles && vp.mode == ViewMode::Fill { fill_width(native, vp.width) } else { fit_within(native, window) };
+    let (w, h) = (base.width as f64, base.height as f64);
+    let zoom = (vp.zoom as f64).min(MAX_SHOWN / w.max(h));
+    Size { width: ((w * zoom).round() as i32).max(1), height: ((h * zoom).round() as i32).max(1) }
+}
+
+/// The content's extent and the picture's rect in the window for a picture shown at `shown`:
+/// centred along a side that fits the window, scrolled along one that doesn't.
+fn place(shown: Size, vp: &Viewport) -> (Size, Rect) {
+    let extent = Size { width: shown.width.max(vp.width), height: shown.height.max(vp.height) };
+    let at = |shown: i32, window: i32, scroll: i32| {
+        if shown <= window {
+            (window - shown) / 2
+        } else {
+            -scroll.clamp(0, shown - window)
+        }
+    };
+    let rect = Rect::new(at(shown.width, vp.width, vp.scroll_x), at(shown.height, vp.height, vp.scroll_y), shown.width, shown.height);
+    (extent, rect)
+}
+
+/// The pixels of `b` that land in `window` when `b` is drawn stretched to `rect`, and the rect
+/// to draw them at. `None` if none do.
+fn visible_part(b: &Bitmap, rect: Rect, window: Size) -> Option<(Bitmap, Rect)> {
+    let (x0, x1) = (rect.x.max(0), rect.right().min(window.width));
+    let (y0, y1) = (rect.y.max(0), rect.bottom().min(window.height));
+    if x0 >= x1 || y0 >= y1 || b.width <= 0 || b.height <= 0 {
+        return None;
+    }
+    // Window x to bitmap column, rounded out; and back.
+    let to_src = |v: i32, origin: i32, shown: i32, size: i32, up: bool| {
+        let n = (v - origin) as i64 * size as i64;
+        let d = shown.max(1) as i64;
+        (if up { (n + d - 1) / d } else { n / d }).clamp(0, size as i64) as i32
+    };
+    let to_dst = |c: i32, origin: i32, shown: i32, size: i32| origin + (c as i64 * shown as i64 / size as i64) as i32;
+    let (sx0, sx1) = (to_src(x0, rect.x, rect.w, b.width, false), to_src(x1, rect.x, rect.w, b.width, true));
+    let (sy0, sy1) = (to_src(y0, rect.y, rect.h, b.height, false), to_src(y1, rect.y, rect.h, b.height, true));
+    if sx0 >= sx1 || sy0 >= sy1 {
+        return None;
+    }
+    let (w, h) = (sx1 - sx0, sy1 - sy0);
+    let mut bgrx = Vec::with_capacity((w * h * 4) as usize);
+    for row in sy0..sy1 {
+        let start = ((row * b.width + sx0) * 4) as usize;
+        bgrx.extend_from_slice(&b.bgrx[start..start + (w * 4) as usize]);
+    }
+    let (dx0, dx1) = (to_dst(sx0, rect.x, rect.w, b.width), to_dst(sx1, rect.x, rect.w, b.width));
+    let (dy0, dy1) = (to_dst(sy0, rect.y, rect.h, b.height), to_dst(sy1, rect.y, rect.h, b.height));
+    Some((Bitmap { alpha: b.alpha, width: w, height: h, bgrx }, Rect::new(dx0, dy0, dx1 - dx0, dy1 - dy0)))
 }
 
 /// Fill: the size of a picture of `native` size at the window's `width`, never enlarged.

@@ -133,7 +133,10 @@ pub enum Event<'a> {
     /// The Helper could not make its inbox event, so it stops.
     InboxEventFailed,
     /// A key the hook looked at. `focus` is `None` when there was no focused window.
-    Key { key: Key, focus: Option<KeyFocus<'a>> },
+    /// `waited_ms` is how long the key had been in Windows' input queue when the hook saw it
+    /// (the input's own timestamp against the clock): on a Shared host that is the wait for
+    /// the hook thread to be scheduled, paged back in, or reached through earlier hooks.
+    Key { key: Key, waited_ms: u32, focus: Option<KeyFocus<'a>> },
 }
 
 /// Every event name the log can contain, for tools and tests that read the log.
@@ -366,8 +369,8 @@ impl Event<'_> {
             Event::Handover { file } | Event::HandoverWaiting { file } | Event::HandoverGaveUp { file } => {
                 w.display("file", &file.display());
             }
-            Event::Key { key, focus } => {
-                w.debug("key", &key);
+            Event::Key { key, waited_ms, focus } => {
+                w.debug("key", &key).int("waited_ms", waited_ms.into());
                 match focus {
                     Some(f) => {
                         w.str("check", f.check.name())

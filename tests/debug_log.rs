@@ -152,14 +152,14 @@ fn every_event_writes_its_exact_line() {
         (Event::WaitFailed { result: 0xFFFF_FFFF }, "\"event\":\"wait_failed\",\"result\":4294967295".into()),
         (Event::InboxEventFailed, "\"event\":\"inbox_event_failed\"".into()),
         (
-            Event::Key { key: Key::Space, focus: Some(focus) },
-            "\"event\":\"key\",\"key\":\"Space\",\"check\":\"wanted\",\"foreground\":\"CabinetWClass\",\
+            Event::Key { key: Key::Space, waited_ms: 3, focus: Some(focus) },
+            "\"event\":\"key\",\"key\":\"Space\",\"waited_ms\":3,\"check\":\"wanted\",\"foreground\":\"CabinetWClass\",\
              \"focus\":\"DirectUIHWND\",\"modifier\":false"
                 .into(),
         ),
         (
-            Event::Key { key: Key::Arrow, focus: None },
-            "\"event\":\"key\",\"key\":\"Arrow\",\"check\":\"no focused window\"".into(),
+            Event::Key { key: Key::Arrow, waited_ms: 0, focus: None },
+            "\"event\":\"key\",\"key\":\"Arrow\",\"waited_ms\":0,\"check\":\"no focused window\"".into(),
         ),
     ];
 
@@ -208,14 +208,16 @@ fn debug_is_on_from_the_command_line_or_the_settings_file() {
 
 #[test]
 fn the_hook_check_says_why_a_key_was_left_alone() {
+    use qlite::file_managers::{by_class, Switches};
     use qlite::helper::{hook_check, hook_wants, Focus, Modifiers};
-    let explorer = |focus_class| Focus { foreground_class: "CabinetWClass", focus_class };
+    let window = |class: &str, focus_class: &str| Focus::inside(by_class(class, Switches::default()), focus_class, || false);
+    let explorer = |focus_class| window("CabinetWClass", focus_class);
     let none = Modifiers::default();
     let ctrl = Modifiers { ctrl: true, ..Default::default() };
     let cases = [
         (Key::Space, none, explorer("DirectUIHWND"), HookCheck::Wanted),
         (Key::Space, ctrl, explorer("DirectUIHWND"), HookCheck::Modifier),
-        (Key::Space, none, Focus { foreground_class: "Notepad", focus_class: "Edit" }, HookCheck::NotABrowser),
+        (Key::Space, none, window("Notepad", "Edit"), HookCheck::NotABrowser),
         (Key::Escape, none, explorer("Edit"), HookCheck::RenameBox),
         (Key::Escape, none, explorer("SysTreeView32"), HookCheck::Wanted),
         (Key::Arrow, none, explorer("SysTreeView32"), HookCheck::NotItemsView),
@@ -272,7 +274,7 @@ fn samples(mut each: impl FnMut(Event)) {
         Event::HandoverGaveUp { file },
         Event::WaitFailed { result: 0 },
         Event::InboxEventFailed,
-        Event::Key { key: Key::Space, focus: Some(focus) },
+        Event::Key { key: Key::Space, waited_ms: 0, focus: Some(focus) },
     ] {
         each(e);
     }
@@ -293,15 +295,15 @@ fn fields_of(name: &str) -> Vec<String> {
 const REPORT_READS: &[(&str, &[&str])] = &[
     ("open", &["t", "file", "kind", "size", "open_ms"]),
     ("swap", &["t", "file", "kind", "size", "open_ms"]),
-    ("first_paint", &["ttfp_ms", "view_ms", "draw_ms", "peak_ws_mb", "private_mb", "gdi"]),
-    ("swap_paint", &["swap_to_paint_ms", "view_ms", "draw_ms", "peak_ws_mb", "private_mb", "gdi"]),
+    ("first_paint", &["t", "pid", "ttfp_ms", "view_ms", "draw_ms", "peak_ws_mb", "private_mb", "gdi"]),
+    ("swap_paint", &["t", "swap_to_paint_ms", "view_ms", "draw_ms", "peak_ws_mb", "private_mb", "gdi"]),
     ("exit", &["t", "pid", "previews", "peak_ws_mb", "private_mb", "handles", "gdi", "cpu_ms"]),
-    ("key", &["key", "check", "foreground", "focus"]),
-    ("selection", &["lookup_ms", "result"]),
-    ("viewer_spawn", &[]),
+    ("key", &["t", "key", "check", "foreground", "focus", "waited_ms"]),
+    ("selection", &["t", "lookup_ms", "result"]),
+    ("viewer_spawn", &["viewer_pid"]),
     ("handover", &[]),
     ("viewer_exit", &["t", "code", "viewer_pid", "how"]),
-    ("start", &["private_mb", "ws_mb"]),
+    ("start", &["t", "pid", "private_mb", "ws_mb"]),
     ("heartbeat", &["private_mb", "ws_mb"]),
     ("hook_installed", &[]),
     ("hook_failed", &["error"]),

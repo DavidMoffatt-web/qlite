@@ -3,76 +3,33 @@
 
 mod support;
 
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    sync::Arc,
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use qlite::documents::{
     self,
-    media::{self, clock, cover_art, layout, MediaInfo, PlayKey, PlayState, Player},
-    Bitmap, FixedMeasure, Item, OpenContext, Viewport,
+    media::{self, clock, cover_art, layout, Event, PlayKey, Speed, Step},
+    Bitmap, Document, FixedMeasure, Item, OpenContext, Viewport,
 };
-use support::TempDir;
-
-#[derive(Default)]
-struct Fake {
-    state: Option<PlayState>,
-    at: Duration,
-    frame: Option<Arc<Bitmap>>,
-    calls: Vec<String>,
-}
-
-#[derive(Clone)]
-struct FakePlayer {
-    f: Rc<RefCell<Fake>>,
-    info: MediaInfo,
-}
-
-impl Player for FakePlayer {
-    fn info(&self) -> MediaInfo {
-        self.info.clone()
-    }
-    fn state(&self) -> PlayState {
-        self.f.borrow().state.clone().unwrap_or(PlayState::Opening)
-    }
-    fn position(&self) -> Duration {
-        self.f.borrow().at
-    }
-    fn frame(&self) -> Option<Arc<Bitmap>> {
-        self.f.borrow().frame.clone()
-    }
-    fn play(&mut self) {
-        let mut f = self.f.borrow_mut();
-        f.calls.push("play".into());
-        f.state = Some(PlayState::Playing);
-    }
-    fn pause(&mut self) {
-        let mut f = self.f.borrow_mut();
-        f.calls.push("pause".into());
-        f.state = Some(PlayState::Paused);
-    }
-    fn seek(&mut self, to: Duration) {
-        let mut f = self.f.borrow_mut();
-        f.calls.push(format!("seek {}", to.as_millis()));
-        f.at = to;
-    }
-}
-
-fn player(state: PlayState, duration: u64) -> (Rc<RefCell<Fake>>, FakePlayer) {
-    let f = Rc::new(RefCell::new(Fake { state: Some(state), ..Fake::default() }));
-    let info = MediaInfo { duration: Some(Duration::from_secs(duration)), ..MediaInfo::default() };
-    (f.clone(), FakePlayer { f, info })
-}
+use support::{media_engine::SimEngine, TempDir};
 
 fn vp() -> Viewport {
     Viewport::new(800, 600)
 }
 
-fn calls(f: &Rc<RefCell<Fake>>) -> Vec<String> {
-    std::mem::take(&mut f.borrow_mut().calls)
+/// A preview of a stand-in file `secs` long, playing, with the opening steps taken.
+fn playing(name: &str, video: bool, secs: u64) -> (SimEngine, Box<dyn Document>) {
+    let e = SimEngine::new(secs, video);
+    let mut doc = media::document(Box::new(e.clone()), name.into(), video, None, true);
+    settle(&mut doc);
+    e.steps();
+    (e, doc)
+}
+
+/// Lets the player's events in, as the window does when it repaints.
+fn settle(doc: &mut Box<dyn Document>) {
+    for _ in 0..10 {
+        doc.view(&vp(), &FixedMeasure);
+    }
 }
 
 #[test]
@@ -101,54 +58,64 @@ fn off_windows_a_media_file_gets_a_card_saying_why() {
 
 #[test]
 fn the_button_plays_and_pauses_and_a_finished_file_starts_again() {
-    let (f, p) = player(PlayState::Playing, 60);
-    let mut doc = media::document(Box::new(p), "song.mp3".into(), false, None);
+    let (e, mut doc) = playing("song.mp3", false, 60);
     let b = layout(&vp()).button;
     let (x, y) = (b.x + b.w / 2, b.y + b.h / 2);
     assert!(doc.click(&vp(), &FixedMeasure, x, y).is_some());
-    assert_eq!(calls(&f), ["pause"]);
+    settle(&mut doc);
+    assert_eq!(e.steps(), [Step::Pause]);
     doc.click(&vp(), &FixedMeasure, x, y);
-    assert_eq!(calls(&f), ["play"]);
-    f.borrow_mut().state = Some(PlayState::Ended);
+    settle(&mut doc);
+    assert_eq!(e.steps(), [Step::Start(None)]);
+    e.push(Event::Ended);
+    settle(&mut doc);
     doc.click(&vp(), &FixedMeasure, x, y);
-    assert_eq!(calls(&f), ["seek 0", "play"]);
+    settle(&mut doc);
+    assert_eq!(e.steps(), [Step::Start(Some(Duration::ZERO))]);
 }
 
 #[test]
 fn a_click_on_the_bar_seeks_to_that_point() {
-    let (f, p) = player(PlayState::Playing, 100);
-    let mut doc = media::document(Box::new(p), "clip.mp4".into(), true, None);
+    let (e, mut doc) = playing("clip.mp4", true, 100);
     let t = layout(&vp()).track;
     doc.click(&vp(), &FixedMeasure, t.x + t.w / 4, t.y + 1);
-    let seek: Vec<_> = calls(&f);
-    assert_eq!(seek.len(), 1);
-    let ms: u64 = seek[0].trim_start_matches("seek ").parse().unwrap();
-    assert!((24_000..=26_000).contains(&ms), "{ms}");
+    let steps = e.steps();
+    let [Step::Start(Some(at))] = steps[..] else { panic!("{steps:?}") };
+    assert!((24_000..=26_000).contains(&at.as_millis()), "{at:?}");
+}
+
+#[test]
+fn a_video_opened_without_autoplay_shows_its_first_frame_and_holds() {
+    let e = SimEngine::new(10, true);
+    let mut doc = media::document(Box::new(e.clone()), "clip.mp4".into(), true, None, false);
+    settle(&mut doc);
+    assert_eq!(e.steps(), [Step::Speed(Speed::Still), Step::Start(Some(Duration::ZERO))]);
+    assert!(!e.sim.borrow().playing());
 }
 
 #[test]
 fn a_click_on_a_video_plays_and_pauses_but_not_on_an_audio_files_tags() {
-    let (f, p) = player(PlayState::Playing, 10);
-    let mut video = media::document(Box::new(p.clone()), "clip.mp4".into(), true, None);
+    let (e, mut video) = playing("clip.mp4", true, 10);
     video.click(&vp(), &FixedMeasure, 400, 200);
-    assert_eq!(calls(&f), ["pause"]);
-    let mut audio = media::document(Box::new(p), "song.mp3".into(), false, None);
+    assert_eq!(e.steps(), [Step::Pause]);
+    let (e, mut audio) = playing("song.mp3", false, 10);
     assert!(audio.click(&vp(), &FixedMeasure, 400, 200).is_none());
-    assert!(calls(&f).is_empty());
+    assert!(e.steps().is_empty());
 }
 
 #[test]
 fn left_and_right_jump_five_seconds_inside_the_file_and_enter_toggles() {
-    let (f, p) = player(PlayState::Playing, 12);
-    let mut doc = media::document(Box::new(p), "song.mp3".into(), false, None);
-    f.borrow_mut().at = Duration::from_secs(3);
+    let (e, mut doc) = playing("song.mp3", false, 12);
+    e.sim.borrow_mut().clock = Duration::from_secs(3);
     assert!(doc.media_key(PlayKey::Back));
-    assert_eq!(calls(&f), ["seek 0"]);
-    f.borrow_mut().at = Duration::from_secs(10);
+    assert_eq!(e.steps(), [Step::Start(Some(Duration::ZERO))]);
+    settle(&mut doc);
+    e.sim.borrow_mut().clock = Duration::from_secs(10);
     doc.media_key(PlayKey::Forward);
-    assert_eq!(calls(&f), ["seek 12000"]);
+    assert_eq!(e.steps(), [Step::Start(Some(Duration::from_secs(12)))]);
+    settle(&mut doc);
     doc.media_key(PlayKey::Toggle);
-    assert_eq!(calls(&f), ["pause"]);
+    assert_eq!(e.steps(), [Step::Pause]);
 }
 
 #[test]
@@ -163,9 +130,10 @@ fn other_documents_leave_the_media_keys_to_scrolling() {
 
 #[test]
 fn a_video_frame_is_fitted_above_the_controls_with_its_shape_kept() {
-    let (f, p) = player(PlayState::Playing, 10);
-    f.borrow_mut().frame = Some(Arc::new(Bitmap { alpha: false, width: 160, height: 90, bgrx: vec![0; 160 * 90 * 4] }));
-    let mut doc = media::document(Box::new(p), "clip.mp4".into(), true, None);
+    let mut e = SimEngine::new(10, true);
+    e.frame = Some(Arc::new(Bitmap { alpha: false, width: 160, height: 90, bgrx: vec![0; 160 * 90 * 4] }));
+    let mut doc = media::document(Box::new(e), "clip.mp4".into(), true, None, true);
+    settle(&mut doc);
     let frame = doc.view(&vp(), &FixedMeasure);
     let content = layout(&vp()).content;
     let rect = frame
@@ -185,24 +153,38 @@ fn a_video_frame_is_fitted_above_the_controls_with_its_shape_kept() {
 
 #[test]
 fn an_audio_file_shows_its_tags_and_time_and_ticks_only_while_playing() {
-    let (f, mut p) = player(PlayState::Playing, 225);
-    p.info.title = Some("Blue Train".into());
-    p.info.artist = Some("John Coltrane".into());
-    f.borrow_mut().at = Duration::from_secs(61);
-    let mut doc = media::document(Box::new(p), "track01.mp3".into(), false, None);
+    let mut e = SimEngine::new(225, false);
+    e.info.title = Some("Blue Train".into());
+    e.info.artist = Some("John Coltrane".into());
+    let mut doc = media::document(Box::new(e.clone()), "track01.mp3".into(), false, None, true);
+    settle(&mut doc);
+    e.sim.borrow_mut().clock = Duration::from_secs(61);
     let text = doc.view(&vp(), &FixedMeasure).texts().join("\n");
     for want in ["Blue Train", "John Coltrane", "track01.mp3", "1:01 / 3:45"] {
         assert!(text.contains(want), "{want}: {text}");
     }
     assert!(doc.repaint_after().is_some());
-    f.borrow_mut().state = Some(PlayState::Paused);
+    doc.media_key(PlayKey::Toggle);
+    settle(&mut doc);
+    assert_eq!(doc.repaint_after(), None);
+}
+
+#[test]
+fn a_preview_looks_again_while_the_player_has_not_answered() {
+    let e = SimEngine::new(10, true);
+    e.sim.borrow_mut().auto = false;
+    let mut doc = media::document(Box::new(e.clone()), "clip.mp4".into(), true, None, true);
+    assert!(doc.repaint_after().is_some(), "the start is waiting for its event");
+    e.push(Event::Started);
+    settle(&mut doc);
     assert_eq!(doc.repaint_after(), None);
 }
 
 #[test]
 fn a_failure_is_shown_in_words() {
-    let (_f, p) = player(PlayState::Failed("Windows has no decoder for this file's audio or video".into()), 10);
-    let mut doc = media::document(Box::new(p), "clip.mkv".into(), true, None);
+    let e = SimEngine::new(10, true);
+    e.push(Event::Failed("Windows has no decoder for this file's audio or video".into()));
+    let mut doc = media::document(Box::new(e), "clip.mkv".into(), true, None, true);
     let text = doc.view(&vp(), &FixedMeasure).texts().join("\n");
     assert!(text.contains("no decoder"), "{text}");
 }
@@ -332,4 +314,15 @@ fn files_without_a_cover_or_with_broken_tags_have_none() {
         many.extend(b"ID3\x03\x00\x00\x00\x00\x00\x00");
     }
     assert_eq!(cover_art(&many), None);
+}
+
+#[test]
+fn only_a_player_is_stopped_with_a_time_limit_when_the_viewer_exits() {
+    let (_, audio) = playing("song.mp3", false, 10);
+    let (_, video) = playing("clip.mp4", true, 10);
+    assert!(audio.stop_before_exit() && video.stop_before_exit());
+    let dir = TempDir::new("media-exit");
+    let path = dir.join("notes.txt");
+    std::fs::write(&path, b"hello").unwrap();
+    assert!(!documents::open(&path, &OpenContext::default()).stop_before_exit());
 }

@@ -28,13 +28,12 @@ use qlite::debug::{Event as DebugEvent, KeyFocus};
 use qlite::documents::theme::Choice;
 use qlite::handover::SHOW_PATH;
 use qlite::handover::{
-    ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, RELOAD_SETTINGS, SAVE_SETTING, THEME, UNPINNED, VIEWER_MUTEX,
+    ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, PREVIEW_KEY_CHANGED, RAISE_IF_SHOWING, RELOAD_SETTINGS, SAVE_SETTING, THEME, UNPINNED, VIEW,
+    VIEWER_MUTEX,
 };
-use qlite::helper::runtime::{Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
-use qlite::helper::{
-    foreground_class, hook_check, keep_from_app, Event, Focus, HookCheck, Key, Modifiers, PinCheck, Selection, EVERYTHING_CLASS, EVERYTHING_RESULTS,
-    COPY_PATH_CLASS, COPY_PATH_ITEMS, HELPER_MUTEX,
-};
+use qlite::helper::runtime::{Apply, Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
+use qlite::file_managers::{spec, Read};
+use qlite::helper::{hook_check, keep_from_app, Event, HookCheck, Key, Modifiers, PinCheck, Selection, HELPER_MUTEX};
 use qlite::hotkey::Hotkey;
 use windows::{
     core::{Interface, GUID, VARIANT},
@@ -52,7 +51,7 @@ use windows::{
     },
 };
 
-use super::{debug, copy_path, instance as win_instance, tray};
+use super::{copy_path, debug, file_managers, instance as win_instance, tray};
 
 /// The inbox's sending end: the hook thread and the tray post here.
 static TX: OnceLock<mpsc::Sender<Event>> = OnceLock::new();
@@ -63,60 +62,30 @@ static INBOX_EVENT: OnceLock<isize> = OnceLock::new();
 static PIN_WINDOW: OnceLock<isize> = OnceLock::new();
 /// The low-level mouse hook (a raw HHOOK; 0 = none), set and read on the hook thread only.
 static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
-/// The preview key from the settings file ([`pack_key`]), set before the hook is installed
+/// The preview key from the settings file ([`Hotkey::pack`]), set before the hook is installed
 /// and again whenever the settings window saves.
 static PREVIEW_KEY: AtomicU32 = AtomicU32::new(vk_space_packed());
 /// `[apps] space_to_app`: plain Space also reaches File Pilot and One Commander.
 static SPACE_TO_APP: AtomicBool = AtomicBool::new(false);
-/// Whether `[apps] everything` is on (experimental, off unless asked for).
-static EVERYTHING_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Posted to [`PIN_WINDOW`]: WPARAM 1 hooks the mouse, 0 unhooks it.
 const WM_WATCH_CLICKS: u32 = WM_APP + 2;
-
-/// A preview key in one word, so the hook reads it with a single load: the virtual-key code,
-/// then one bit per modifier.
-fn pack_key(k: Hotkey) -> u32 {
-    k.vk as u32 | (k.mods.ctrl as u32) << 16 | (k.mods.shift as u32) << 17 | (k.mods.alt as u32) << 18 | (k.mods.win as u32) << 19
-}
-
-fn unpack_key(v: u32) -> Hotkey {
-    let bit = |n: u32| v & (1 << n) != 0;
-    Hotkey { vk: v as u16, mods: Modifiers { ctrl: bit(16), shift: bit(17), alt: bit(18), win: bit(19) } }
-}
 
 const fn vk_space_packed() -> u32 {
     qlite::hotkey::vk::SPACE as u32
 }
 
 /// The `[keys]` and `[apps]` values the hook and the shell side go by.
-fn apply_hook_settings(s: &qlite::settings::Settings) {
-    PREVIEW_KEY.store(pack_key(s.preview_key), Ordering::Relaxed);
-    SPACE_TO_APP.store(s.space_to_app, Ordering::Relaxed);
-    copy_path::enable(s.filepilot, s.onecommander);
-    EVERYTHING_ON.store(s.everything, Ordering::Relaxed);
+fn apply_hook_settings(k: &qlite::settings::HookKeys) {
+    PREVIEW_KEY.store(k.preview_key.pack(), Ordering::Relaxed);
+    SPACE_TO_APP.store(k.space_to_app, Ordering::Relaxed);
+    file_managers::enable(k.apps);
 }
 
 /// The settings window saved: read the file again, off the hook thread (a slow profile
-/// folder must never hold up a key press). The preview key, `[apps]`, file types, theme and
-/// debug mode change at once; each Preview reads the rest when it opens.
+/// folder must never hold up a key press). The worker then applies what changed (see
+/// `qlite::helper`'s `SettingsLoaded`); each Preview reads the rest when it opens.
 fn reload_settings() {
-    std::thread::spawn(|| {
-        let loaded = super::load_settings();
-        apply_hook_settings(&loaded.settings);
-        let cli = qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>());
-        debug::set_on(qlite::debug::enabled(cli, loaded.settings.debug_on()));
-        let key_name = loaded.settings.preview_key.name();
-        debug::emit(|| DebugEvent::PreviewKey { name: &key_name });
-        let choice = loaded.settings.theme;
-        if tray::theme_code() != choice.code() {
-            tray::set_theme(choice);
-            let name = std::path::Path::new(choice.name());
-            for hwnd in win_instance::viewer_window().into_iter().chain(win_instance::pinned_windows()) {
-                win_instance::send(hwnd, THEME, Some(name));
-            }
-        }
-        post(Event::SettingsLoaded(loaded));
-    });
+    std::thread::spawn(|| post(Event::SettingsLoaded(super::load_settings())));
 }
 
 /// Posts an event to the worker thread. Cheap enough for the hook: a channel send and one
@@ -154,7 +123,7 @@ pub fn run() {
     // Settings are read at start, and again when the settings window saves (a Viewer reads
     // its own on open). The key is needed before the hook goes in.
     let loaded = super::load_settings();
-    apply_hook_settings(&loaded.settings);
+    apply_hook_settings(&loaded.settings.keys());
     let key_name = loaded.settings.preview_key.name();
     debug::emit(|| DebugEvent::PreviewKey { name: &key_name });
 
@@ -298,13 +267,13 @@ extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRES
             let m = &*(lparam.0 as *const MSLLHOOKSTRUCT);
             let under = WindowFromPoint(m.pt);
             if !under.0.is_null() {
-                let (fg, focus) = classes(GetAncestor(under, GA_ROOT), under);
-                let focus = Focus { foreground_class: &fg, focus_class: &focus };
+                let (focus, fg, focused) = file_managers::focus(GetAncestor(under, GA_ROOT), under);
                 let mods = modifiers();
                 let check = hook_check(Key::Click, mods, focus);
                 debug::emit_later(|| DebugEvent::Key {
                     key: Key::Click,
-                    focus: Some(KeyFocus { check, foreground: &fg, focus: focus.focus_class, modifier: mods.any() }),
+                    waited_ms: waited_ms(m.time),
+                    focus: Some(KeyFocus { check, foreground: &fg, focus: &focused, modifier: mods.any() }),
                 });
                 if check == HookCheck::Wanted {
                     post(Event::Key(Key::Click));
@@ -588,20 +557,53 @@ impl Tray for Win32 {
     }
     fn save_setting(&mut self, change: &qlite::settings::Change) {
         if let Some(path) = qlite::settings::default_path() {
-            let _ = qlite::settings::save(&path, change);
+            let _ = super::settings_save::locked(|| qlite::settings::save(&path, change));
+        }
+    }
+    fn push_view(&mut self, key: &'static str, mode: qlite::documents::ViewMode) {
+        let Some(data) = qlite::handover::save_message(&qlite::settings::Change::View(key, mode)) else { return };
+        let data = std::path::Path::new(&data);
+        for hwnd in open_previews() {
+            win_instance::send(hwnd, VIEW, Some(data));
         }
     }
     fn set_theme(&mut self, choice: Choice) {
         self.save_setting(&qlite::settings::Change::Theme(choice));
-        tray::set_theme(choice);
-        // The live Preview and every pinned one redraw now.
-        let name = std::path::Path::new(choice.name());
-        for hwnd in win_instance::viewer_window().into_iter().chain(win_instance::pinned_windows()) {
-            win_instance::send(hwnd, THEME, Some(name));
-        }
+        self.show_theme(choice);
     }
     fn exit(&mut self) {
         tray::quit();
+    }
+}
+
+/// Every open Preview: the live one and the pinned ones.
+fn open_previews() -> impl Iterator<Item = HWND> {
+    win_instance::viewer_window().into_iter().chain(win_instance::pinned_windows())
+}
+
+impl Apply for Win32 {
+    fn apply_keys(&mut self, keys: &qlite::settings::HookKeys) {
+        apply_hook_settings(keys);
+        let key_name = keys.preview_key.name();
+        debug::emit(|| DebugEvent::PreviewKey { name: &key_name });
+    }
+    fn send_preview_key(&mut self, key: Hotkey) {
+        let name = key.name();
+        for hwnd in open_previews() {
+            win_instance::send(hwnd, PREVIEW_KEY_CHANGED, Some(std::path::Path::new(&name)));
+        }
+    }
+    fn set_debug(&mut self, on: bool) {
+        let cli = qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>());
+        debug::set_on(qlite::debug::enabled(cli, on));
+    }
+    fn show_theme(&mut self, choice: Choice) {
+        tray::set_theme(choice);
+        // The live Preview and every pinned one redraw now.
+        let name = std::path::Path::new(choice.name());
+        for hwnd in open_previews() {
+            win_instance::send(hwnd, THEME, Some(name));
+        }
     }
 }
 
@@ -628,7 +630,7 @@ extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESU
             if k.dwExtraInfo == copy_path::INJECTED {
                 return CallNextHookEx(None, code, wparam, lparam);
             }
-            let preview_key = unpack_key(PREVIEW_KEY.load(Ordering::Relaxed));
+            let preview_key = Hotkey::unpack(PREVIEW_KEY.load(Ordering::Relaxed));
             let vk = VIRTUAL_KEY(k.vkCode as u16);
             // The modifiers are read only for the keys the Helper cares about.
             let key = if vk.0 == preview_key.vk {
@@ -645,17 +647,13 @@ extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESU
                 .map(|key| (key, modifiers()))
             };
             if let Some((key, mods)) = key {
-                if let Some((fg, focus)) = focus_classes() {
-                    let focus = Focus { foreground_class: &fg, focus_class: &focus };
+                if let Some((fg, focused)) = focus_hwnds() {
+                    let (focus, fg, focused) = file_managers::focus(fg, focused);
                     let check = hook_check(key, mods, focus);
                     debug::emit_later(|| DebugEvent::Key {
                         key,
-                        focus: Some(KeyFocus {
-                            check,
-                            foreground: &fg,
-                            focus: focus.focus_class,
-                            modifier: mods.any(),
-                        }),
+                        waited_ms: waited_ms(k.time),
+                        focus: Some(KeyFocus { check, foreground: &fg, focus: &focused, modifier: mods.any() }),
                     });
                     if check == HookCheck::Wanted {
                         post(Event::Key(key));
@@ -664,12 +662,18 @@ extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESU
                         }
                     }
                 } else {
-                    debug::emit_later(|| DebugEvent::Key { key, focus: None });
+                    debug::emit_later(|| DebugEvent::Key { key, waited_ms: waited_ms(k.time), focus: None });
                 }
             }
         }
         CallNextHookEx(None, code, wparam, lparam)
     }
+}
+
+/// How long ago Windows stamped an input whose hook struct carries `time` (the tick count
+/// then). Only the debug log asks; the tick count wraps after 49 days, hence the wrapping.
+fn waited_ms(time: u32) -> u32 {
+    unsafe { windows::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(time)
 }
 
 unsafe fn modifiers() -> Modifiers {
@@ -680,12 +684,6 @@ unsafe fn modifiers() -> Modifiers {
         alt: down(VK_MENU),
         win: down(VK_LWIN) || down(VK_RWIN),
     }
-}
-
-fn class_of(hwnd: HWND) -> String {
-    let mut buf = [0u16; 256];
-    let n = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
-    String::from_utf16_lossy(&buf[..n])
 }
 
 /// The foreground window and the window with the keyboard focus inside it.
@@ -703,94 +701,85 @@ unsafe fn focus_hwnds() -> Option<(HWND, HWND)> {
     Some((fg, gti.hwndFocus))
 }
 
-unsafe fn focus_classes() -> Option<(String, String)> {
-    let (fg, focus) = focus_hwnds()?;
-    Some(classes(fg, focus))
-}
-
-/// The classes the hook check goes by, for this top-level window and focused window.
-/// Everything is named [`EVERYTHING_CLASS`], and while its result list has the focus that
-/// focus is reported as [`EVERYTHING_RESULTS`].
-unsafe fn classes(fg: HWND, focus: HWND) -> (String, String) {
-    if copy_path::is_copy_path_app(fg) {
-        let focus = if copy_path::caret_showing(fg) { "Edit" } else { COPY_PATH_ITEMS };
-        return (COPY_PATH_CLASS.to_string(), focus.to_string());
-    }
-    let (fg_class, focus_class) = (class_of(fg), class_of(focus));
-    if foreground_class(&fg_class) != EVERYTHING_CLASS {
-        return (fg_class, focus_class);
-    }
-    // Everything is only a browser while its support is switched on.
-    if !EVERYTHING_ON.load(Ordering::Relaxed) {
-        return (fg_class, focus_class);
-    }
-    if focus_class != "Edit" && everything_results(fg).is_some() {
-        return (EVERYTHING_CLASS.to_string(), EVERYTHING_RESULTS.to_string());
-    }
-    (EVERYTHING_CLASS.to_string(), focus_class)
-}
-
-/// Everything's hidden "result list has the focus" window, a child of its search window.
-unsafe fn everything_results(everything: HWND) -> Option<HWND> {
-    let class: Vec<u16> = EVERYTHING_RESULTS.encode_utf16().chain(Some(0)).collect();
-    FindWindowExW(everything, None, windows::core::PCWSTR(class.as_ptr()), windows::core::PCWSTR::null())
-        .ok()
-        .filter(|h| !h.0.is_null())
-}
-
-/// The focused result in Everything: the text of its hidden window. No clipboard, no COM.
-unsafe fn everything_selection(everything: HWND) -> Selection {
-    let Some(results) = everything_results(everything) else { return Selection::Unknown };
-    let mut buf = vec![0u16; 32_768];
-    let n = GetWindowTextW(results, &mut buf).max(0) as usize;
-    let text = String::from_utf16_lossy(&buf[..n]);
-    let path = PathBuf::from(text.trim());
-    if path.as_os_str().is_empty() || !path.is_absolute() {
-        Selection::Nothing
-    } else {
-        Selection::One(path)
-    }
-}
-
 /// Asks the shell what is selected in whichever Explorer view, desktop or Open/Save dialog
 /// has the focus.
 fn selection() -> Selection {
     unsafe {
         let Some((fg, focus)) = focus_hwnds() else { return Selection::Unknown };
-        let fg_class = class_of(fg);
-        if fg_class == DIALOG_CLASS {
-            return dialog_selection(fg, focus);
-        }
-        if foreground_class(&fg_class) == EVERYTHING_CLASS && EVERYTHING_ON.load(Ordering::Relaxed) {
-            return everything_selection(fg);
-        }
-        if copy_path::is_copy_path_app(fg) {
-            // The clipboard's owner must pump messages: the hook thread's window does.
-            let Some(&owner) = PIN_WINDOW.get() else { return Selection::Unknown };
-            return copy_path::selection(HWND(owner as *mut _));
-        }
-        let Ok(windows) = CoCreateInstance::<_, IShellWindows>(&ShellWindows, None, CLSCTX_ALL) else {
-            return Selection::Unknown;
-        };
-
-        // Candidate browsers: the desktop, then every open Explorer window/tab.
-        let mut candidates: Vec<IDispatch> = Vec::new();
-        let mut hwnd_out = 0i32;
-        let empty = VARIANT::default();
-        if let Ok(d) = windows.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut hwnd_out, SWFO_NEEDDISPATCH) {
-            candidates.push(d);
-        }
-        let count = windows.Count().unwrap_or(0);
-        for i in 0..count {
-            if let Ok(d) = windows.Item(&VARIANT::from(i)) {
-                candidates.push(d);
+        // Any other window in front still asks the shell, as before: the focused view is
+        // looked for among every Explorer window.
+        let read = file_managers::manager(fg, &file_managers::class_of(fg)).map_or(Read::Shell, |m| spec(m).read);
+        match read {
+            Read::Shell => shell_selection(focus),
+            Read::FileDialog => dialog_selection(fg, focus),
+            Read::WindowText => file_managers::window_text_selection(fg),
+            Read::CopyPathKeys => {
+                // The clipboard's owner must pump messages: the hook thread's window does.
+                let Some(&owner) = PIN_WINDOW.get() else { return Selection::Unknown };
+                copy_path::selection(HWND(owner as *mut _))
             }
         }
+    }
+}
 
-        candidates
-            .iter()
-            .find_map(|disp| selection_if_focused(disp, focus))
-            .unwrap_or(Selection::Unknown)
+/// The selection of whichever Explorer window, tab or desktop view holds the focus.
+unsafe fn shell_selection(focus: HWND) -> Selection {
+    // Each Explorer window answers on its own thread, and on a busy Shared host a
+    // window that isn't the one in use can be slow to answer. So the window that had the
+    // focus last time is asked first, then the other windows, and the desktop last.
+    if let Some(sel) = LAST_BROWSER.with(|l| l.borrow().as_ref().and_then(|d| selection_if_focused(d, focus))) {
+        return sel;
+    }
+    let Some(windows) = shell_windows() else { return Selection::Unknown };
+    let count = match windows.Count() {
+        Ok(n) => n,
+        // Explorer restarted since: the kept object is gone. Ask a fresh one.
+        Err(_) => {
+            SHELL_WINDOWS.with(|w| w.borrow_mut().take());
+            let Some(w) = shell_windows() else { return Selection::Unknown };
+            return found(browsers(&w, w.Count().unwrap_or(0)), focus);
+        }
+    };
+    found(browsers(&windows, count), focus)
+}
+
+thread_local! {
+    /// The shell's window list, kept on the worker (an STA) between lookups.
+    static SHELL_WINDOWS: std::cell::RefCell<Option<IShellWindows>> = const { std::cell::RefCell::new(None) };
+    /// The browser whose view had the focus at the last lookup.
+    static LAST_BROWSER: std::cell::RefCell<Option<IDispatch>> = const { std::cell::RefCell::new(None) };
+}
+
+fn shell_windows() -> Option<IShellWindows> {
+    SHELL_WINDOWS.with(|w| {
+        let mut w = w.borrow_mut();
+        if w.is_none() {
+            *w = unsafe { CoCreateInstance::<_, IShellWindows>(&ShellWindows, None, CLSCTX_ALL) }.ok();
+        }
+        w.clone()
+    })
+}
+
+/// Every open Explorer window/tab, fetched one at a time as asked for, then the desktop.
+fn browsers(windows: &IShellWindows, count: i32) -> impl Iterator<Item = IDispatch> + '_ {
+    let explorers = (0..count).filter_map(move |i| unsafe { windows.Item(&VARIANT::from(i)) }.ok());
+    let desktop = std::iter::once(()).filter_map(move |_| {
+        let mut hwnd_out = 0i32;
+        let empty = VARIANT::default();
+        unsafe { windows.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut hwnd_out, SWFO_NEEDDISPATCH) }.ok()
+    });
+    explorers.chain(desktop)
+}
+
+/// The selection in whichever browser's view holds the focus, remembered for next time.
+fn found(mut candidates: impl Iterator<Item = IDispatch>, focus: HWND) -> Selection {
+    let hit = candidates.find_map(|d| unsafe { selection_if_focused(&d, focus) }.map(|sel| (d, sel)));
+    match hit {
+        Some((d, sel)) => {
+            LAST_BROWSER.with(|l| *l.borrow_mut() = Some(d));
+            sel
+        }
+        None => Selection::Unknown,
     }
 }
 
@@ -829,9 +818,6 @@ unsafe fn display_name(item: &IShellItem, form: SIGDN) -> Option<String> {
     CoTaskMemFree(Some(name.0 as *const _));
     text
 }
-
-/// Window class of the standard Open/Save dialogs (and of every other dialog box).
-const DIALOG_CLASS: &str = "#32770";
 
 /// What is selected in an Open/Save dialog. Its shell view lives in the app that opened it,
 /// out of reach of the Helper's COM, so this reads what the dialog shows instead: the
@@ -877,7 +863,7 @@ unsafe fn dialog_selection(dialog: HWND, focus: HWND) -> Selection {
 /// Is `focus` a `SHELLDLL_DefView` or inside one, below `dialog`?
 unsafe fn inside_shell_view(dialog: HWND, mut focus: HWND) -> bool {
     while !focus.0.is_null() && focus != dialog {
-        if class_of(focus) == "SHELLDLL_DefView" {
+        if file_managers::class_of(focus) == "SHELLDLL_DefView" {
             return true;
         }
         focus = GetParent(focus).unwrap_or_default();
@@ -890,7 +876,7 @@ unsafe fn inside_shell_view(dialog: HWND, mut focus: HWND) -> bool {
 unsafe fn dialog_address(dialog: HWND) -> Option<Address> {
     unsafe extern "system" fn visit(hwnd: HWND, found: LPARAM) -> BOOL {
         let found = &mut *(found.0 as *mut Option<Address>);
-        if class_of(hwnd) == "ToolbarWindow32" {
+        if file_managers::class_of(hwnd) == "ToolbarWindow32" {
             let mut buf = [0u16; 1024];
             let n = GetWindowTextW(hwnd, &mut buf) as usize;
             let text = String::from_utf16_lossy(&buf[..n]);

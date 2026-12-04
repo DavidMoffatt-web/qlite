@@ -14,8 +14,9 @@ use std::{
 };
 
 use super::{Action, Event, Helper, PinCheck, Selection};
-use crate::documents::theme::Choice;
-use crate::settings::Change;
+use crate::documents::{theme::Choice, ViewMode};
+use crate::hotkey::Hotkey;
+use crate::settings::{Change, HookKeys};
 use crate::handover::ViewerExit;
 
 /// How long a file waits for a starting Viewer's ready signal before the Helper gives up on
@@ -101,8 +102,23 @@ pub trait Tray {
     fn set_theme(&mut self, choice: Choice);
     /// Makes `change` in the settings file.
     fn save_setting(&mut self, change: &Change);
+    /// Tells every open Preview the Fill/Fit choice for `key` is now `mode`.
+    fn push_view(&mut self, key: &'static str, mode: ViewMode);
     /// Removes the icon and stops the Helper.
     fn exit(&mut self);
+}
+
+/// Where settings read again from the file take effect ([`Event::SettingsLoaded`]). Called
+/// only for what changed.
+pub trait Apply {
+    /// The keyboard hook and the shell side go by these from now on.
+    fn apply_keys(&mut self, keys: &HookKeys);
+    /// Tells every open Preview, pinned ones too, the new preview key.
+    fn send_preview_key(&mut self, key: Hotkey);
+    /// Debug mode as the settings file asks (a `--debug` flag keeps it on regardless).
+    fn set_debug(&mut self, on: bool);
+    /// Marks the theme choice in the tray menu and tells the open Previews, saving nothing.
+    fn show_theme(&mut self, choice: Choice);
 }
 
 /// What the runtime reports to the debug log. Built only while [`Log::debug_on`] says so.
@@ -124,8 +140,8 @@ pub trait Log {
 }
 
 /// Everything the runtime needs, in one implementation.
-pub trait Ports: Inbox + Clock + Shell + ViewerProcess + Tray + Log {}
-impl<T: Inbox + Clock + Shell + ViewerProcess + Tray + Log> Ports for T {}
+pub trait Ports: Inbox + Clock + Shell + ViewerProcess + Tray + Apply + Log {}
+impl<T: Inbox + Clock + Shell + ViewerProcess + Tray + Apply + Log> Ports for T {}
 
 /// What waits for a starting Viewer. Only the latest is kept: holding an arrow while the
 /// Viewer starts delivers only the file where it stopped.
@@ -238,6 +254,11 @@ impl<P: Ports> Runtime<P> {
             Action::OpenSettings => self.ports.open_settings(),
             Action::SetTheme(choice) => self.ports.set_theme(choice),
             Action::SaveSetting(change) => self.ports.save_setting(&change),
+            Action::ApplyKeys(keys) => self.ports.apply_keys(&keys),
+            Action::SendPreviewKey(key) => self.ports.send_preview_key(key),
+            Action::SetDebug(on) => self.ports.set_debug(on),
+            Action::ShowTheme(choice) => self.ports.show_theme(choice),
+            Action::PushView(key, mode) => self.ports.push_view(key, mode),
             Action::Exit => self.ports.exit(),
             Action::RaisePinned(path) => return Some(Event::PinnedChecked(self.ports.raise_pinned(&path))),
             Action::Forget => self.ports.forget(),

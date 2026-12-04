@@ -139,6 +139,8 @@ impl Viewport {
             Nav::PageUp => (0, -steps.page_y),
             Nav::PageDown => (0, steps.page_y),
             Nav::Wheel(notches) => (0, -notches * steps.wheel_y),
+            Nav::WheelSideways(notches) if sideways => (notches * 3 * steps.line_x, 0),
+            Nav::WheelSideways(_) => return self,
             Nav::Home => return Viewport { scroll_x: 0, scroll_y: 0, ..self },
             Nav::End => return self.scrolled(self.scroll_x, i32::MAX).clamped(extent),
         };
@@ -159,6 +161,9 @@ pub enum Nav {
     End,
     /// Wheel notches as Windows reports them: positive = away from the user (scroll up).
     Wheel(i32),
+    /// Sideways wheel notches (Shift+wheel or a tilt wheel): positive = scroll right. Nothing
+    /// when the content fits the window's width.
+    WheelSideways(i32),
 }
 
 /// How far one step moves, in device pixels. Each document picks its own (a sheet row,

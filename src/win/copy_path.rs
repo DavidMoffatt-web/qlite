@@ -1,26 +1,21 @@
-//! File managers read through their copy-path keys (opt-in under `[apps]`): File Pilot
-//! (`filepilot`) and One Commander (`onecommander`). Neither offers other programs a way to
+//! Reading the selection through an app's copy-path keys ([`qlite::file_managers::Read::CopyPathKeys`]:
+//! File Pilot and One Commander, opt-in under `[apps]`). Neither offers other programs a way to
 //! ask what is selected, so on Space the Helper does what QuickLook does for File Pilot. It
 //! sets the user's clipboard aside, presses the app's copy-path keys (Ctrl+Shift+C in both),
 //! reads the path the app puts on the clipboard, and puts the user's clipboard back. Only
 //! Space reads it, never the arrows or clicks, so the clipboard is borrowed once per preview.
 
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-use qlite::helper::Selection;
+use qlite::{file_managers::parse_copied, helper::Selection};
 use windows::{
-    core::{w, PWSTR},
+    core::w,
     Win32::{
-        Foundation::{CloseHandle, HANDLE, HGLOBAL, HWND},
+        Foundation::{HANDLE, HGLOBAL, HWND},
         System::{
             DataExchange::*,
             Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
             Ole::CF_UNICODETEXT,
-            Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
         },
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
@@ -28,54 +23,6 @@ use windows::{
 
 /// Marks the key presses sent here, so the Helper's own hook passes them by ('QLFP').
 pub const INJECTED: usize = 0x514C_4650;
-
-/// Whether `[apps] filepilot` and `onecommander` are on (set once when the Helper starts).
-static FILEPILOT: AtomicBool = AtomicBool::new(false);
-static ONECOMMANDER: AtomicBool = AtomicBool::new(false);
-/// The last process checked, and whether it was File Pilot: the hook asks on every key it
-/// cares about, and the foreground app rarely changes between presses.
-static LAST_PID: AtomicU32 = AtomicU32::new(0);
-static LAST_WAS: AtomicBool = AtomicBool::new(false);
-
-pub fn enable(filepilot: bool, onecommander: bool) {
-    FILEPILOT.store(filepilot, Ordering::Relaxed);
-    ONECOMMANDER.store(onecommander, Ordering::Relaxed);
-}
-
-/// Whether this top-level window belongs to an app read this way whose switch is on.
-pub fn is_copy_path_app(hwnd: HWND) -> bool {
-    let (fp, oc) = (FILEPILOT.load(Ordering::Relaxed), ONECOMMANDER.load(Ordering::Relaxed));
-    if !fp && !oc {
-        return false;
-    }
-    let mut pid = 0u32;
-    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-    if pid == 0 {
-        return false;
-    }
-    if LAST_PID.load(Ordering::Relaxed) == pid {
-        return LAST_WAS.load(Ordering::Relaxed);
-    }
-    let was = image_name(pid).is_some_and(|n| {
-        let is = |name: &str| n.eq_ignore_ascii_case(name);
-        (fp && (is("FPilot.exe") || is("FilePilot.exe"))) || (oc && is("OneCommander.exe"))
-    });
-    LAST_PID.store(pid, Ordering::Relaxed);
-    LAST_WAS.store(was, Ordering::Relaxed);
-    was
-}
-
-fn image_name(pid: u32) -> Option<String> {
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
-        let _ = CloseHandle(h);
-        let path = String::from_utf16_lossy(&buf[..len as usize]);
-        ok.then(|| path.rsplit('\\').next().unwrap_or_default().to_string())
-    }
-}
 
 /// Whether the window's thread shows a text caret: File Pilot is drawn by hand and One
 /// Commander is WPF, so neither has standard edit windows, and a caret is the one sign that
@@ -230,24 +177,7 @@ pub fn selection(owner: HWND) -> Selection {
 
         match got {
             None => Selection::Unknown,
-            Some(t) => parse(&t),
+            Some(t) => parse_copied(&t),
         }
-    }
-}
-
-/// The copied text: one path, maybe in quotes; one per line for several files.
-fn parse(text: &str) -> Selection {
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    match lines.as_slice() {
-        [] => Selection::Nothing,
-        [one] => {
-            let path = PathBuf::from(one.trim_matches('"').trim());
-            if path.is_absolute() {
-                Selection::One(path)
-            } else {
-                Selection::Nothing
-            }
-        }
-        _ => Selection::Many,
     }
 }
