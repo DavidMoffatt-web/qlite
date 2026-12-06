@@ -1,7 +1,7 @@
 //! `qlite.exe --admin-update [zip]` and `qlite.exe --admin-update --rollback`: an administrator
 //! updating (or rolling back) the one shared copy of qlite, from an administrator command
 //! prompt. The decisions and file work are `qlite::update`; the download is the one Update now
-//! uses (`update.rs`). No window, no self-elevation, and no touching a running Helper: each one
+//! uses (`update.rs`), through the same update run (`qlite::update::run`). No window, no self-elevation, and no touching a running Helper: each one
 //! sees qlite.exe change and moves over by itself (`self_watch.rs`).
 //!
 //! qlite.exe is a GUI-subsystem program, so it has no console of its own: it attaches to the
@@ -15,7 +15,8 @@ use std::{
 };
 
 use qlite::cli::AdminUpdate;
-use qlite::update::{self, exit, InstallError, LatestStep, LogEntry, RollbackError};
+use qlite::update::run::{self, FrontEnd, LocalZip, Outcome, Progress, ReleaseSource};
+use qlite::update::{self, exit, LogEntry};
 use windows::Win32::{
     Foundation::{HANDLE, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{GetFileType, WriteFile, FILE_TYPE_UNKNOWN},
@@ -73,16 +74,17 @@ pub fn run(args: &AdminUpdate) -> i32 {
         out.line("Use either --admin-update <zip> or --admin-update --rollback, not both.");
         return exit::USAGE;
     }
-    let (code, entry) = if args.rollback { rollback(&out) } else { install(&out, args) };
+    let (outcome, source) = act(&out, args);
+    let (to, result) = outcome.log(args.rollback);
     // One line in the update log for every attempt, however it ended.
     let line = update::log_line(&LogEntry {
         time: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
         user: &std::env::var("USERNAME").unwrap_or_else(|_| "unknown".to_string()),
         action: if args.rollback { "rollback" } else { "update" },
         from: update::CURRENT,
-        to: &entry.to,
-        source: &entry.source,
-        result: &entry.result,
+        to: &to,
+        source: &source,
+        result: &result,
     });
     match log_target(folder.as_deref()) {
         Some(path) => {
@@ -92,7 +94,7 @@ pub fn run(args: &AdminUpdate) -> i32 {
         }
         None => out.line("Warning: there is nowhere safe to write the update log."),
     }
-    code
+    outcome.exit_code()
 }
 
 /// Where the log goes: `%ProgramData%\qlite\update.log` if that folder is an administrator's
@@ -117,121 +119,87 @@ fn log_target(exe_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     }
 }
 
-/// What goes in the log besides who, when and from which version.
-struct Entry {
-    to: String,
-    source: String,
-    result: String,
-}
+/// Shows a run's progress on the console.
+struct Console<'a>(&'a Out);
 
-impl Entry {
-    fn failed(to: &str, source: &str, why: impl Into<String>) -> Entry {
-        Entry { to: to.to_string(), source: source.to_string(), result: format!("failed: {}", why.into()) }
+impl FrontEnd for Console<'_> {
+    fn progress(&mut self, step: Progress) {
+        let out = self.0;
+        match step {
+            Progress::Folder(dir) => out.line(&format!("qlite {} in {}", update::CURRENT, dir.display())),
+            Progress::AskingLatest => out.line("Asking GitHub for the latest release..."),
+            Progress::Latest(v) => out.line(&format!("The latest release is qlite {v}.")),
+            Progress::CheckingZip(zip) => out.line(&format!("Checking {} against its SHA256SUMS.txt...", zip.display())),
+            Progress::Downloading(v) => out.line(&format!("Downloading qlite {v}...")),
+            Progress::CheckingDownload => out.line("Checking the download..."),
+            Progress::Reinstalling => out.line("That is the version already installed; installing it again."),
+            Progress::Installing(v) => out.line(&format!("Installing qlite {v}...")),
+            Progress::RollingBack => out.line("Swapping in the previous version..."),
+        }
     }
 }
 
-fn install(out: &Out, args: &AdminUpdate) -> (i32, Entry) {
-    let source = args.zip.as_ref().map_or_else(|| "GitHub".to_string(), |z| z.display().to_string());
-    let Some(dir) = this_copy() else {
-        out.line("Can't find qlite.exe's folder, or this copy isn't named qlite.exe, so it can't be updated.");
-        return (exit::INSTALL, Entry::failed("?", &source, "not a qlite.exe copy"));
-    };
-    out.line(&format!("qlite {} in {}", update::CURRENT, dir.display()));
-    let found = match &args.zip {
-        Some(zip) => {
-            out.line(&format!("Checking {} against its SHA256SUMS.txt...", zip.display()));
-            update::open_local(zip).map_err(|e| (exit::SOURCE, e))
-        }
-        None => {
-            out.line("Asking GitHub for the latest release...");
-            let latest = match super::update::latest_version() {
-                Ok(v) => v,
-                Err(why) => {
-                    out.line(&format!("Not installed: {why}"));
-                    return (exit::DOWNLOAD, Entry::failed("?", &source, why));
-                }
-            };
-            out.line(&format!("The latest release is qlite {latest}."));
-            match update::latest_step(latest, update::Version::current()) {
-                LatestStep::UpToDate => {
-                    out.line(&format!("qlite {latest} is already installed: nothing to do."));
-                    return (exit::OK, Entry { to: latest.to_string(), source, result: "already up to date".to_string() });
-                }
-                LatestStep::Downgrade => {
-                    out.line(&format!("Not installed: the latest release on GitHub, qlite {latest}, is older than the {} installed here.", update::CURRENT));
-                    out.line("To go back on purpose, use --admin-update --rollback or --admin-update <zip of that release>.");
-                    return (exit::DOWNGRADE, Entry::failed(&latest.to_string(), &source, "latest release is older than the installed one"));
-                }
-                LatestStep::Install => {}
-            }
-            super::update::fetch(latest, &|step| out.line(step)).map(|files| (latest, files)).map_err(|e| (exit::DOWNLOAD, e))
-        }
-    };
-    let (version, files) = match found {
-        Ok(found) => found,
-        Err((code, why)) => {
-            out.line(&format!("Not installed: {why}"));
-            return (code, Entry::failed("?", &source, why));
-        }
-    };
-    let to = version.to_string();
-    if to == update::CURRENT {
-        out.line("That is the version already installed; installing it again.");
+/// The run, and what it ended in on the console. Returns the outcome and the log's source.
+fn act(out: &Out, args: &AdminUpdate) -> (Outcome, String) {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let mut console = Console(out);
+    if args.rollback {
+        let source = run::copy_dir(&exe).map_or_else(|| "?".to_string(), |d| d.display().to_string());
+        let outcome = run::rollback(&exe, &mut console);
+        say_rollback(out, &outcome);
+        return (outcome, source);
     }
-    out.line(&format!("Installing qlite {version}..."));
-    match update::install(&dir, &files) {
-        Ok(left_alone) => {
-            out.line(&format!("Done. qlite {version} is in {}.", dir.display()));
+    let mut source: Box<dyn ReleaseSource> = match &args.zip {
+        Some(zip) => Box::new(LocalZip::new(zip.clone())),
+        None => Box::new(super::update::GitHub { known: None }),
+    };
+    let outcome = run::install(&exe, source.as_mut(), &mut console);
+    say_install(out, &outcome, run::copy_dir(&exe));
+    (outcome, source.name())
+}
+
+fn say_install(out: &Out, outcome: &Outcome, dir: Option<&std::path::Path>) {
+    let dir = dir.map_or_else(String::new, |d| d.display().to_string());
+    match outcome {
+        Outcome::NotQliteCopy => out.line("Can't find qlite.exe's folder, or this copy isn't named qlite.exe, so it can't be updated."),
+        Outcome::NoRelease { why, .. } | Outcome::Failed { why, .. } => out.line(&format!("Not installed: {why}")),
+        Outcome::UpToDate(v) => out.line(&format!("qlite {v} is already installed: nothing to do.")),
+        Outcome::Older(v) => {
+            out.line(&format!("Not installed: the latest release on GitHub, qlite {v}, is older than the {} installed here.", update::CURRENT));
+            out.line("To go back on purpose, use --admin-update --rollback or --admin-update <zip of that release>.");
+        }
+        Outcome::NotWritable { .. } => out.line(&format!("Can't write to {dir}. Run this from an administrator command prompt.")),
+        Outcome::Installed { to, left_alone } => {
+            out.line(&format!("Done. qlite {to} is in {dir}."));
             for note in left_alone {
                 out.line(&format!("Note: {note}."));
             }
             out.line("The previous version is kept as qlite.exe.old and pdfium.dll.old; --admin-update --rollback goes back to it.");
             out.line("Running copies move over by themselves once their previews are closed.");
-            (exit::OK, Entry { to, source, result: "ok".to_string() })
         }
-        Err(InstallError::NotWritable) => {
-            out.line(&format!("Can't write to {}. Run this from an administrator command prompt.", dir.display()));
-            (exit::NOT_WRITABLE, Entry::failed(&to, &source, "folder not writable"))
-        }
-        Err(InstallError::Failed(why)) => {
-            out.line(&format!("Not installed: {why}"));
-            (exit::INSTALL, Entry::failed(&to, &source, why))
-        }
+        Outcome::NoPrevious(_) | Outcome::RolledBack => {}
     }
 }
 
-fn rollback(out: &Out) -> (i32, Entry) {
-    let Some(dir) = this_copy() else {
-        out.line("Can't find qlite.exe's folder, or this copy isn't named qlite.exe, so it can't be rolled back.");
-        return (exit::INSTALL, Entry::failed("previous", "?", "not a qlite.exe copy"));
-    };
-    let source = dir.display().to_string();
-    out.line(&format!("qlite {} in {}", update::CURRENT, dir.display()));
-    out.line("Swapping in the previous version...");
-    match update::rollback(&dir) {
-        Ok(()) => {
+fn say_rollback(out: &Out, outcome: &Outcome) {
+    match outcome {
+        Outcome::NotQliteCopy => out.line("Can't find qlite.exe's folder, or this copy isn't named qlite.exe, so it can't be rolled back."),
+        Outcome::RolledBack => {
             out.line("Done. qlite.exe and pdfium.dll are the previous version again.");
             out.line("What you rolled back from is kept as .old; --admin-update --rollback again returns to it.");
             out.line("Running copies move over by themselves once their previews are closed.");
-            (exit::OK, Entry { to: "previous".to_string(), source, result: "ok".to_string() })
         }
-        Err(RollbackError::NoPrevious(why)) => {
-            out.line(&format!("Nothing to roll back to: {why}."));
-            (exit::NO_PREVIOUS, Entry::failed("previous", &source, why))
+        Outcome::NoPrevious(why) => out.line(&format!("Nothing to roll back to: {why}.")),
+        Outcome::NotWritable { .. } => {
+            let dir = this_copy().map_or_else(String::new, |d| d.display().to_string());
+            out.line(&format!("Can't write to {dir}. Run this from an administrator command prompt."));
         }
-        Err(RollbackError::NotWritable) => {
-            out.line(&format!("Can't write to {}. Run this from an administrator command prompt.", dir.display()));
-            (exit::NOT_WRITABLE, Entry::failed("previous", &source, "folder not writable"))
-        }
-        Err(RollbackError::Failed(why)) => {
-            out.line(&format!("Not rolled back: {why}"));
-            (exit::INSTALL, Entry::failed("previous", &source, why))
-        }
+        Outcome::Failed { why, .. } => out.line(&format!("Not rolled back: {why}")),
+        _ => {}
     }
 }
 
 /// This exe's folder, if the exe is a `qlite.exe` (the only name the swap replaces).
 fn this_copy() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("qlite.exe")).then(|| exe.parent().map(std::path::Path::to_path_buf))?
+    run::copy_dir(&std::env::current_exe().ok()?).map(std::path::Path::to_path_buf)
 }

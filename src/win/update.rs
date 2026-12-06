@@ -12,14 +12,15 @@
 
 use std::{
     ffi::c_void,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     ptr::{null, null_mut},
     sync::OnceLock,
     time::{Duration, Instant},
 };
 
-use qlite::update::{self, InstallError, Version};
+use qlite::update::run::{self, FrontEnd, Progress, ReleaseSource};
+use qlite::update::{self, Files, Version};
 use windows::{
     core::{w, PCSTR, PCWSTR, PWSTR},
     Win32::{
@@ -29,6 +30,7 @@ use windows::{
         System::{
             Com::{CoInitializeEx, COINIT_APARTMENTTHREADED},
             LibraryLoader::{GetProcAddress, LoadLibraryW},
+            Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
         },
         UI::{
             Shell::ShellExecuteW,
@@ -63,8 +65,13 @@ pub enum Outcome {
     NoHelper,
     /// Installed, but the old Helper didn't move over to the new qlite.exe in time.
     HelperStuck,
+    /// Installed in this copy's folder, but the running Helper is another copy's (from another
+    /// folder), which doesn't move over.
+    OtherCopy,
     /// The folder doesn't let this user replace qlite's files. Nothing was changed.
     CantUpdateHere,
+    /// Nothing to install (already this version, or an older one); the text says which.
+    Nothing(String),
     /// Anything else; the text says what.
     Failed(String),
 }
@@ -301,39 +308,83 @@ fn download(api: &Api, session: &Handle, url: &str, cap: usize) -> Result<Vec<u8
 
 // Update now.
 
+/// GitHub's releases: the latest one, or `known`, the version the About tab's check found.
+pub struct GitHub {
+    pub known: Option<Version>,
+}
+
+impl ReleaseSource for GitHub {
+    fn name(&self) -> String {
+        "GitHub".to_string()
+    }
+
+    fn chosen(&self) -> bool {
+        false
+    }
+
+    fn version(&mut self, progress: &mut dyn FnMut(Progress)) -> Result<Version, String> {
+        if let Some(v) = self.known {
+            return Ok(v);
+        }
+        progress(Progress::AskingLatest);
+        let v = latest_version()?;
+        progress(Progress::Latest(v));
+        Ok(v)
+    }
+
+    fn files(&mut self, version: Version, progress: &mut dyn FnMut(Progress)) -> Result<Files, String> {
+        fetch(version, progress)
+    }
+}
+
+/// The settings window's side of an update run: status text, and closing every Preview just
+/// before the swap (a pinned Preview runs from the old files).
+struct Window<'a>(&'a dyn Fn(&str));
+
+impl FrontEnd for Window<'_> {
+    fn progress(&mut self, step: Progress) {
+        match step {
+            Progress::Downloading(v) => (self.0)(&format!("Downloading qlite {v}...")),
+            Progress::CheckingDownload => (self.0)("Checking the download..."),
+            Progress::Installing(_) => (self.0)("Installing..."),
+            _ => {}
+        }
+    }
+
+    fn before_swap(&mut self) {
+        for hwnd in instance::viewer_window().into_iter().chain(instance::pinned_windows()) {
+            instance::close(hwnd);
+        }
+    }
+}
+
 fn install(version: Version, debug: bool, status: &dyn Fn(&str)) -> Outcome {
     // The exe's path now: once qlite.exe is renamed aside this process's own name moves.
     let Ok(exe) = std::env::current_exe() else { return Outcome::Failed("can't find qlite.exe".to_string()) };
-    let Some(dir) = exe.parent() else { return Outcome::CantUpdateHere };
-    // Only the four files of the release are replaced, by those names: a copy renamed to
-    // something else isn't one this can update.
-    if !exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("qlite.exe")) {
-        return Outcome::CantUpdateHere;
-    }
-    let files = match fetch(version, status) {
-        Ok(files) => files,
-        Err(why) => return Outcome::Failed(why),
-    };
-    status("Installing...");
-    // A pinned Preview runs from the old files; every Preview closes.
-    for hwnd in instance::viewer_window().into_iter().chain(instance::pinned_windows()) {
-        instance::close(hwnd);
-    }
     // This is the user's own update, so the Helper that takes over deletes the `.old` files
     // (`update_cleanup`). It sees this named object, held until we return (that is, until
     // the new Helper has been seen, or the wait below has ended), and no administrator's
     // update ever makes one.
     let _clean = Hold(instance::claim(qlite::update_cleanup::INTENT).0);
     let old_helper = helper_pid();
-    match update::install(dir, &files) {
+    let outcome = run::install(&exe, &mut GitHub { known: Some(version) }, &mut Window(status));
+    match outcome {
         // What it left alone (a LICENSE.txt that isn't qlite's) is no failure.
-        Ok(_) => {}
-        Err(InstallError::NotWritable) => return Outcome::CantUpdateHere,
-        Err(InstallError::Failed(why)) => return Outcome::Failed(why),
+        run::Outcome::Installed { .. } => {}
+        run::Outcome::NotQliteCopy | run::Outcome::NotWritable { .. } => return Outcome::CantUpdateHere,
+        run::Outcome::UpToDate(v) => return Outcome::Nothing(format!("qlite {v} is already installed.")),
+        run::Outcome::Older(v) => return Outcome::Nothing(format!("qlite {v} is older than this copy, so it wasn't installed.")),
+        run::Outcome::NoRelease { why, .. } | run::Outcome::Failed { why, .. } | run::Outcome::NoPrevious(why) => return Outcome::Failed(why),
+        run::Outcome::RolledBack => {}
     }
     // The Helper sees qlite.exe change and starts the new one itself (`self_watch`); all that is
-    // left is to wait for it, so there is one restart, never two.
+    // left is to wait for it, so there is one restart, never two. A Helper from another folder
+    // never sees this one change.
     let Some(old_helper) = old_helper else { return Outcome::NoHelper };
+    let ours = run::copy_dir(&exe);
+    if !helper_folder(old_helper).zip(ours).is_some_and(|(theirs, ours)| run::same_folder(&theirs, ours)) {
+        return Outcome::OtherCopy;
+    }
     status("Restarting...");
     if !wait_for_new_helper(old_helper) {
         return Outcome::HelperStuck;
@@ -355,16 +406,29 @@ impl Drop for Hold {
 }
 
 /// The release's four files, downloaded and checked against `SHA256SUMS.txt`.
-pub fn fetch(version: Version, status: &dyn Fn(&str)) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+pub fn fetch(version: Version, progress: &mut dyn FnMut(Progress)) -> Result<Files, String> {
     let api = api()?;
     let session = unsafe { session(api)? };
-    status(&format!("Downloading qlite {version}..."));
+    progress(Progress::Downloading(version));
     let zip_name = version.zip_name();
     let zip = download(api, &session, &version.asset_url(&zip_name), update::MAX_DOWNLOAD)?;
     let sums = download(api, &session, &version.asset_url("SHA256SUMS.txt"), update::MAX_SUMS)?;
-    status("Checking the download...");
+    progress(Progress::CheckingDownload);
     update::verify(&zip, &zip_name, &String::from_utf8_lossy(&sums))?;
     update::extract(&zip, version)
+}
+
+/// The folder of the program process `pid` runs, if it can be read.
+fn helper_folder(pid: u32) -> Option<PathBuf> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let _close = Hold(Some(process));
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).ok()?;
+        let exe = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
+        exe.parent().map(Path::to_path_buf)
+    }
 }
 
 /// The process id of the Helper in this session, if one is running.
