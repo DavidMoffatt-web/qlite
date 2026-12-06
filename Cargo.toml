@@ -25,6 +25,8 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # Already in the tree via zip; inflates the WMF/EMF pictures inside .doc files.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
+# WebP pictures, decoded here instead of by the WebP Image Extension from the Store.
+image-webp = "0.2"
 
 # Windows-only: the window, the Helper and the pdfium-backed PDF document.
 [target.'cfg(windows)'.dependencies]

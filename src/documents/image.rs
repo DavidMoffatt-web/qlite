@@ -1,10 +1,11 @@
-//! Images: PNG, JPG, GIF, BMP and TIFF, plus WebP and HEIC where Windows has the codec.
+//! Images: PNG, JPG, GIF, BMP, TIFF and WebP, plus HEIC where Windows has the codec.
 //!
 //! Decoded by Windows Imaging Component straight to window size (a 50-megapixel photo costs a
 //! window's worth of pixels, not 200 MB), first frame only, EXIF orientation applied. The WIC
 //! code lives on the Windows side (`src/win/wic.rs`) and reaches this module through
 //! [`platform`](super::platform); sizing, orientation, alpha and the [`Document`] itself are
-//! plain Rust, tested on Linux through a [`Source`] stand-in.
+//! plain Rust, tested on Linux through a [`Source`] stand-in. WebP is decoded in Rust
+//! ([`webp`](super::webp)), by its header, so it needs no Store extension.
 //!
 //! The decoder is reusable: docx and pptx pictures call [`decode_bytes`] (or [`decode_file`]).
 //!
@@ -16,7 +17,7 @@ use std::{path::Path, sync::Arc};
 use crate::photo_pipe::{self, ChildPhoto, Decoder};
 
 use super::{
-    theme, page_stack::{self, PageSource, PageStack, PagedDocument, PlacedPage, TileCache},
+    theme, webp, page_stack::{self, PageSource, PageStack, PagedDocument, PlacedPage, TileCache},
     Bitmap, Color, Document, Format, Selectable, Frame, Item, Measure, OpenContext, Rect, Size, Steps, TextStyle, ViewMode, Viewport,
 };
 
@@ -45,6 +46,9 @@ pub fn open_source(path: &Path) -> Result<Box<dyn Source>, String> {
     if photo_pipe::file_is_heavy(path) {
         return Ok(Box::new(ChildPhoto::open(Decoder::installed(), path)?));
     }
+    if file_is_webp(path) {
+        return Ok(Box::new(webp::Webp::open(path)?));
+    }
     (super::platform::get().open_image)(path)
 }
 
@@ -57,7 +61,17 @@ pub fn decode_bytes(bytes: &[u8], max: Size, bg: Color) -> Result<Bitmap, String
     if photo_pipe::is_heavy(bytes) {
         return ChildPhoto::from_bytes(Decoder::installed(), bytes)?.decode(max, bg);
     }
+    if webp::is_webp(bytes) {
+        return webp::decode_bytes(bytes, max, bg);
+    }
     (super::platform::get().decode_image)(bytes, max, bg)
+}
+
+/// Whether the file starts like a WebP picture (its name doesn't matter).
+fn file_is_webp(path: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0u8; 12];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut header)).is_ok() && webp::is_webp(&header)
 }
 
 /// [`decode_bytes`] for a file on disk; WIC reads only what it needs from the file.

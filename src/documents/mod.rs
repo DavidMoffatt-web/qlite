@@ -64,6 +64,7 @@ pub mod text;
 pub mod theme;
 pub mod toggle;
 pub mod vtext;
+pub mod webp;
 pub mod wrap;
 
 /// The registry: every format, in the order they are tried. One line per format.
