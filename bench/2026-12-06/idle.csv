@@ -1,0 +1,7 @@
+﻿"App","When","PrivateMB","WorkingSetMB"
+"qlite","Helper idle (measured after the runs; main-run idle rows lost when that run was stopped)","2.2","13.2"
+"QuickLook","after start","85.1","111.2"
+"QuickLook","after all previews","313.2","383.8"
+"Peek","Peek process idle","252.4","504"
+"Peek","PowerToys runner (not counted in previews)","84.6","114.2"
+"Peek","Peek process after all previews","2068.4","2341.2"

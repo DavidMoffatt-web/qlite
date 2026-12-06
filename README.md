@@ -14,24 +14,29 @@ it, and every preview of an Office document or PDF goes through the Windows prev
 on one host the RAM balloons.
 
 qlite keeps one small process per user in the background, at a few MB, which only listens for Space.
-Each preview runs in its own process and exits when you close it. qlite draws every format itself,
-so Word, PowerPoint and Outlook files never load Office or prevhost.
+Each preview runs in its own process, which waits hidden for 5 seconds after you close it (in case
+you press Space again) and then exits. qlite draws every format itself, so Word, PowerPoint and
+Outlook files never load Office or prevhost.
 
 Built with AI assistance, reviewed and tested by me.
 
 ## Benchmark
 
-On a Windows 11 PC, over 127 test files of 37 types (Office, PDF, mail, images, text, code), qlite
-showed a finished preview in a median 88 ms against QuickLook's 328 ms, using 5 MB of memory against
-392 MB. It was faster on every file both could preview. [BENCHMARKS.md](BENCHMARKS.md) has the method,
-every file, and where qlite is weaker.
+On a Windows 11 PC, 127 test files of 37 types (Office, PDF, mail, images, text, code, up to 300 MB)
+were opened from File Explorer in qlite, QuickLook and PowerToys Peek. qlite was faster than QuickLook
+on every file both previewed and faster than Peek on all but two HEIC photos, using a fraction of the
+memory. [BENCHMARKS.md](BENCHMARKS.md) has the method, every file, and where qlite is weaker.
 
-| | qlite | QuickLook 4.5 |
-|---|---:|---:|
-| Time to preview (median) | 88 ms | 328 ms |
-| CPU per preview (median) | 78 ms | 625 ms |
-| Peak RAM while previewing (median) | 5 MB | 392 MB |
-| Idle | 2.1 MB | 84 to 314 MB |
+| | qlite | QuickLook 4.5 | PowerToys Peek |
+|---|---:|---:|---:|
+| Key press to finished preview (median) | 42 ms | 377 ms | 233 ms |
+| Peak RAM while previewing (median) | 9 MB | 354 MB | 1.25 GB |
+| CPU per preview (median) | 16 ms | 922 ms | 578 ms |
+| Resident after all the previews | 2.2 MB | 313 MB | 2.07 GB |
+
+qlite keeps a closed preview's process hidden for 5 seconds and reuses it. In this test every key
+press came within those 5 seconds; the first preview after a pause takes about 20 ms longer. Large
+single-image HEIC photos are qlite's weak spot: up to 2.2 GB while decoding.
 
 ## What it previews
 
