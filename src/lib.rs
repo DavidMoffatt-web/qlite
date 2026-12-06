@@ -19,3 +19,5 @@ pub mod placement;
 pub mod preview;
 pub mod settings;
 pub mod shown;
+pub mod update;
+pub mod update_cleanup;

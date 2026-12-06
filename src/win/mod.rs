@@ -1,6 +1,7 @@
 //! Windows-only: the Viewer window, the Helper, tracing and bench reporting.
 
 pub mod debug;
+mod admin_update;
 mod copy_path;
 mod cursor;
 mod file_managers;
@@ -16,10 +17,13 @@ mod photo_child;
 mod placement;
 mod platform;
 mod sandbox;
+mod self_watch;
 mod settings_save;
 mod settings_window;
 mod theme;
 mod tray;
+mod trust;
+mod update;
 mod viewer;
 mod watch;
 mod wic;
@@ -46,6 +50,11 @@ pub fn run(role: Role) {
     unsafe {
         use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
         let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    // An administrator's update has no window, settings or log of its own: it talks to the
+    // console it was started from.
+    if let Role::AdminUpdate(args) = &role {
+        std::process::exit(admin_update::run(args));
     }
     let job = if matches!(role, Role::Viewer(_)) { cap_memory() } else { None };
     // A photo decoder only decodes: no settings, DPI or debug log of its own.
@@ -77,7 +86,7 @@ pub fn run(role: Role) {
     debug::init(
         match role {
             Role::Helper => "helper",
-            Role::Settings => "settings",
+            Role::Settings { .. } => "settings",
             _ => "viewer",
         },
         debug_on,
@@ -96,8 +105,8 @@ pub fn run(role: Role) {
             }
             viewer::run(args, settings)
         }
-        Role::Settings => settings_window::run(),
-        Role::DecodePhoto(_) => {}
+        Role::Settings { updated_from } => settings_window::run(updated_from.as_deref()),
+        Role::DecodePhoto(_) | Role::AdminUpdate(_) => {}
     }
 }
 
@@ -125,13 +134,26 @@ pub fn trace(msg: &str) {
     }
 }
 
-/// The settings file, read fresh (created with defaults on first run). Without %APPDATA%
-/// (very unusual) the defaults apply and nothing is written.
+/// The settings file, read fresh (created with defaults on first run), with the
+/// administrator's `%ProgramData%\qlite\settings.toml` on top (see `qlite::settings::merge_admin`),
+/// if an administrator owns that file and its folder (`trust.rs`).
+/// Every process reads both itself, a Viewer before it sandboxes, so the administrator's
+/// values reach Previews with nothing passed to them. Without %APPDATA% (very unusual) the
+/// defaults apply and nothing is written.
 pub fn load_settings() -> qlite::settings::Loaded {
-    match qlite::settings::default_path() {
-        Some(p) => qlite::settings::load_or_create(&p),
-        None => qlite::settings::Settings::parse(qlite::settings::DEFAULT_FILE),
+    let loaded = qlite::settings::load(qlite::settings::default_path().as_deref(), trust::admin_settings().as_deref());
+    if let Ok(mut locked) = LOCKED.lock() {
+        *locked = loaded.locked.clone();
     }
+    loaded
+}
+
+/// The keys the administrator's file set when settings were last loaded in this process.
+static LOCKED: std::sync::Mutex<Vec<(&'static str, &'static str)>> = std::sync::Mutex::new(Vec::new());
+
+/// [`load_settings`]'s `locked`, for the code that saves.
+pub fn locked_keys() -> Vec<(&'static str, &'static str)> {
+    LOCKED.lock().map(|l| l.clone()).unwrap_or_default()
 }
 
 /// Where the trace log, error log and bench CSV go: `%LOCALAPPDATA%\qlite` (created if

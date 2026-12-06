@@ -107,6 +107,17 @@ pub enum Event<'a> {
     /// An action the Helper asked for.
     Action { action: &'a helper::Action },
     HookInstalled,
+    /// qlite.exe in the Helper's folder was replaced: this Helper started the new one
+    /// (`child_pid`) and exits as the tray's Exit does (which logs as `tray`).
+    SelfRestart { child_pid: u32 },
+    /// It couldn't (the text says why) and carries on as it was.
+    SelfRestartFailed { error: &'a dyn Display },
+    /// A Helper started by the one it replaces (`--restart`) found the single-instance lock
+    /// still taken after waiting, and exits without becoming the Helper.
+    RestartGaveUp,
+    /// `%ProgramData%\qlite\settings.toml` is there but wasn't made by an administrator (or it
+    /// or its folder is a link), so it is ignored. Logged once per process.
+    AdminSettingsIgnored { reason: &'a str },
     /// The preview key the Helper's hook listens for, as the settings file writes it.
     PreviewKey { name: &'a str },
     HookFailed { error: &'a dyn Display },
@@ -198,6 +209,10 @@ impl Event<'_> {
             Event::Helper { .. } => "event",
             Event::Action { .. } => "action",
             Event::HookInstalled => "hook_installed",
+            Event::SelfRestart { .. } => "self_restart",
+            Event::SelfRestartFailed { .. } => "self_restart_failed",
+            Event::RestartGaveUp => "restart_gave_up",
+            Event::AdminSettingsIgnored { .. } => "admin_settings_ignored",
             Event::PreviewKey { .. } => "preview_key",
             Event::HookFailed { .. } => "hook_failed",
             Event::Selection { .. } => "selection",
@@ -264,7 +279,16 @@ impl Event<'_> {
                     .int("monitors", monitors.into())
                     .str("exe", exe);
             }
-            Event::Heartbeat | Event::HookInstalled | Event::InboxEventFailed => {}
+            Event::Heartbeat | Event::HookInstalled | Event::InboxEventFailed | Event::RestartGaveUp => {}
+            Event::SelfRestart { child_pid } => {
+                w.int("child_pid", child_pid.into());
+            }
+            Event::SelfRestartFailed { error } => {
+                w.display("error", error);
+            }
+            Event::AdminSettingsIgnored { reason } => {
+                w.str("reason", reason);
+            }
             Event::PreviewKey { name } => {
                 w.str("key", name);
             }

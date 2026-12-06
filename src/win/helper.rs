@@ -33,7 +33,7 @@ use qlite::handover::{
 };
 use qlite::helper::runtime::{Apply, Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
 use qlite::file_managers::{spec, Read};
-use qlite::helper::{hook_check, keep_from_app, Event, HookCheck, Key, Modifiers, PinCheck, Selection, HELPER_MUTEX};
+use qlite::helper::{hook_check, keep_from_app, Event, HookCheck, Key, Modifiers, PinCheck, Selection, TrayCommand, HELPER_MUTEX};
 use qlite::hotkey::Hotkey;
 use windows::{
     core::{Interface, GUID, VARIANT},
@@ -51,7 +51,7 @@ use windows::{
     },
 };
 
-use super::{copy_path, debug, file_managers, instance as win_instance, tray};
+use super::{copy_path, debug, file_managers, instance as win_instance, self_watch, tray};
 
 /// The inbox's sending end: the hook thread and the tray post here.
 static TX: OnceLock<mpsc::Sender<Event>> = OnceLock::new();
@@ -100,12 +100,67 @@ fn post(event: Event) {
     }
 }
 
+/// How long a restarted Helper keeps trying for the single-instance lock once the old one has
+/// exited (or when it can't wait for it by process id).
+const RESTART_CLAIM_WAIT: Duration = Duration::from_secs(5);
+/// The same when the old Helper's process couldn't be opened, so its exit can't be waited for.
+const RESTART_CLAIM_WAIT_BLIND: Duration = Duration::from_secs(10);
+
+/// Waits for process `pid` to end, however long that takes. False if it can't be opened (it
+/// is gone already, or not ours to wait for).
+fn wait_for_exit(pid: u32) -> bool {
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else { return false };
+        let _ = WaitForSingleObject(h, INFINITE);
+        let _ = CloseHandle(h);
+        true
+    }
+}
+
+/// [`win_instance::claim`] for [`HELPER_MUTEX`]. A restarted Helper (`--restart <pid>`) first
+/// waits for the old Helper's process to exit, with no deadline while it lives, then tries
+/// again every 50 ms for [`RESTART_CLAIM_WAIT`]. With no pid, or one it can't open, it just
+/// tries for [`RESTART_CLAIM_WAIT_BLIND`]: its parent starts it before it exits, so the lock is
+/// held for a moment longer. A handle to a mutex someone else holds is closed between tries,
+/// or this one would keep the lock alive after the old Helper is gone.
+fn claim_helper(restart: Option<Option<u32>>) -> (Option<HANDLE>, bool) {
+    let waited = restart.flatten().is_some_and(wait_for_exit);
+    let wait = if waited { RESTART_CLAIM_WAIT } else { RESTART_CLAIM_WAIT_BLIND };
+    let deadline = Instant::now() + wait;
+    loop {
+        let (handle, existed) = win_instance::claim(HELPER_MUTEX);
+        if !existed || restart.is_none() || Instant::now() > deadline {
+            return (handle, existed);
+        }
+        if let Some(h) = handle {
+            win_instance::release(h);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The Helper's exit, for `self_watch` to call once the new one is up.
+fn exit_for_restart() {
+    post(Event::Tray(TrayCommand::Exit));
+}
+
 pub fn run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let restarted = qlite::cli::restart_flag(&args);
+    // The file this Helper started from, looked at before anything else can change it.
+    let started_from = self_watch::started_from();
     // One Helper per user session: a second qlite.exe just exits.
-    let (_mutex, already_running) = win_instance::claim(HELPER_MUTEX);
+    let (_mutex, already_running) = claim_helper(restarted.then(|| qlite::cli::restart_pid(&args)));
     if already_running {
+        if restarted {
+            debug::emit(|| DebugEvent::RestartGaveUp);
+        }
         return;
     }
+    // Update now's sign that this is the user's own update, whose `.old` files go once this
+    // Helper is up: read now, while the settings window is still waiting for the Helper's
+    // window (made below).
+    let clean_old = restarted && win_instance::held(qlite::update_cleanup::INTENT);
 
     let Ok(inbox_event) = (unsafe { CreateEventW(None, false, false, None) }) else {
         debug::emit(|| DebugEvent::InboxEventFailed);
@@ -152,6 +207,13 @@ pub fn run() {
         let _hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), hinst, 0) {
             Ok(h) => {
                 debug::emit(|| DebugEvent::HookInstalled);
+                // Up and running: after the user's own update its `.old` files can go now.
+                if clean_old {
+                    // (`start` ignores an exe folder that couldn't be found.)
+                    qlite::update_cleanup::start(super::exe_dir());
+                }
+                // And from now on, follow qlite.exe if it is replaced.
+                self_watch::start(exit_for_restart, started_from);
                 h
             }
             Err(e) => {
@@ -541,6 +603,10 @@ impl Tray for Win32 {
         let started = std::env::current_exe().and_then(|exe| {
             let mut cmd = Command::new(exe);
             cmd.arg("--settings");
+            // The new settings window after an update gets the flag this one has: only `--debug`.
+            if qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>()) {
+                cmd.arg("--debug");
+            }
             if let Some(settings) = qlite::settings::default_path() {
                 cmd.env(qlite::settings::SETTINGS_ENV, settings);
             }
@@ -558,7 +624,9 @@ impl Tray for Win32 {
     }
     fn save_setting(&mut self, change: &qlite::settings::Change) {
         if let Some(path) = qlite::settings::default_path() {
-            let _ = super::settings_save::locked(|| qlite::settings::save(&path, change));
+            // Never a value the administrator's file sets.
+            let edits = qlite::settings::unlocked(change.edits(), &super::locked_keys());
+            let _ = super::settings_save::locked(|| qlite::settings::save_edits(&path, &edits));
         }
     }
     fn push_view(&mut self, key: &'static str, mode: qlite::documents::ViewMode) {
@@ -569,6 +637,10 @@ impl Tray for Win32 {
         }
     }
     fn set_theme(&mut self, choice: Choice) {
+        // The administrator's theme stays.
+        if super::locked_keys().contains(&("view", "theme")) {
+            return;
+        }
         self.save_setting(&qlite::settings::Change::Theme(choice));
         self.show_theme(choice);
     }

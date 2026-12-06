@@ -45,19 +45,7 @@ impl Watch {
     pub fn start(hwnd: HWND, path: &Path) -> Option<Watch> {
         let dir = path.parent()?;
         let name: Vec<u16> = path.file_name()?.to_string_lossy().to_lowercase().encode_utf16().collect();
-        let wide: Vec<u16> = dir.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect();
-        let handle = unsafe {
-            CreateFileW(
-                PCWSTR(wide.as_ptr()),
-                FILE_LIST_DIRECTORY.0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                None,
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS,
-                None,
-            )
-        }
-        .ok()?;
+        let handle = open_dir(dir)?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = stop.clone();
         let (hwnd, handle) = (hwnd.0 as isize, handle.0 as isize);
@@ -75,6 +63,24 @@ impl Watch {
             let _ = CancelSynchronousIo(HANDLE(self.thread.as_raw_handle()));
         }
     }
+}
+
+/// `dir` opened for listing only, sharing read, write and delete, so it never stands in the
+/// way of anyone renaming, moving or deleting inside it. None if it can't be opened.
+pub(super) fn open_dir(dir: &Path) -> Option<HANDLE> {
+    let wide: Vec<u16> = dir.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            FILE_LIST_DIRECTORY.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+    }
+    .ok()
 }
 
 fn watch(hwnd: HWND, dir: HANDLE, name: &[u16], stop: &AtomicBool) {
@@ -110,7 +116,7 @@ fn watch(hwnd: HWND, dir: HANDLE, name: &[u16], stop: &AtomicBool) {
 }
 
 /// Whether any record in the buffer names the file (case-insensitively, as Windows does).
-fn names_file(buf: &[u32], len: usize, name: &[u16]) -> bool {
+pub(super) fn names_file(buf: &[u32], len: usize, name: &[u16]) -> bool {
     let base = buf.as_ptr() as *const u8;
     let mut offset = 0usize;
     loop {

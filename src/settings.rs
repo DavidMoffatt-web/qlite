@@ -116,6 +116,11 @@ enabled = false
 # program). Applies to the next Preview.
 sandbox = true
 
+[updates]
+# Look for a newer qlite when the settings window opens: one plain request to github.com,
+# the only time qlite uses the network. false turns it off (Check now still works).
+check = true
+
 [window]
 # Where the Preview was last left, in screen pixels. qlite writes these when a Preview
 # closes; delete them to have the next Preview open beside Explorer again.
@@ -155,6 +160,8 @@ pub struct Settings {
     pub apps: Switches,
     /// Let Space through to File Pilot and One Commander too, after qlite acts on it.
     pub space_to_app: bool,
+    /// Whether the settings window looks for a newer version when it opens.
+    pub update_check: bool,
 }
 
 impl Default for Settings {
@@ -172,6 +179,7 @@ impl Default for Settings {
             preview_key: Hotkey::default(),
             apps: Switches::default(),
             space_to_app: false,
+            update_check: true,
         }
     }
 }
@@ -190,6 +198,9 @@ pub struct Loaded {
     pub settings: Settings,
     /// One line per value that fell back, for the one-time notice. Empty when all is well.
     pub problems: Vec<String>,
+    /// The `(section, key)` pairs the administrator's file sets (see [`admin_path`]); their
+    /// values in `settings` are the administrator's. Empty without such a file.
+    pub locked: Vec<(&'static str, &'static str)>,
 }
 
 impl Settings {
@@ -311,7 +322,7 @@ impl Settings {
                 s.window = Some(WindowRect { x, y, width, height });
             }
         }
-        Loaded { settings: s, problems }
+        Loaded { settings: s, problems, locked: Vec::new() }
     }
 }
 
@@ -463,6 +474,7 @@ const FIELDS: &[Field] = &[
     flag!("apps", "space_to_app", space_to_app),
     flag!("debug", "enabled", debug),
     flag!("security", "sandbox", sandbox),
+    flag!("updates", "check", update_check),
 ];
 
 /// The row for `section.key`, if qlite knows that setting.
@@ -529,8 +541,108 @@ pub fn load_or_create(path: &Path) -> Loaded {
         Err(e) => Loaded {
             settings: Settings::default(),
             problems: vec![format!("can't read {}: {e}; using the defaults", path.display())],
+            locked: Vec::new(),
         },
     }
+}
+
+/// The administrator's settings file: `%ProgramData%\qlite\settings.toml`, in the same format
+/// as the user's. Every key it sets overrides the user's value in every qlite process (see
+/// [`merge_admin`]). qlite only reads it: it never writes or creates it. None without
+/// `%ProgramData%`. Any user can create files here, so a caller must only honour the file
+/// when [`admin_file_trusted`] says so (`win::trust` gathers what it needs).
+pub fn admin_path() -> Option<PathBuf> {
+    admin_dir().map(|d| d.join("settings.toml"))
+}
+
+/// `%ProgramData%\qlite`, the folder of the administrator's settings file and (for an
+/// elevated `--admin-update`) the update log.
+pub fn admin_dir() -> Option<PathBuf> {
+    let dir = std::env::var_os("PROGRAMDATA").filter(|d| !d.is_empty())?;
+    Some(PathBuf::from(dir).join("qlite"))
+}
+
+/// The owners whose files in `%ProgramData%\qlite` count as the administrator's:
+/// BUILTIN\Administrators, SYSTEM and TrustedInstaller, as string SIDs.
+pub const ADMIN_OWNERS: [&str; 3] = [
+    "S-1-5-32-544",
+    "S-1-5-18",
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+];
+
+/// Whether an owner (a string SID, None when it couldn't be read) is an administrator
+/// principal.
+pub fn admin_owner_allowed(owner: Option<&str>) -> bool {
+    owner.is_some_and(|sid| ADMIN_OWNERS.iter().any(|a| a.eq_ignore_ascii_case(sid)))
+}
+
+/// What was seen of one path: its owner and whether it is a reparse point (a link or
+/// junction).
+#[derive(Clone, Copy, Debug)]
+pub struct Seen<'a> {
+    pub owner: Option<&'a str>,
+    pub reparse: bool,
+}
+
+impl Seen<'_> {
+    /// An administrator's own, and not a link to somewhere else.
+    pub fn trusted(&self) -> bool {
+        !self.reparse && admin_owner_allowed(self.owner)
+    }
+}
+
+/// Whether the administrator's settings file is honoured: its folder and the file are both
+/// an administrator's and neither is a reparse point.
+pub fn admin_file_trusted(folder: Seen, file: Seen) -> bool {
+    folder.trusted() && file.trusted()
+}
+
+/// Puts what the administrator's file `admin` sets on top of `s`: only the keys it has, each
+/// read as the user's file reads it. A line that can't be read, or names no setting, is
+/// skipped (so a typo costs that one value, and a file that isn't settings at all changes
+/// nothing). The window placement is the user's own and isn't taken. Returns the keys set.
+pub fn merge_admin(s: &mut Settings, admin: &str) -> Vec<(&'static str, &'static str)> {
+    let mut locked: Vec<(&'static str, &'static str)> = Vec::new();
+    let mut section = String::new();
+    for raw in admin.strip_prefix('\u{feff}').unwrap_or(admin).lines() {
+        let line = strip_comment(raw).trim();
+        if let Some(name) = header(line) {
+            section = name.to_string();
+            continue;
+        }
+        if line.starts_with('[') {
+            // A header that can't be read: its keys belong to no section we know, as in `parse`.
+            section.clear();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let (key, value) = (key.trim(), value.trim());
+        let Some(f) = field(&section, key) else { continue };
+        let Some(known) = f.keys.each().into_iter().find(|k| *k == key) else { continue };
+        if (f.read)(s, key, value).is_ok() && !locked.contains(&(f.section, known)) {
+            locked.push((f.section, known));
+        }
+    }
+    locked
+}
+
+/// [`load_or_create`] for `path` (the defaults when None), with the administrator's file
+/// `admin` merged over it if it can be read. An unreadable one is ignored.
+pub fn load(path: Option<&Path>, admin: Option<&Path>) -> Loaded {
+    let mut loaded = match path {
+        Some(p) => load_or_create(p),
+        None => Settings::parse(DEFAULT_FILE),
+    };
+    if let Some(text) = admin.and_then(|a| std::fs::read_to_string(a).ok()) {
+        loaded.locked = merge_admin(&mut loaded.settings, &text);
+    }
+    loaded
+}
+
+/// `edits` without the ones for a key in `locked`: the administrator's values are never
+/// written into the user's file.
+pub fn unlocked(edits: Vec<Edit>, locked: &[(&str, &str)]) -> Vec<Edit> {
+    edits.into_iter().filter(|e| !matches!(e, Edit::Set { section, key, .. } if locked.contains(&(*section, *key)))).collect()
 }
 
 /// One value to write into the settings file, as the file holds it.
