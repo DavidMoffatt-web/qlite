@@ -7,9 +7,10 @@
 //! one for the window and wakes it, and the window paints it like any picture. The session's
 //! clock keeps the frames in time with the sound.
 //!
-//! mf.dll is loaded when the first file plays rather than linked, so qlite.exe still starts
-//! where Media Foundation isn't installed (Windows Server without its Media Foundation
-//! feature); those files then say why they can't be played.
+//! mf.dll and mfplat.dll (see `mfplat`) are loaded when the first file plays rather than
+//! linked, so qlite.exe still starts where Media Foundation isn't installed (Windows N
+//! without the Media Feature Pack, Windows Server without its Media Foundation feature);
+//! those files then say why they can't be played.
 
 use std::{
     ffi::c_void,
@@ -19,6 +20,7 @@ use std::{
     time::Duration,
 };
 
+use super::mfplat;
 use qlite::documents::{
     media::{Caps, Engine, Event, MediaInfo, Speed, Step},
     Bitmap,
@@ -46,11 +48,15 @@ struct Mf {
     get_service: unsafe extern "system" fn(*mut c_void, *const GUID, *const GUID, *mut *mut c_void) -> HRESULT,
 }
 
-const NO_MF: &str = "Windows Media Foundation isn't installed, so audio and video can't be played here";
+const NO_MF: &str =
+    "Windows Media Foundation isn't installed, so audio and video can't be played here (on Windows N, install the Media Feature Pack)";
 
 fn mf() -> Result<&'static Mf, String> {
     static MF: OnceLock<Option<Mf>> = OnceLock::new();
     MF.get_or_init(|| unsafe {
+        if !mfplat::available() {
+            return None;
+        }
         let lib = LoadLibraryExW(w!("mf.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
         macro_rules! f {
             ($name:literal) => {
@@ -233,9 +239,9 @@ const PKEY_MUSIC_ALBUM: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x56a
 impl MfEngine {
     unsafe fn open(mf: &'static Mf, path: &Path) -> windows::core::Result<MfEngine> {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        MFStartup(MF_VERSION, MFSTARTUP_LITE)?;
+        mfplat::startup(MF_VERSION, MFSTARTUP_LITE)?;
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let resolver = MFCreateSourceResolver()?;
+        let resolver = mfplat::create_source_resolver()?;
         let mut kind = MF_OBJECT_INVALID;
         let mut object: Option<IUnknown> = None;
         resolver.CreateObjectFromURL(PCWSTR(wide.as_ptr()), MF_RESOLUTION_MEDIASOURCE.0 as u32 | MF_RESOLUTION_READ.0 as u32, None, &mut kind, &mut object)?;
@@ -272,7 +278,7 @@ impl MfEngine {
                 // own; a decoder that pads it (720x1780 decodes as 720x1792) is cropped by the
                 // video processor on the way.
                 let native = handler.GetCurrentMediaType().ok();
-                let rgb = MFCreateMediaType()?;
+                let rgb = mfplat::create_media_type()?;
                 rgb.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
                 rgb.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
                 rgb.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
@@ -327,7 +333,7 @@ impl MfEngine {
             // the window's thread.
             let _ = source.Shutdown();
             let _ = session.Shutdown();
-            let _ = MFShutdown();
+            let _ = mfplat::shutdown();
             let _ = tx.send(());
         });
 

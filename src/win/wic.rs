@@ -60,9 +60,14 @@ fn unreadable(e: windows::core::Error) -> String {
 const HEIC_HELP: &str =
     "Windows can't open HEIC photos yet: install HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store to preview them";
 
+/// Without Media Foundation (Windows N without the Media Feature Pack) those extensions
+/// can't work at all, so say what's really missing.
+const HEIC_NO_MF: &str =
+    "Windows can't open HEIC photos here: they need Windows Media Foundation, which this edition of Windows doesn't have (install the Media Feature Pack)";
+
 fn codec_hint(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
-    matches!(ext.as_str(), "heic" | "heif").then_some(HEIC_HELP)
+    matches!(ext.as_str(), "heic" | "heif").then(|| if super::mfplat::available() { HEIC_HELP } else { HEIC_NO_MF })
 }
 
 impl Image<'static> {
