@@ -45,7 +45,9 @@ PowerPoint (pptx, ppt), Outlook and email messages (msg, eml), pictures (includi
 WebP, multi-page TIFF, icons, WMF/EMF and JPEG XR), camera RAW (the JPEG the camera stores
 inside: cr2, cr3, nef, arw, dng, raf, rw2 and more), Photoshop (psd, psb), SVG drawings, plain text, Markdown, JSON and XML, archives (the list of files inside a zip,
 7z, rar, tar, gz, xz or bz2, and zip-based packages such as jar, apk, nupkg, vsix, whl and msix),
-calendar and contact files,
+calendar and contact files, fonts (ttf, otf, ttc, woff, woff2, with samples drawn in the font),
+programs and installers (exe, dll, msi: version, maker and who signed them, never run),
+certificates (cer, crt, pem, p7b, pfx),
 audio and video (mp3, m4a, wav, flac, wma, mp4, mov, mkv, wmv, avi, webm and more, played with the
 decoders Windows already has, on the CPU), and folders. A file of any other type that starts like text (README, Makefile, .bashrc, .vue)
 shows as text. Anything else gets a card with the file's name, type, size and date.
@@ -99,7 +101,7 @@ goes in the registry unless you tick Start with Windows.
 
 Theme (in the tray menu, or `theme` under `[view]` in the settings file) is Follow system, Light or
 Dark. Follow system switches open previews as soon as Windows does. In dark mode text, code, CSV,
-Markdown, calendar and contact cards, folders, plain spreadsheets and email headers go dark; PDF,
+Markdown, calendar, contact, font, program and certificate cards, folders, plain spreadsheets and email headers go dark; PDF,
 Word and PowerPoint pages, pictures, styled spreadsheets and email bodies keep their own colours.
 
 If QuickLook is running too, both will open a preview, and qlite will tell you once.

@@ -48,6 +48,9 @@ pub enum Family {
     Sans,
     Serif,
     Mono,
+    /// A face loaded from the file being previewed (a font file), by the id
+    /// [`font::face_name`](super::font::face_name) gives the name of.
+    Loaded(u16),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

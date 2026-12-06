@@ -103,7 +103,7 @@ const WM_UPDATE_STATUS: u32 = WM_APP + 2;
 const WM_UPDATED: u32 = WM_APP + 3;
 
 /// What each `[types]` name is called here, in the order shown (two columns, across).
-const TYPE_LABELS: [(&str, &str); 23] = [
+const TYPE_LABELS: [(&str, &str); 26] = [
     ("pdf", "PDF"),
     ("docx", "Word (docx)"),
     ("sheet", "Spreadsheets (xlsx, xls, ods)"),
@@ -123,6 +123,9 @@ const TYPE_LABELS: [(&str, &str); 23] = [
     ("zip", "Archives (zip, 7z, rar, tar)"),
     ("ics", "Calendar invites"),
     ("vcf", "Contact cards"),
+    ("font", "Fonts (ttf, otf, woff)"),
+    ("program", "Programs (exe, dll, msi)"),
+    ("certificate", "Certificates (cer, pem, pfx)"),
     ("audio", "Audio (mp3, m4a, flac, wav)"),
     ("video", "Video (mp4, mov, mkv, wmv)"),
     ("folder", "Folders"),

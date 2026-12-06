@@ -8,7 +8,7 @@
 
 use std::{io, path::Path, sync::OnceLock};
 
-use super::{image::Source, media::Engine, Bitmap, Color, Rect, Size};
+use super::{image::Source, media::Engine, program::Trust, Bitmap, Color, Rect, Size};
 use crate::photo_pipe::{Pipes, PhotoInput};
 
 /// A wall-clock date and time to the minute.
@@ -49,6 +49,18 @@ pub struct Platform {
     pub wake: fn(),
     /// Opens an audio or video file for playing (it starts when the preview says so).
     pub open_media: fn(&Path) -> Result<Box<dyn Engine>, String>,
+    /// Loads a font file (sfnt or collection) for this process only, by GDI, so text in
+    /// [`Family::Loaded`](super::Family::Loaded) faces can be drawn; it is unloaded when the
+    /// returned value is dropped. Never installed, never visible to other programs.
+    pub load_font: fn(&[u8]) -> Result<Box<dyn std::any::Any>, String>,
+    /// Unpacks a WOFF2 web font to the sfnt inside it (Windows' DirectWrite does this).
+    pub unpack_woff2: fn(&[u8]) -> Result<Vec<u8>, String>,
+    /// Whether Windows trusts a program's or installer's signature, checked offline (no
+    /// revocation lookups). Called on a background thread; may take a while on a big file.
+    pub check_signature: fn(&Path) -> Trust,
+    /// The certificates (DER) in a PKCS#12 store whose password is empty, opened by Windows in
+    /// memory, certificates only (no keys, nothing persisted). `None` if it needs a password.
+    pub pfx_certificates: fn(&[u8]) -> Option<Vec<Vec<u8>>>,
 }
 
 const NO_DECODER: &str = "Images are decoded by Windows Imaging Component, which needs Windows";
@@ -66,7 +78,13 @@ pub const PORTABLE: Platform = Platform {
     photo_decoded: |_| {},
     wake: || {},
     open_media: |_| Err(NO_PLAYER.to_string()),
+    load_font: |_| Err(NO_FONTS.to_string()),
+    unpack_woff2: |_| Err(NO_FONTS.to_string()),
+    check_signature: |_| Trust::Unchecked("signatures are checked by Windows, which this isn't".to_string()),
+    pfx_certificates: |_| None,
 };
+
+const NO_FONTS: &str = "Fonts are loaded by Windows, which this isn't";
 
 const NO_PLAYER: &str = "Audio and video are played by Windows Media Foundation, which needs Windows";
 
@@ -83,7 +101,7 @@ pub(crate) fn get() -> &'static Platform {
 }
 
 /// Windows-1252: Latin-1 plus printable characters in 0x80-0x9F.
-pub(super) fn cp1252(b: u8) -> char {
+pub(crate) fn cp1252(b: u8) -> char {
     const HIGH: [u16; 32] = [
         0x20AC, 0xFFFD, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152,
         0xFFFD, 0x017D, 0xFFFD, 0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122,

@@ -1,6 +1,7 @@
 //! Shared helpers for document tests. Test inputs are generated here, never committed.
 #![allow(dead_code)]
 
+pub mod der;
 pub mod media_engine;
 
 use std::{

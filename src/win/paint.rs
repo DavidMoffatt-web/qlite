@@ -57,10 +57,19 @@ impl Gdi {
         };
         *self.fonts.borrow_mut().entry(key).or_insert_with(|| unsafe {
             self.fonts_created.set(self.fonts_created.get() + 1);
+            let loaded: Vec<u16>;
             let face = match s.family {
                 Family::Sans => w!("Segoe UI"),
                 Family::Serif => w!("Cambria"),
                 Family::Mono => w!("Consolas"),
+                // A font file's own face, loaded for this process while its preview is open.
+                Family::Loaded(id) => match qlite::documents::font::face_name(id) {
+                    Some(name) => {
+                        loaded = name.encode_utf16().chain([0]).collect();
+                        PCWSTR(loaded.as_ptr())
+                    }
+                    None => w!("Segoe UI"),
+                },
             };
             CreateFontW(
                 -s.size.max(1),
