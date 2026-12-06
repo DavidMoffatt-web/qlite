@@ -41,6 +41,7 @@ pub mod file_card;
 pub mod flow;
 pub mod folder;
 pub mod grid;
+pub mod icon;
 pub mod image;
 pub mod mail;
 pub mod markdown;
@@ -54,11 +55,14 @@ pub mod pictures;
 pub mod platform;
 pub mod ppt;
 pub mod pptx;
+pub mod psd;
+pub mod raw;
 pub mod rich;
 pub mod rtf;
 pub mod row_index;
 pub mod select;
 pub mod sheet;
+pub mod svg;
 pub mod syntax;
 pub mod text;
 pub mod theme;
@@ -74,8 +78,11 @@ static FORMATS: &[Format] = &[
     sheet::FORMAT,
     csv::FORMAT,
     markdown::FORMAT,
+    svg::FORMAT,
     text::FORMAT,
     image::FORMAT,
+    raw::FORMAT,
+    psd::FORMAT,
     docx::FORMAT,
     doc::FORMAT,
     rtf::FORMAT,
@@ -189,6 +196,8 @@ pub struct OpenContext {
     pub pdfium: Option<PathBuf>,
     /// Render Markdown; off, .md files show as plain text.
     pub markdown: bool,
+    /// Draw SVG files; off, they show as XML text.
+    pub svg: bool,
     /// Read files of up to [`COPY_LIMIT`] into memory instead of mapping them. Set while the
     /// Preview is pinned: a mapped view stops the user's editor from saving the file in place
     /// (Windows refuses to truncate a file with a mapped section open), and a pinned window is
@@ -211,7 +220,7 @@ pub struct OpenContext {
 
 impl Default for OpenContext {
     fn default() -> Self {
-        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, markdown: true, copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, sniff_text: true }
+        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, markdown: true, svg: true, copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, sniff_text: true }
     }
 }
 
@@ -368,7 +377,7 @@ pub enum Embedded {
 /// file can't be shown (no preview for its type, or it failed to open).
 pub fn open_embedded(path: &Path, ctx: &OpenContext) -> Result<Embedded, String> {
     let format = embeddable(path)?;
-    if format.name == image::FORMAT.name {
+    if [image::FORMAT.name, raw::FORMAT.name, psd::FORMAT.name, svg::FORMAT.name].contains(&format.name) {
         let src = image::open_source(path)?;
         let size = src.size();
         return Ok(Embedded::Picture { doc: image::document_on_paper(src), size });

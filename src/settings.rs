@@ -20,7 +20,7 @@ use crate::hotkey::Hotkey;
 
 /// File types that can be switched off, by format name (see `documents::formats`), plus
 /// `other` for everything that would get a File card.
-pub const TYPES: &[&str] = &["pdf", "sheet", "csv", "text", "markdown", "image", "docx", "doc", "rtf", "odt", "pptx", "ppt", "mail", "zip", "ics", "vcf", "audio", "video", "folder", "other"];
+pub const TYPES: &[&str] = &["pdf", "sheet", "csv", "text", "markdown", "svg", "image", "raw", "psd", "docx", "doc", "rtf", "odt", "pptx", "ppt", "mail", "zip", "ics", "vcf", "audio", "video", "folder", "other"];
 
 /// Documents with a Fill/Fit toggle, by [view key](crate::documents::Document::view_key), and
 /// how each opens until the user picks.
@@ -41,7 +41,10 @@ csv = true      # csv, tsv
 text = true     # txt, log, code and other plain text; JSON and XML are coloured. Also any
                 # type not listed here whose start looks like text (README, .bashrc)
 markdown = true # .md formatted; false shows it as plain text
-image = true    # png, jpg, gif, bmp, tiff, webp, heic
+svg = true      # SVG drawings drawn as pictures; false shows them as XML text
+image = true    # png, jpg, gif, bmp, tiff, webp, heic, avif, ico, cur, emf, wmf, jxr
+raw = true      # camera RAW (cr2, cr3, nef, arw, dng, raf, rw2...): the JPEG inside it
+psd = true      # Photoshop psd and psb: the flattened picture, layers aren't read
 docx = true
 doc = true      # Word 97-2003
 rtf = true
@@ -208,8 +211,8 @@ pub struct Loaded {
 impl Settings {
     /// Whether Space previews files of this type (a name from [`TYPES`]).
     pub fn type_enabled(&self, name: &str) -> bool {
-        // Markdown switched off still previews, as plain text.
-        if name == "markdown" && self.disabled.contains(name) {
+        // Markdown and SVG switched off still preview, as plain text.
+        if matches!(name, "markdown" | "svg") && self.disabled.contains(name) {
             return !self.disabled.contains("text");
         }
         !self.disabled.contains(name)
@@ -258,6 +261,7 @@ impl Settings {
             max_cols: self.max_cols,
             pdfium,
             markdown: !self.disabled.contains("markdown"),
+            svg: !self.disabled.contains("svg"),
             autoplay: self.autoplay,
             sniff_text: !self.disabled.contains("text"),
             ..OpenContext::default()

@@ -130,10 +130,13 @@ fn minified_xml_is_indented_with_text_only_elements_on_one_line() {
 #[test]
 fn xml_extensions_are_text_and_coloured() {
     use std::path::Path;
-    for ext in ["xml", "svg", "csproj", "resx", "xaml", "plist", "config"] {
+    for ext in ["xml", "csproj", "resx", "xaml", "plist", "config"] {
         assert_eq!(documents::type_of(Path::new(&format!("a.{ext}"))), "text", "{ext}");
         assert_eq!(Syntax::for_extension(ext), Syntax::Xml, "{ext}");
     }
+    // SVG is drawn as a picture; shown as text (its switch off) it is coloured as XML.
+    assert_eq!(documents::type_of(Path::new("a.svg")), "svg");
+    assert_eq!(Syntax::for_extension("svg"), Syntax::Xml);
     assert_eq!(Syntax::for_extension("html"), Syntax::Plain);
 }
 

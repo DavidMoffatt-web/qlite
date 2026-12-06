@@ -167,10 +167,11 @@ pub fn read_photo(r: &mut impl Read) -> io::Result<Vec<u8>> {
 // ---------------------------------------------------------------------------------------------
 // Which photos go to a child.
 
-/// HEIF brands (HEIC stills and sequences, and the generic image brands). AVIF files usually
-/// say `avif` and stay in-process.
+/// HEIF brands (HEIC stills and sequences, and the generic image brands), and AVIF's: an AV1
+/// picture goes through the same Windows HEIF extension (with AV1 Video Extension), whose
+/// memory is kept out of the Viewer the same way.
 const HEAVY_BRANDS: &[&[u8; 4]] =
-    &[b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs", b"mif1", b"msf1"];
+    &[b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs", b"mif1", b"msf1", b"avif", b"avis"];
 
 /// Whether an image starting with `header` (its first 12 bytes are enough) needs the HEVC
 /// decoder, so must be decoded in a child.
