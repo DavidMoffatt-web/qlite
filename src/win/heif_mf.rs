@@ -23,12 +23,33 @@ use windows::{
 use super::mfplat;
 use qlite::documents::{
     codec::{
-        heif::{Heif, PictureDecoder},
+        heif::{Heif, Layout, PictureDecoder},
         yuv::Planes,
     },
-    image::Source,
+    image::{enlarge, fit_within, Source},
     Bitmap, Color, Size,
 };
+
+/// Most memory the photo decoder process may commit (see `photo_child`). A photo whose decode
+/// is planned to need more is shown from its embedded thumbnail instead.
+pub const DECODER_MEMORY_CAP: usize = 3 << 29; // 1.5 GB
+
+/// Decoder threads for a photo that is one big picture. Windows' HEVC decoder reserves memory
+/// for each thread, one per logical processor by default, so on a big shared host it would
+/// reserve the most. Measured with 20 threads as the default: a 45 MP 10-bit picture went
+/// from 2.23 GB to 1.43 GB with 2, a 12 MP one from 351 to 244 MB, at the same speed. A grid's
+/// small tiles keep the default: they decode side by side, and are 50-110 MB already.
+const SINGLE_PICTURE_THREADS: u32 = 2;
+
+/// What a single picture's decode commits with [`SINGLE_PICTURE_THREADS`], measured: about
+/// 10.5 decoded pictures' worth of NV12 or P010 on top of the process itself (a 45 MP 10-bit
+/// picture: 1.43 GB, just under the cap).
+fn planned_commit(heif: &Heif) -> usize {
+    let Layout::Single(p) = &heif.layout else { return 0 };
+    let bytes_per_sample = if heif.bit_depth > 8 { 2 } else { 1 };
+    let picture = p.width as usize * p.height as usize * 3 / 2 * bytes_per_sample;
+    48 * 1024 * 1024 + picture * 21 / 2
+}
 
 /// A HEIC opened for decoding by [`HevcDecoder`]: the file's bytes and its parsed shape.
 pub struct HeifPhoto<'a> {
@@ -55,10 +76,36 @@ impl Source for HeifPhoto<'_> {
 
     fn decode(&mut self, max: Size, _bg: Color) -> Result<Bitmap, String> {
         let heif = Heif::parse(&self.data).ok_or("Cannot read this photo")?;
-        let first = &heif.pictures()[0];
-        let mut decoder = HevcDecoder::new(first.width, first.height, heif.bit_depth > 8).map_err(err)?;
-        heif.decode(max, &mut decoder)
+        if planned_commit(&heif) > DECODER_MEMORY_CAP {
+            return self.thumbnail(max);
+        }
+        decode(&heif, max)
     }
+}
+
+impl HeifPhoto<'_> {
+    /// Whether decoding the photo would need more memory than the decoder may use.
+    pub fn too_big(&self) -> bool {
+        Heif::parse(&self.data).is_some_and(|h| planned_commit(&h) > DECODER_MEMORY_CAP)
+    }
+
+    /// The photo's embedded thumbnail, enlarged to the size the photo would have been shown at.
+    pub fn thumbnail(&self, max: Size) -> Result<Bitmap, String> {
+        const NONE: &str = "This photo is too large to preview";
+        let thumb = Heif::parse_thumbnail(&self.data).ok_or(NONE)?;
+        if thumb.chroma_format > 1 || thumb.bit_depth > 10 || planned_commit(&thumb) > DECODER_MEMORY_CAP {
+            return Err(NONE.into());
+        }
+        let small = decode(&thumb, max)?;
+        Ok(enlarge(small, fit_within(self.size, max)))
+    }
+}
+
+fn decode(heif: &Heif, max: Size) -> Result<Bitmap, String> {
+    let first = &heif.pictures()[0];
+    let threads = matches!(heif.layout, Layout::Single(_)).then_some(SINGLE_PICTURE_THREADS);
+    let mut decoder = HevcDecoder::new(first.width, first.height, heif.bit_depth > 8, threads).map_err(err)?;
+    heif.decode(max, &mut decoder)
 }
 
 fn err(e: windows::core::Error) -> String {
@@ -110,10 +157,17 @@ impl HevcDecoder {
         decoders().is_ok_and(|d| !d.is_empty())
     }
 
-    fn new(width: u32, height: u32, wide: bool) -> windows::core::Result<Self> {
+    /// `threads`: how many decoding threads, if not the decoder's own choice.
+    fn new(width: u32, height: u32, wide: bool, threads: Option<u32>) -> windows::core::Result<Self> {
         let act = decoders()?.into_iter().next().ok_or_else(|| windows::core::Error::from(MF_E_TOPO_CODEC_NOT_FOUND))?;
         unsafe {
             let mft: IMFTransform = act.ActivateObject()?;
+            // The decoder has no ICodecAPI, but reads this from its attributes. Before the
+            // input type is set: that is when it sizes its threads. If it is refused, the
+            // decode still works, with the default.
+            if let Some(n) = threads {
+                let _ = mft.GetAttributes().and_then(|a| a.SetUINT32(&CODECAPI_AVDecNumWorkerThreads, n));
+            }
             // No MF_LOW_LATENCY: it makes the decoder work one picture at a time, and a grid's
             // tiles decode about twice as fast as WIC when it can overlap them.
             let t = mfplat::create_media_type()?;

@@ -179,11 +179,23 @@ impl<'a> Heif<'a> {
     /// Parses a HEIC whose primary image is HEVC (`hvc1`), alone or as a `grid` of them.
     /// `None` for anything else (AVIF, VVC, JPEG-in-HEIF, corrupt files).
     pub fn parse(data: &'a [u8]) -> Option<Self> {
+        Self::parse_image(data, false)
+    }
+
+    /// The small HEVC preview image (`thmb`) a camera stores beside the primary image, as a
+    /// HEIC of its own, for a photo too big to decode in the memory a decoder is allowed.
+    /// `None` if there is none.
+    pub fn parse_thumbnail(data: &'a [u8]) -> Option<Self> {
+        Self::parse_image(data, true)
+    }
+
+    fn parse_image(data: &'a [u8], thumbnail: bool) -> Option<Self> {
         let meta = child(data, b"meta")?.get(4..)?;
         let mut primary = None;
         let mut items: Vec<Item> = Vec::new();
         let mut idat = None;
         let mut dimg: Vec<(u32, Vec<u32>)> = Vec::new();
+        let mut thmb: Vec<(u32, Vec<u32>)> = Vec::new();
         let mut props: Vec<(&[u8; 4], &[u8])> = Vec::new();
         let mut assoc: Vec<(u32, Vec<u16>)> = Vec::new();
         let mut locs: Vec<(u32, u16, Vec<(u64, u64)>)> = Vec::new();
@@ -220,6 +232,8 @@ impl<'a> Heif<'a> {
                         let to = (0..n).map(|_| id(&mut r)).collect::<Option<Vec<_>>>()?;
                         if k == b"dimg" {
                             dimg.push((from, to));
+                        } else if k == b"thmb" {
+                            thmb.push((from, to));
                         }
                     }
                 }
@@ -280,8 +294,22 @@ impl<'a> Heif<'a> {
                 it.props = v.iter().filter(|&&p| p > 0).filter_map(|&p| props.get(p as usize - 1).copied()).collect();
             }
         }
-        let primary = primary?;
         let item = |id: u32| items.iter().find(|i| i.id == id);
+        let mut primary = primary?;
+        if thumbnail {
+            // The largest HEVC thumbnail of the primary image.
+            let size = |id: u32| {
+                let it = item(id)?;
+                let p = it.props.iter().find(|(k, _)| *k == b"ispe")?.1;
+                (&it.kind == b"hvc1").then(|| be(p, 4, 4).zip(be(p, 8, 4)).map(|(w, h)| w * h)).flatten()
+            };
+            primary = thmb
+                .iter()
+                .filter(|(_, to)| to.contains(&primary))
+                .filter_map(|(from, _)| Some((size(*from)?, *from)))
+                .max()?
+                .1;
+        }
         let prim = item(primary)?;
         let prop = |it: &Item<'a>, k: &[u8; 4]| it.props.iter().find(|(pk, _)| *pk == k).map(|(_, b)| *b);
         let ispe = |it: &Item<'a>| -> Option<(u32, u32)> {
@@ -538,7 +566,7 @@ mod tests {
         items: &[(u16, &[u8; 4])],
         props: &[Vec<u8>],
         assoc: &[(u16, &[u8])],
-        dimg: Option<(u16, &[u16])>,
+        iref: Option<(&[u8; 4], u16, &[u16])>,
         payloads: &[(u16, Vec<u8>, bool)],
     ) -> Vec<u8> {
         let ftyp = bx(b"ftyp", b"heic\0\0\0\0mif1heic");
@@ -556,13 +584,13 @@ mod tests {
             ipma.extend_from_slice(ps);
         }
         let iprp = bx(b"iprp", &[ipco, full(b"ipma", 0, 0, &ipma)].concat());
-        let iref = dimg.map(|(from, to)| {
+        let iref = iref.map(|(kind, from, to)| {
             let mut b = from.to_be_bytes().to_vec();
             b.extend_from_slice(&(to.len() as u16).to_be_bytes());
             for t in to {
                 b.extend_from_slice(&t.to_be_bytes());
             }
-            full(b"iref", 0, 0, &bx(b"dimg", &b))
+            full(b"iref", 0, 0, &bx(kind, &b))
         });
         let idat_bytes: Vec<u8> = payloads.iter().filter(|p| p.2).flat_map(|p| p.1.clone()).collect();
         let idat = (!idat_bytes.is_empty()).then(|| bx(b"idat", &idat_bytes));
@@ -637,7 +665,7 @@ mod tests {
             &[(10, b"grid"), (1, b"hvc1"), (2, b"hvc1"), (3, b"hvc1"), (4, b"hvc1")],
             &[hvcc(8), ispe(16, 8), ispe(30, 12)],
             &[(10, &[3]), (1, &[1, 2]), (2, &[1, 2]), (3, &[1, 2]), (4, &[1, 2])],
-            Some((10, &[1, 2, 3, 4])),
+            Some((b"dimg", 10, &[1, 2, 3, 4])),
             &[(10, grid, true), (1, slice(1), false), (2, slice(2), false), (3, slice(3), false), (4, slice(4), false)],
         );
         let h = Heif::parse(&f).expect("parses");
@@ -655,6 +683,29 @@ mod tests {
         assert_eq!(o, Orientation::from_exif(8));
         let o = orientation([Transform::Rotate(2), Transform::Mirror(1)].into_iter());
         assert_eq!(o, Orientation::from_exif(2));
+    }
+
+    #[test]
+    fn thumbnail_is_its_own_single_picture() {
+        // A 40 x 30 primary with an 8 x 6 thumbnail (item 2) that has its own hvcC.
+        let f = file(
+            1,
+            &[(1, b"hvc1"), (2, b"hvc1")],
+            &[hvcc(10), ispe(40, 30), hvcc(8), ispe(8, 6), bx(b"irot", &[1])],
+            &[(1, &[1, 2, 5]), (2, &[3, 4, 5])],
+            Some((b"thmb", 2, &[1])),
+            &[(1, slice(1), false), (2, slice(2), false)],
+        );
+        let full = Heif::parse(&f).expect("primary parses");
+        assert_eq!((full.width, full.bit_depth), (40, 10));
+        let t = Heif::parse_thumbnail(&f).expect("thumbnail parses");
+        assert_eq!((t.width, t.height, t.bit_depth), (8, 6, 8));
+        assert_eq!(t.orientation, full.orientation);
+        assert_eq!(t.pictures()[0].id, 2);
+        assert!(t.annex_b(&t.pictures()[0]).unwrap().ends_with(&[0x26, 0x01, 2]));
+        // No thumbnail.
+        let f = file(1, &[(1, b"hvc1")], &[hvcc(8), ispe(8, 8)], &[(1, &[1, 2])], None, &[(1, slice(5), false)]);
+        assert!(Heif::parse_thumbnail(&f).is_none());
     }
 
     /// Hands back each picture as a flat grey tile whose luma is 40 x the tag at the end of its
@@ -721,7 +772,7 @@ mod tests {
             &[(10, b"grid"), (1, b"hvc1"), (2, b"hvc1"), (3, b"hvc1"), (4, b"hvc1")],
             &props,
             &[(10, grid_props), (1, &[1, 2]), (2, &[1, 2]), (3, &[1, 2]), (4, &[1, 2])],
-            Some((10, &[1, 2, 3, 4])),
+            Some((b"dimg", 10, &[1, 2, 3, 4])),
             &[(10, grid, true), (1, slice(1), false), (2, slice(2), false), (3, slice(3), false), (4, slice(4), false)],
         )
     }

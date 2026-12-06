@@ -56,7 +56,7 @@ pub fn run(role: Role) {
     if let Role::AdminUpdate(args) = &role {
         std::process::exit(admin_update::run(args));
     }
-    let job = if matches!(role, Role::Viewer(_)) { cap_memory() } else { None };
+    let job = if matches!(role, Role::Viewer(_)) { cap_memory(qlite::handover::VIEWER_MEMORY_CAP) } else { None };
     // A photo decoder only decodes: no settings, DPI or debug log of its own.
     if let Role::DecodePhoto(input) = &role {
         sandbox::decoder();
@@ -174,14 +174,14 @@ pub fn exe_dir() -> PathBuf {
         .unwrap_or_default()
 }
 
-/// Puts this process in a job of its own whose only rule is the memory cap
-/// ([`qlite::handover::VIEWER_MEMORY_CAP`]), so an allocation past it fails instead of taking
-/// the computer's memory. Processes it starts are left out of the job: the photo decoder runs
-/// a Windows codec that needs over 2 GB for the largest photos, and has its own limits.
+/// Puts this process in a job of its own whose only rule is a memory cap (for a Viewer,
+/// [`qlite::handover::VIEWER_MEMORY_CAP`]), so an allocation past it fails instead of taking
+/// the computer's memory. Processes it starts are left out of the job: the photo decoder caps
+/// itself, at its own limit.
 /// The job needs no clean-up: it goes when its processes do. If it can't be set up (jobs
 /// can be nested since Windows 8, not before) the Viewer runs without the cap. Returns the
 /// job, for the sandbox to add its limits to.
-fn cap_memory() -> Option<windows::Win32::Foundation::HANDLE> {
+pub(crate) fn cap_memory(limit: usize) -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::Win32::System::{
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
@@ -193,7 +193,7 @@ fn cap_memory() -> Option<windows::Win32::Foundation::HANDLE> {
         let job = CreateJobObjectW(None, windows::core::PCWSTR::null()).ok()?;
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
-        info.ProcessMemoryLimit = qlite::handover::VIEWER_MEMORY_CAP;
+        info.ProcessMemoryLimit = limit;
         let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
         SetInformationJobObject(job, JobObjectExtendedLimitInformation, std::ptr::from_ref(&info).cast(), size).ok()?;
         AssignProcessToJobObject(job, GetCurrentProcess()).ok()?;
