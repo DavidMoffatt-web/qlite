@@ -117,7 +117,7 @@ const TYPE_LABELS: [(&str, &str); 20] = [
     ("image", "Pictures, incl. HEIC and TIFF"),
     ("ppt", "PowerPoint 97-2003"),
     ("mail", "Emails (msg, eml)"),
-    ("zip", "Zip contents"),
+    ("zip", "Archives (zip, 7z, rar, tar)"),
     ("ics", "Calendar invites"),
     ("vcf", "Contact cards"),
     ("audio", "Audio (mp3, m4a, flac, wav)"),

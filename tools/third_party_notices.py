@@ -29,7 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = "x86_64-pc-windows-gnu"
 OUT = os.path.join(ROOT, "THIRD-PARTY-NOTICES.txt")
 
-PREFERRED = ["MIT-0", "CC0-1.0", "MIT", "Zlib", "ISC", "BSD-3-Clause", "BSD-2-Clause", "Apache-2.0", "Unlicense"]
+PREFERRED = ["MIT-0", "CC0-1.0", "MIT", "Zlib", "ISC", "BSD-3-Clause", "BSD-2-Clause", "Apache-2.0", "Unlicense", "bzip2-1.0.6"]
 
 # Which files in a crate hold a given license, by upper-cased file name.
 FILE_HINTS = {

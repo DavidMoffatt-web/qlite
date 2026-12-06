@@ -67,7 +67,55 @@ pub fn listing(
     kind: &'static str,
     empty: &'static str,
 ) -> Box<dyn Document> {
-    Box::new(Folder { pending: Some(Box::new(entries)), rows: Vec::new(), more: Arc::new(Count::default()), kind, empty })
+    Box::new(Folder { pending: Some(Box::new(entries)), rows: Vec::new(), more: Arc::new(Count::default()), kind, empty, loading: None, background: false })
+}
+
+/// [`listing`] for entries that are slow to reach (a compressed tar, decompressed to find
+/// each one): a thread reads them, and each view shows the ones read so far, so a big file
+/// at the front of the archive never holds up the window.
+pub fn listing_in_background(
+    entries: impl Iterator<Item = Entry> + Send + 'static,
+    kind: &'static str,
+    empty: &'static str,
+) -> Box<dyn Document> {
+    let more = Arc::new(Count::default());
+    let loading = Arc::new(Loading::default());
+    let (thread_more, thread_loading) = (Arc::clone(&more), Arc::clone(&loading));
+    let mut entries = entries;
+    std::thread::spawn(move || {
+        for e in entries.by_ref() {
+            if thread_more.stop.load(Relaxed) {
+                return;
+            }
+            let mut got = thread_loading.entries.lock().unwrap_or_else(|p| p.into_inner());
+            got.push(e);
+            if got.len() == CAP {
+                break;
+            }
+        }
+        thread_loading.done.store(true, Relaxed);
+        count_rest(&mut entries, &thread_more);
+    });
+    Box::new(Folder { pending: None, rows: Vec::new(), more, kind, empty, loading: Some(loading), background: true })
+}
+
+/// The first entries of a [`listing_in_background`], as its thread reads them.
+#[derive(Default)]
+struct Loading {
+    entries: std::sync::Mutex<Vec<Entry>>,
+    /// Set once the first [`CAP`] entries (or all of them) are read.
+    done: AtomicBool,
+}
+
+/// Counts what is left of `entries` into `more`, stopping early if the document goes away.
+fn count_rest(entries: &mut dyn Iterator<Item = Entry>, more: &Count) {
+    for _ in entries {
+        if more.stop.load(Relaxed) {
+            return;
+        }
+        more.n.fetch_add(1, Relaxed);
+    }
+    more.done.store(true, Relaxed);
 }
 
 struct Row {
@@ -93,6 +141,10 @@ struct Folder {
     more: Arc<Count>,
     kind: &'static str,
     empty: &'static str,
+    /// For [`listing_in_background`], until its first entries are all read.
+    loading: Option<Arc<Loading>>,
+    /// True for a [`listing_in_background`]: it repaints while reading and counting.
+    background: bool,
 }
 
 impl Drop for Folder {
@@ -116,19 +168,15 @@ fn list(mut entries: Entries, more: &Arc<Count>) -> Vec<Row> {
     if first.len() == CAP && entries.next().is_some() {
         more.n.store(1, Relaxed);
         let count = Arc::clone(more);
-        std::thread::spawn(move || {
-            for _ in entries {
-                if count.stop.load(Relaxed) {
-                    return;
-                }
-                count.n.fetch_add(1, Relaxed);
-            }
-            count.done.store(true, Relaxed);
-        });
+        std::thread::spawn(move || count_rest(&mut entries, &count));
     } else {
         more.done.store(true, Relaxed);
     }
-    first
+    rows(first)
+}
+
+fn rows(entries: Vec<Entry>) -> Vec<Row> {
+    entries
         .into_iter()
         .map(|e| Row {
             size: match e.size {
@@ -153,10 +201,29 @@ impl Document for Folder {
         self.kind
     }
 
+    fn repaint_after(&self) -> Option<u32> {
+        let counting = self.more.n.load(Relaxed) > 0 && !self.more.done.load(Relaxed);
+        (self.background && (self.loading.is_some() || counting)).then_some(150)
+    }
+
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
         if let Some(dir) = self.pending.take() {
             self.rows = list(dir, &self.more);
         }
+        if let Some(loading) = self.loading.clone() {
+            let done = loading.done.load(Relaxed);
+            let got = loading.entries.lock().unwrap_or_else(|p| p.into_inner());
+            if got.len() != self.rows.len() || done {
+                let mut first = got.clone();
+                drop(got);
+                first.sort_by(order);
+                self.rows = rows(first);
+            }
+            if done {
+                self.loading = None;
+            }
+        }
+        let reading = self.loading.is_some();
         let (more, counted) = (self.more.n.load(Relaxed), self.more.done.load(Relaxed));
         let colors = theme::surround();
         let style = TextStyle::sized(vp.px(12)).colored(colors.text);
@@ -173,7 +240,9 @@ impl Document for Folder {
 
         // Rows after the entries: "and N more" ("N+" while still counting), or a note for an
         // empty folder.
-        let footer = if self.rows.is_empty() {
+        let footer = if reading {
+            Some("Reading\u{2026}".to_string())
+        } else if self.rows.is_empty() {
             Some(self.empty.to_string())
         } else if more > 0 {
             Some(format!("and {more}{} more", if counted { "" } else { "+" }))

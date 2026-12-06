@@ -10,7 +10,7 @@ use support::TempDir;
 fn unknown_type_opens_a_file_card_naming_the_file() {
     let dir = TempDir::new("reg");
     let p = dir.join("notes.unknownext");
-    std::fs::write(&p, b"hello").unwrap();
+    std::fs::write(&p, b"\x00\x01binary\x02").unwrap();
     let mut doc = documents::open(&p, &OpenContext::default());
     assert_eq!(doc.kind(), "file-card");
     let t = doc.view(&Viewport::new(600, 400), &FixedMeasure).texts().join("\n");
@@ -50,4 +50,61 @@ fn format_names_are_unique_and_extensions_unclaimed_twice() {
     exts.sort();
     exts.dedup();
     assert_eq!(exts.len(), n, "an extension is claimed by two formats");
+}
+
+#[test]
+fn a_file_of_no_known_type_that_looks_like_text_opens_as_text() {
+    let dir = TempDir::new("sniff");
+    let cases: &[(&str, &[u8])] = &[
+        ("README", b"# Project\n\nSome words.\n"),
+        (".bashrc", b"export PATH=$PATH:~/bin\n"),
+        ("App.vue", b"<template><div/></template>\n"),
+        ("build.gradle", "plugins { id 'java' } // caf\u{e9}\n".as_bytes()),
+        ("ansi.unknownext", b"caf\xe9 cr\xe8me\r\n\tindented\n"),
+        ("colour.out", b"\x1b[31mred\x1b[0m\n"),
+        ("utf16.unknownext", b"\xff\xfeh\x00i\x00"),
+    ];
+    for (name, bytes) in cases {
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        assert_eq!(documents::type_of(&p), "other", "{name}: the Helper goes by the name alone");
+        assert_eq!(documents::open(&p, &OpenContext::default()).kind(), "text", "{name}");
+        let off = OpenContext { sniff_text: false, ..OpenContext::default() };
+        assert_eq!(documents::open(&p, &off).kind(), "file-card", "{name}: text switched off");
+    }
+}
+
+#[test]
+fn binary_and_empty_files_of_no_known_type_stay_file_cards() {
+    let dir = TempDir::new("sniff-bin");
+    let mut noisy = b"MZ".to_vec();
+    noisy.extend((0u8..=255).cycle().take(4000).filter(|&c| c != 0));
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("tool.bin", b"MZ\x90\x00\x03\x00".to_vec()),
+        ("noisy.dat", noisy),
+        ("empty", Vec::new()),
+    ];
+    for (name, bytes) in cases {
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        assert_eq!(documents::open(&p, &OpenContext::default()).kind(), "file-card", "{name}");
+    }
+    // A folder named like a file is a folder.
+    let d = dir.join("folder.unknownext");
+    std::fs::create_dir(&d).unwrap();
+    assert_eq!(documents::open(&d, &OpenContext::default()).kind(), "folder");
+}
+
+#[test]
+fn text_is_told_from_binary_by_its_start() {
+    assert!(documents::looks_like_text(b"plain words\r\n"));
+    assert!(documents::looks_like_text("\u{feff}bom".as_bytes()));
+    assert!(!documents::looks_like_text(b""));
+    assert!(!documents::looks_like_text(b"PK\x03\x04\x14\x00"));
+    let mut mostly = vec![b'a'; 990];
+    mostly.extend_from_slice(&[0x01; 10]);
+    assert!(documents::looks_like_text(&mostly), "1% control characters is still text");
+    mostly.push(0x02);
+    mostly.push(0x02);
+    assert!(!documents::looks_like_text(&mostly));
 }

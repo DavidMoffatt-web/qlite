@@ -204,11 +204,14 @@ pub struct OpenContext {
     /// Audio and video start playing as soon as they open; off, a video shows its first
     /// frame and waits for a click.
     pub autoplay: bool,
+    /// Show a file of a type no format claims as text if its start looks like text (the
+    /// `text` type's switch).
+    pub sniff_text: bool,
 }
 
 impl Default for OpenContext {
     fn default() -> Self {
-        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, markdown: true, copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true }
+        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, markdown: true, copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, sniff_text: true }
     }
 }
 
@@ -291,6 +294,50 @@ pub fn format_for(path: &Path) -> Option<&'static Format> {
     FORMATS.iter().find(|f| f.extensions.contains(&ext.as_str()))
 }
 
+/// Bytes of a file's start read to tell text from anything else.
+const SNIFF_BYTES: usize = 8 * 1024;
+
+/// True if the start of the file at `path` reads as text. A file that is only in the cloud
+/// (OneDrive and the like) is not read, since reading it would download it.
+fn sniffs_as_text(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    if !meta.is_file() || meta.len() == 0 {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_OFFLINE, _RECALL_ON_OPEN, _RECALL_ON_DATA_ACCESS.
+        if meta.file_attributes() & (0x1000 | 0x4_0000 | 0x40_0000) != 0 {
+            return false;
+        }
+    }
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut head = Vec::with_capacity(SNIFF_BYTES);
+    if file.take(SNIFF_BYTES as u64).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    looks_like_text(&head)
+}
+
+/// True if `b`, the start of a file, is text: a Unicode byte order mark, or no NUL bytes and
+/// almost no control characters (UTF-8 or a legacy code page alike).
+pub fn looks_like_text(b: &[u8]) -> bool {
+    if b.is_empty() {
+        return false;
+    }
+    if b.starts_with(&[0xEF, 0xBB, 0xBF]) || b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xFE, 0xFF]) {
+        return true;
+    }
+    if memchr::memchr(0, b).is_some() {
+        return false;
+    }
+    // Tab, line feed, form feed, carriage return and escape (coloured logs) are text.
+    let control = b.iter().filter(|&&c| (c < 0x20 && !matches!(c, 0x09 | 0x0A | 0x0C | 0x0D | 0x1B)) || c == 0x7F).count();
+    control * 100 <= b.len()
+}
+
 /// The type name settings switch on and off: the format's name, or `other` for files
 /// that would get a File card.
 pub fn type_of(path: &Path) -> &'static str {
@@ -349,9 +396,15 @@ pub fn embeddable(name: &Path) -> Result<&'static Format, String> {
 
 /// Opens `path` with its format. Never fails: anything that cannot be previewed (unknown
 /// type, missing, locked, corrupt) comes back as a File card saying why.
+///
+/// A type no format claims (or a file with no extension: README, Makefile, .bashrc) is
+/// shown as text when [`OpenContext::sniff_text`] is on and its start looks like text. Only
+/// this, in the Viewer, reads the file to decide: [`format_for`] and [`type_of`], which the
+/// Helper asks, go by the name alone.
 pub fn open(path: &Path, ctx: &OpenContext) -> Box<dyn Document> {
     match format_for(path) {
         Some(f) => (f.open)(path, ctx).unwrap_or_else(|reason| file_card::open(path, Some(&reason))),
+        None if ctx.sniff_text && sniffs_as_text(path) => (text::FORMAT.open)(path, ctx).unwrap_or_else(|reason| file_card::open(path, Some(&reason))),
         None => file_card::open(path, None),
     }
 }

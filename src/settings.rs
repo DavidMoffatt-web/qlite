@@ -38,7 +38,8 @@ pub const DEFAULT_FILE: &str = r#"# qlite settings. Settings in the tray menu ed
 pdf = true
 sheet = true    # xlsx, xlsm, xlsb, xls, ods
 csv = true      # csv, tsv
-text = true     # txt, log, code and other plain text; JSON and XML are coloured
+text = true     # txt, log, code and other plain text; JSON and XML are coloured. Also any
+                # type not listed here whose start looks like text (README, .bashrc)
 markdown = true # .md formatted; false shows it as plain text
 image = true    # png, jpg, gif, bmp, tiff, webp, heic
 docx = true
@@ -48,13 +49,14 @@ odt = true      # OpenDocument text (.odt, .ott); .ods opens as a sheet
 pptx = true
 ppt = true      # PowerPoint 97-2003: the text of each slide
 mail = true     # Outlook msg and eml emails, with their attachments
-zip = true      # the list of files inside; nothing is extracted
+zip = true      # archives: zip, 7z, rar, tar, gz, xz, bz2, and zip-based packages (jar, apk,
+                # nupkg, vsix, whl, cbz, msix...): the list of files inside; nothing is extracted
 ics = true      # calendar events and meeting invitations
 vcf = true      # contact cards
 audio = true    # mp3, m4a, aac, wav, wma, flac, played by Windows
 video = true    # mp4, m4v, mov, wmv, avi, mkv, webm, 3gp, played by Windows without the GPU
 folder = true
-other = true    # anything else, shown as a File card
+other = true    # anything else, shown as a File card (as text if it looks like text)
 
 [sheet]
 # Spreadsheets and CSV grids show at most this many rows and columns.
@@ -257,6 +259,7 @@ impl Settings {
             pdfium,
             markdown: !self.disabled.contains("markdown"),
             autoplay: self.autoplay,
+            sniff_text: !self.disabled.contains("text"),
             ..OpenContext::default()
         }
     }
