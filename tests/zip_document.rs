@@ -83,5 +83,5 @@ fn a_file_that_is_not_a_zip_gets_a_file_card() {
     let mut doc = open(&p);
     assert_eq!(doc.kind(), "file-card");
     let t = texts(&mut doc, Viewport::new(600, 400)).join("\n");
-    assert!(t.contains("isn't a zip file"), "{t}");
+    assert!(t.contains("isn't an archive"), "{t}");
 }
