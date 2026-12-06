@@ -91,7 +91,7 @@ fn heif_brands_are_heavy_whatever_the_name_and_nothing_else_is() {
     for brand in [b"heic", b"heix", b"hevc", b"mif1", b"msf1"] {
         assert!(is_heavy(&header(brand)), "{}", String::from_utf8_lossy(brand));
     }
-    assert!(!is_heavy(&header(b"avif")), "AVIF stays in-process");
+    assert!(is_heavy(&header(b"avif")), "AVIF goes to the decoder process too");
     assert!(!is_heavy(&header(b"isom")), "an MP4 is no photo");
     assert!(!is_heavy(b"\xFF\xD8\xFF\xE0\0\x10JFIF\0\x01\x01"), "JPEG");
     assert!(!is_heavy(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"), "PNG");

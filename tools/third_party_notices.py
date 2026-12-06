@@ -29,7 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = "x86_64-pc-windows-gnu"
 OUT = os.path.join(ROOT, "THIRD-PARTY-NOTICES.txt")
 
-PREFERRED = ["MIT-0", "CC0-1.0", "MIT", "Zlib", "ISC", "BSD-3-Clause", "BSD-2-Clause", "Apache-2.0", "Unlicense", "bzip2-1.0.6"]
+PREFERRED = ["MIT-0", "CC0-1.0", "MIT", "Zlib", "ISC", "BSD-3-Clause", "BSD-2-Clause", "Apache-2.0", "Unlicense", "bzip2-1.0.6", "Unicode-3.0"]
 
 # Which files in a crate hold a given license, by upper-cased file name.
 FILE_HINTS = {
@@ -40,6 +40,7 @@ FILE_HINTS = {
     "ISC": lambda n: "ISC" in n,
     "Apache-2.0": lambda n: "APACHE" in n,
     "Unlicense": lambda n: "UNLICENSE" in n,
+    "Unicode-3.0": lambda n: "UNICODE" in n,
 }
 # Crates whose license file names do not follow the usual pattern.
 OVERRIDES = {

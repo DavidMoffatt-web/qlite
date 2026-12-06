@@ -265,13 +265,20 @@ unsafe fn draw_line(a: &Api, g: G, path: G, p: &Pen) {
 
 /// A WMF or EMF picture drawn to fit `max`, keeping its shape, see-through where it draws nothing.
 pub fn render_metafile(bytes: &[u8], max: Size) -> Result<Bitmap, String> {
+    let natural = qlite::documents::image::metafile_size(bytes).ok_or("This picture is a damaged WMF or EMF")?;
+    let size = fit_any(natural, max);
+    let (w, h) = (size.width.max(1), size.height.max(1));
+    draw_metafile(bytes, Size { width: w, height: h }, Rect::new(0, 0, w, h))
+}
+
+/// The part `src` of a WMF or EMF picture drawn at `full` size: premultiplied BGRA, starting
+/// fully see-through, so a drawing shows what is under it (a slide's background picture)
+/// where it draws nothing.
+pub fn draw_metafile(bytes: &[u8], full: Size, src: Rect) -> Result<Bitmap, String> {
     let a = api().ok_or("GDI+ is not available")?;
+    let (w, h) = (src.w.max(1), src.h.max(1));
     unsafe {
-        let (emf, natural) = enhanced(bytes).ok_or("This picture is a damaged WMF or EMF")?;
-        let size = fit_any(natural, max);
-        let (w, h) = (size.width.max(1), size.height.max(1));
-        // Premultiplied BGRA, starting fully see-through: a drawing shows what is under it
-        // (a slide's background picture) where it draws nothing.
+        let emf = enhanced(bytes).ok_or("This picture is a damaged WMF or EMF")?;
         let mut px = vec![0u8; (w * h * 4) as usize];
         let mut target: G = std::ptr::null_mut();
         let mut image: G = std::ptr::null_mut();
@@ -286,7 +293,7 @@ pub fn render_metafile(bytes: &[u8], max: Size) -> Result<Bitmap, String> {
             ok = (a.GetImageGraphicsContext)(target, &mut g) == OK;
             if ok {
                 (a.SetSmoothingMode)(g, SMOOTHING_ANTIALIAS);
-                ok = (a.DrawImageRectI)(g, image, 0, 0, w, h) == OK;
+                ok = (a.DrawImageRectI)(g, image, -src.x, -src.y, full.width.max(1), full.height.max(1)) == OK;
                 (a.DeleteGraphics)(g);
             }
             (a.DisposeImage)(target);
@@ -305,34 +312,26 @@ fn fit_any(natural: Size, max: Size) -> Size {
     fit_within(big, max)
 }
 
-/// An enhanced metafile handle for WMF or EMF `bytes`, and its size in 96-dpi pixels.
-unsafe fn enhanced(bytes: &[u8]) -> Option<(HENHMETAFILE, Size)> {
-    let u16_at = |i: usize| Some(u16::from_le_bytes(bytes.get(i..i + 2)?.try_into().ok()?));
-    let i16_at = |i: usize| u16_at(i).map(|v| v as i16 as i32);
-    let i32_at = |i: usize| Some(i32::from_le_bytes(bytes.get(i..i + 4)?.try_into().ok()?));
-    match qlite::documents::image::metafile_kind(bytes)? {
-        qlite::documents::image::Metafile::Emf => {
-            // rclFrame, in hundredths of a millimetre.
-            let (l, t, r, b) = (i32_at(24)?, i32_at(28)?, i32_at(32)?, i32_at(36)?);
-            let px = |v: i32| ((v as f64 / 2540.0 * 96.0).round() as i32).max(1);
+/// An enhanced metafile handle for WMF or EMF `bytes`.
+unsafe fn enhanced(bytes: &[u8]) -> Option<HENHMETAFILE> {
+    use qlite::documents::image::{metafile_kind, metafile_size, Metafile};
+    match metafile_kind(bytes)? {
+        Metafile::Emf => {
             let emf = SetEnhMetaFileBits(bytes);
-            (!emf.is_invalid()).then_some((emf, Size { width: px(r - l), height: px(b - t) }))
+            (!emf.is_invalid()).then_some(emf)
         }
-        qlite::documents::image::Metafile::Wmf { placeable } => {
-            let (body, size, pict) = if placeable {
-                // Aldus header: bounding box in units of `inch` per inch.
-                let (l, t, r, b, inch) = (i16_at(6)?, i16_at(8)?, i16_at(10)?, i16_at(12)?, u16_at(14)?.max(1) as i32);
-                let px = |v: i32| ((v as f64 / inch as f64 * 96.0).round().abs() as i32).max(1);
+        Metafile::Wmf { placeable } => {
+            let (body, pict) = if placeable {
                 // The picture's extent in hundredths of a millimetre.
-                let himetric = |v: i32| (v as f64 / inch as f64 * 2540.0).round().abs() as i32;
-                let pict = METAFILEPICT { mm: MM_ANISOTROPIC.0, xExt: himetric(r - l), yExt: himetric(b - t), hMF: HMETAFILE::default() };
-                (bytes.get(22..)?, Size { width: px(r - l), height: px(b - t) }, Some(pict))
+                let size = metafile_size(bytes)?;
+                let himetric = |px: i32| (px as f64 / 96.0 * 2540.0).round() as i32;
+                let pict = METAFILEPICT { mm: MM_ANISOTROPIC.0, xExt: himetric(size.width), yExt: himetric(size.height), hMF: HMETAFILE::default() };
+                (bytes.get(22..)?, Some(pict))
             } else {
-                (bytes, Size { width: 640, height: 480 }, None)
+                (bytes, None)
             };
             let emf = SetWinMetaFileBits(body, None, pict.as_ref().map(|p| p as *const METAFILEPICT));
-            (!emf.is_invalid()).then_some((emf, size))
+            (!emf.is_invalid()).then_some(emf)
         }
     }
 }
-

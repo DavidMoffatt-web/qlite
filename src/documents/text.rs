@@ -15,7 +15,7 @@ use super::{
     theme, wrap::wrap_with, Color, Document, Family, Format, Frame, Measure, OpenContext, Rect, Size, Steps, TextStyle, Viewport, Wrapped};
 
 /// Plain text, logs, config and source code. The settings defaults offer this list; csv/tsv
-/// belong to the grid format and Markdown to its own (which falls back to this view).
+/// belong to the grid format, and Markdown and SVG to their own (which fall back to this view).
 pub const EXTENSIONS: &[&str] = &[
     "txt", "log", "rst", "ini", "cfg", "conf", "config", "properties", "env", "json", "jsonl",
     "xml", "xsd", "xsl", "yaml", "yml", "toml", "html", "htm", "css", "scss", "js", "mjs", "ts", "tsx", "jsx",
@@ -23,7 +23,7 @@ pub const EXTENSIONS: &[&str] = &[
     "bash", "ps1", "psm1", "psd1", "bat", "cmd", "vbs", "reg", "inf", "gitignore", "editorconfig", "diff",
     "patch", "srt", "nfo",
     // JSON and XML kinds beyond the above, coloured by `syntax`.
-    "jsonc", "geojson", "webmanifest", "ndjson", "xslt", "svg", "xaml", "csproj", "vbproj", "fsproj", "vcxproj",
+    "jsonc", "geojson", "webmanifest", "ndjson", "xslt", "xaml", "csproj", "vbproj", "fsproj", "vcxproj",
     "props", "targets", "resx", "plist", "nuspec", "manifest",
 ];
 

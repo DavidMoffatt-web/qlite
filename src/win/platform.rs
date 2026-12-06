@@ -28,6 +28,8 @@ pub fn install() {
         codepage_decode,
         open_image,
         decode_image,
+        open_image_part,
+        draw_metafile: super::gdiplus::draw_metafile,
         spawn_photo_decoder: super::photo_child::spawn,
         photo_decoded: super::photo_child::decoded,
         wake,
@@ -77,6 +79,10 @@ fn codepage_decode(cp: u32, bytes: &[u8]) -> Option<String> {
 
 fn open_image(path: &Path) -> Result<Box<dyn Source>, String> {
     Ok(Box::new(wic::Image::from_file(path)?))
+}
+
+fn open_image_part(path: &Path, offset: u64, len: u64, orientation: Option<u16>) -> Result<Box<dyn Source>, String> {
+    Ok(Box::new(wic::Image::from_file_part(path, offset, len, orientation)?))
 }
 
 fn decode_image(bytes: &[u8], max: Size, bg: Color) -> Result<Bitmap, String> {

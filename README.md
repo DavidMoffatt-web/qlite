@@ -41,8 +41,9 @@ single-image HEIC photos are qlite's weak spot: up to 2.2 GB while decoding.
 ## What it previews
 
 PDF, Excel and other spreadsheets (xlsx, xls, xlsb, ods, csv), Word (docx, doc, rtf, odt),
-PowerPoint (pptx, ppt), Outlook and email messages (msg, eml), pictures (including HEIC and
-multi-page TIFF), plain text, Markdown, JSON and XML, archives (the list of files inside a zip,
+PowerPoint (pptx, ppt), Outlook and email messages (msg, eml), pictures (including HEIC, AVIF,
+WebP, multi-page TIFF, icons, WMF/EMF and JPEG XR), camera RAW (the JPEG the camera stores
+inside: cr2, cr3, nef, arw, dng, raf, rw2 and more), Photoshop (psd, psb), SVG drawings, plain text, Markdown, JSON and XML, archives (the list of files inside a zip,
 7z, rar, tar, gz, xz or bz2, and zip-based packages such as jar, apk, nupkg, vsix, whl and msix),
 calendar and contact files,
 audio and video (mp3, m4a, wav, flac, wma, mp4, mov, mkv, wmv, avi, webm and more, played with the

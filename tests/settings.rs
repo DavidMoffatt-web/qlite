@@ -137,6 +137,11 @@ fn every_registered_format_can_be_switched_off_in_a_fresh_settings_file() {
             assert!(!loaded.settings.open_context(None).markdown);
             continue;
         }
+        if f.name == "svg" {
+            // Off means XML text, as before SVG drawings were drawn.
+            assert!(!loaded.settings.open_context(None).svg);
+            continue;
+        }
         assert!(!loaded.settings.type_enabled(f.name), "{} can't be switched off", f.name);
     }
 }

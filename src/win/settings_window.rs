@@ -60,7 +60,7 @@ const ID_KEYRESET: i32 = 111;
 const ID_THEME: i32 = 120; // .. +3
 const ID_VIEW: i32 = 130; // .. +4
 const ID_STARTUP: i32 = 140;
-const ID_TYPE: i32 = 200; // .. +20
+const ID_TYPE: i32 = 200; // .. +30
 const ID_ALL: i32 = 230;
 const ID_NONE: i32 = 231;
 const ID_AUTOPLAY: i32 = 232;
@@ -103,7 +103,7 @@ const WM_UPDATE_STATUS: u32 = WM_APP + 2;
 const WM_UPDATED: u32 = WM_APP + 3;
 
 /// What each `[types]` name is called here, in the order shown (two columns, across).
-const TYPE_LABELS: [(&str, &str); 20] = [
+const TYPE_LABELS: [(&str, &str); 23] = [
     ("pdf", "PDF"),
     ("docx", "Word (docx)"),
     ("sheet", "Spreadsheets (xlsx, xls, ods)"),
@@ -114,8 +114,11 @@ const TYPE_LABELS: [(&str, &str); 20] = [
     ("odt", "OpenDocument text"),
     ("markdown", "Markdown, formatted"),
     ("pptx", "PowerPoint (pptx)"),
-    ("image", "Pictures, incl. HEIC and TIFF"),
+    ("image", "Pictures, incl. HEIC, AVIF, icons"),
     ("ppt", "PowerPoint 97-2003"),
+    ("raw", "Camera RAW (cr2, nef, arw, dng)"),
+    ("psd", "Photoshop (psd, psb)"),
+    ("svg", "SVG drawings"),
     ("mail", "Emails (msg, eml)"),
     ("zip", "Archives (zip, 7z, rar, tar)"),
     ("ics", "Calendar invites"),
@@ -483,13 +486,15 @@ unsafe fn build(hinst: HINSTANCE) {
 
     // File types.
     label(types, "Untick a type to leave it alone: Space on that kind of file then does nothing.", (10, 8, 450, 20));
+    debug_assert!(ID_TYPE + TYPE_LABELS.len() as i32 <= ID_ALL, "room for every type's checkbox id");
     for (i, (_, name)) in TYPE_LABELS.iter().enumerate() {
         let (col, row) = (i as i32 % 2, i as i32 / 2);
-        check(types, ID_TYPE + i as i32, name, (14 + col * 226, 38 + row * 28, 220, 22));
+        check(types, ID_TYPE + i as i32, name, (14 + col * 226, 36 + row * 24, 220, 22));
     }
-    button(types, ID_ALL, "Tick all", (14, 330, 96, 28));
-    button(types, ID_NONE, "Untick all", (118, 330, 96, 28));
-    check(types, ID_AUTOPLAY, "Start audio and video playing as soon as they open", (14, 368, 440, 22));
+    let below = 36 + (TYPE_LABELS.len() as i32 + 1) / 2 * 24 + 8;
+    button(types, ID_ALL, "Tick all", (14, below, 96, 28));
+    button(types, ID_NONE, "Untick all", (118, below, 96, 28));
+    check(types, ID_AUTOPLAY, "Start audio and video playing as soon as they open", (14, below + 38, 440, 22));
 
     // File managers.
     let warning = format!(

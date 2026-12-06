@@ -8,7 +8,7 @@
 
 use std::{io, path::Path, sync::OnceLock};
 
-use super::{image::Source, media::Engine, Bitmap, Color, Size};
+use super::{image::Source, media::Engine, Bitmap, Color, Rect, Size};
 use crate::photo_pipe::{Pipes, PhotoInput};
 
 /// A wall-clock date and time to the minute.
@@ -33,6 +33,13 @@ pub struct Platform {
     pub open_image: fn(&Path) -> Result<Box<dyn Source>, String>,
     /// An encoded image in memory, decoded to fit `max` (see `image::decode_bytes`).
     pub decode_image: fn(&[u8], Size, Color) -> Result<Bitmap, String>,
+    /// An image stored inside another file (a camera RAW's JPEG preview): `len` bytes from
+    /// `offset`, read from the file as decoding needs them. `orientation` (EXIF 1-8), when
+    /// given, replaces whatever the picture itself says.
+    pub open_image_part: fn(&Path, u64, u64, Option<u16>) -> Result<Box<dyn Source>, String>,
+    /// The part `src` of a WMF or EMF picture drawn at `full` size: premultiplied BGRA,
+    /// see-through where it draws nothing.
+    pub draw_metafile: fn(&[u8], Size, Rect) -> Result<Bitmap, String>,
     /// Starts a photo decoder process (`qlite.exe --decode-photo...`).
     pub spawn_photo_decoder: fn(&PhotoInput) -> io::Result<Pipes>,
     /// A decoder's peak working set in MB, once it has decoded (for the trace).
@@ -53,6 +60,8 @@ pub const PORTABLE: Platform = Platform {
     codepage_decode: |_, _| None,
     open_image: |_| Err(NO_DECODER.to_string()),
     decode_image: |_, _, _| Err(NO_DECODER.to_string()),
+    open_image_part: |_, _, _, _| Err(NO_DECODER.to_string()),
+    draw_metafile: |_, _, _| Err(NO_DECODER.to_string()),
     spawn_photo_decoder: |_| Err(io::Error::new(io::ErrorKind::Unsupported, NO_DECODER)),
     photo_decoded: |_| {},
     wake: || {},

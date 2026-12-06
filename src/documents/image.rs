@@ -1,4 +1,4 @@
-//! Images: PNG, JPG, GIF, BMP, TIFF and WebP, plus HEIC where Windows has the codec.
+//! Images: PNG, JPG, GIF, BMP, TIFF, WebP, icons, WMF/EMF and JPEG XR, plus HEIC and AVIF where Windows has the codec.
 //!
 //! Decoded by Windows Imaging Component straight to window size (a 50-megapixel photo costs a
 //! window's worth of pixels, not 200 MB), first frame only, EXIF orientation applied. The WIC
@@ -17,12 +17,14 @@ use std::{path::Path, sync::Arc};
 use crate::photo_pipe::{self, ChildPhoto, Decoder};
 
 use super::{
-    theme, webp, page_stack::{self, PageSource, PageStack, PagedDocument, PlacedPage, TileCache},
+    icon, theme, webp, page_stack::{self, PageSource, PageStack, PagedDocument, PlacedPage, TileCache},
     Bitmap, Color, Document, Format, Selectable, Frame, Item, Measure, OpenContext, Rect, Size, Steps, TextStyle, ViewMode, Viewport,
 };
 
-pub const EXTENSIONS: &[&str] =
-    &["png", "jpg", "jpeg", "jpe", "jfif", "gif", "bmp", "dib", "tif", "tiff", "webp", "heic", "heif"];
+pub const EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "jpe", "jfif", "gif", "bmp", "dib", "tif", "tiff", "webp", "heic", "heif", "avif", "ico", "cur",
+    "emf", "wmf", "jxr", "wdp", "hdp",
+];
 
 pub const FORMAT: Format = Format { name: "image", extensions: EXTENSIONS, folders: false, open };
 
@@ -31,7 +33,12 @@ pub const FORMAT: Format = Format { name: "image", extensions: EXTENSIONS, folde
 const PAGE_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let src = open_source(path)?;
+    open_picture(path, open_source(path)?)
+}
+
+/// The document for picture file `path` opened as `src`: a stack of pages for a multi-page
+/// TIFF, else the picture fitted to the window (its File card if it later fails to decode).
+pub fn open_picture(path: &Path, src: Box<dyn Source>) -> Result<Box<dyn Document>, String> {
     if src.pages() > 1 {
         return Ok(pages_document(src));
     }
@@ -40,16 +47,42 @@ fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     Ok(Box::new(doc))
 }
 
-/// An image file, opened for decoding at any size. A HEIC or HEIF photo (by its header, not
-/// its name) goes to a decoder process; everything else is decoded here.
+/// An image file, opened for decoding at any size. A HEIC, HEIF or AVIF photo (by its
+/// header, not its name) goes to a decoder process; everything else is decoded here.
+/// Camera RAW, Photoshop and SVG files are pictures too, each read by its own module.
 pub fn open_source(path: &Path) -> Result<Box<dyn Source>, String> {
     if photo_pipe::file_is_heavy(path) {
         return Ok(Box::new(ChildPhoto::open(Decoder::installed(), path)?));
     }
-    if file_is_webp(path) {
+    let header = file_header(path);
+    if webp::is_webp(&header) {
         return Ok(Box::new(webp::Webp::open(path)?));
     }
+    if metafile_kind(&header).is_some() {
+        return Ok(Box::new(MetafileSource::open(path)?));
+    }
+    let ext = super::extension(path);
+    if icon::is_icon(&header) && matches!(ext.as_str(), "ico" | "cur") {
+        return icon::open_source(path);
+    }
+    if super::psd::is_psd(&header) {
+        return Ok(Box::new(super::psd::Psd::open(path)?));
+    }
+    if super::raw::EXTENSIONS.contains(&ext.as_str()) {
+        return super::raw::open_source(path);
+    }
+    if super::svg::EXTENSIONS.contains(&ext.as_str()) {
+        return Ok(Box::new(super::svg::Svg::open(path)?));
+    }
     (super::platform::get().open_image)(path)
+}
+
+/// The first bytes of a file (fewer if it is shorter, none if it can't be read).
+fn file_header(path: &Path) -> Vec<u8> {
+    use std::io::Read;
+    let mut header = Vec::with_capacity(64);
+    let _ = std::fs::File::open(path).and_then(|f| f.take(64).read_to_end(&mut header));
+    header
 }
 
 /// Decodes the first frame of an encoded image (PNG, JPG, GIF, BMP, TIFF, WebP/HEIC with codec)
@@ -65,13 +98,6 @@ pub fn decode_bytes(bytes: &[u8], max: Size, bg: Color) -> Result<Bitmap, String
         return webp::decode_bytes(bytes, max, bg);
     }
     (super::platform::get().decode_image)(bytes, max, bg)
-}
-
-/// Whether the file starts like a WebP picture (its name doesn't matter).
-fn file_is_webp(path: &Path) -> bool {
-    use std::io::Read;
-    let mut header = [0u8; 12];
-    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut header)).is_ok() && webp::is_webp(&header)
 }
 
 /// [`decode_bytes`] for a file on disk; WIC reads only what it needs from the file.
@@ -382,6 +408,77 @@ pub fn metafile_kind(bytes: &[u8]) -> Option<Metafile> {
     // A bare WMF header: type 1 or 2, 9 words long, version 1 or 3.
     let bare = matches!(u16_at(0), Some(1 | 2)) && u16_at(2) == Some(9) && matches!(u16_at(4), Some(0x0100 | 0x0300));
     bare.then_some(Metafile::Wmf { placeable: false })
+}
+
+/// A WMF or EMF picture's size in 96-dpi pixels, from its header. A bare WMF doesn't say,
+/// so it is taken as 640 x 480.
+pub fn metafile_size(bytes: &[u8]) -> Option<Size> {
+    let u16_at = |i: usize| Some(u16::from_le_bytes(bytes.get(i..i + 2)?.try_into().ok()?));
+    let i16_at = |i: usize| u16_at(i).map(|v| v as i16 as i32);
+    let i32_at = |i: usize| Some(i32::from_le_bytes(bytes.get(i..i + 4)?.try_into().ok()?));
+    Some(match metafile_kind(bytes)? {
+        Metafile::Emf => {
+            // rclFrame, in hundredths of a millimetre.
+            let (l, t, r, b) = (i32_at(24)?, i32_at(28)?, i32_at(32)?, i32_at(36)?);
+            let px = |v: i64| ((v as f64 / 2540.0 * 96.0).round().abs() as i32).clamp(1, 1 << 20);
+            Size { width: px(r as i64 - l as i64), height: px(b as i64 - t as i64) }
+        }
+        Metafile::Wmf { placeable: true } => {
+            // Aldus header: bounding box in units of `inch` per inch.
+            let (l, t, r, b, inch) = (i16_at(6)?, i16_at(8)?, i16_at(10)?, i16_at(12)?, u16_at(14)?.max(1) as f64);
+            let px = |v: i32| ((v as f64 / inch * 96.0).round().abs() as i32).max(1);
+            Size { width: px(r - l), height: px(b - t) }
+        }
+        Metafile::Wmf { placeable: false } => Size { width: 640, height: 480 },
+    })
+}
+
+/// Longest side a drawing (SVG, WMF, EMF) is shown at before zooming, when it says it is
+/// smaller: drawings are sharp at any size, so a 24-pixel icon fills the window.
+pub const VECTOR_SIDE: i32 = 2048;
+
+/// The size a drawing of `natural` size is offered at: scaled up, keeping its shape, until
+/// its longer side is [`VECTOR_SIDE`]; never scaled down.
+pub fn vector_size(natural: Size) -> Size {
+    let (w, h) = (natural.width.max(1) as f64, natural.height.max(1) as f64);
+    let scale = (VECTOR_SIDE as f64 / w.max(h)).max(1.0);
+    Size { width: ((w * scale).round() as i32).max(1), height: ((h * scale).round() as i32).max(1) }
+}
+
+/// Largest WMF or EMF file read for a preview.
+const MAX_METAFILE: u64 = 64 * 1024 * 1024;
+
+/// A WMF or EMF file, drawn by Windows (GDI+) at whatever size is shown.
+pub struct MetafileSource {
+    bytes: Vec<u8>,
+    size: Size,
+}
+
+impl MetafileSource {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > MAX_METAFILE {
+            return Err("This drawing is too large to preview".to_string());
+        }
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let natural = metafile_size(&bytes).ok_or("This is not a WMF or EMF drawing")?;
+        Ok(MetafileSource { size: vector_size(natural), bytes })
+    }
+}
+
+impl Source for MetafileSource {
+    fn size(&self) -> Size {
+        self.size
+    }
+
+    fn decode(&mut self, max: Size, bg: Color) -> Result<Bitmap, String> {
+        let full = fit_within(self.size, max);
+        self.render_page(0, full, Rect::new(0, 0, full.width, full.height), bg)
+    }
+
+    fn render_page(&mut self, _index: usize, full: Size, src: Rect, bg: Color) -> Result<Bitmap, String> {
+        let b = (super::platform::get().draw_metafile)(&self.bytes, full, src)?;
+        Ok(composite(b.width, b.height, b.bgrx, bg))
+    }
 }
 
 /// The size to decode an image of `native` size to so it fits inside `max`: same aspect ratio,

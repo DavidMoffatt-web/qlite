@@ -32,6 +32,9 @@ image-webp = "0.2"
 sevenz-rust2 = { version = "0.27", default-features = false }
 lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
 bzip2 = "0.6"
+# SVG drawings, drawn in software. Text needs fonts: Windows' own, loaded only for a drawing
+# that has text. raster-images draws the pictures embedded in a drawing.
+resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
 
 # Windows-only: the window, the Helper and the pdfium-backed PDF document.
 [target.'cfg(windows)'.dependencies]

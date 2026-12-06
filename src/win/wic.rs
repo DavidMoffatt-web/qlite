@@ -65,9 +65,21 @@ const HEIC_HELP: &str =
 const HEIC_NO_MF: &str =
     "Windows can't open HEIC photos here: they need Windows Media Foundation, which this edition of Windows doesn't have (install the Media Feature Pack)";
 
+/// AVIF pictures need the same HEIF extension, and AV1 Video Extension for the pictures.
+const AVIF_HELP: &str =
+    "Windows can't open AVIF pictures yet: install HEIF Image Extensions and AV1 Video Extension from the Microsoft Store to preview them";
+
+const AVIF_NO_MF: &str =
+    "Windows can't open AVIF pictures here: they need Windows Media Foundation, which this edition of Windows doesn't have (install the Media Feature Pack)";
+
 fn codec_hint(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
-    matches!(ext.as_str(), "heic" | "heif").then(|| if super::mfplat::available() { HEIC_HELP } else { HEIC_NO_MF })
+    let mf = super::mfplat::available();
+    match ext.as_str() {
+        "heic" | "heif" => Some(if mf { HEIC_HELP } else { HEIC_NO_MF }),
+        "avif" => Some(if mf { AVIF_HELP } else { AVIF_NO_MF }),
+        _ => None,
+    }
 }
 
 impl Image<'static> {
@@ -87,6 +99,31 @@ impl Image<'static> {
         let count = if tiff { unsafe { decoder.GetFrameCount() }.unwrap_or(1) as usize } else { 1 };
         if count > 1 {
             image.pages = Some((decoder, count));
+        }
+        Ok(image)
+    }
+}
+
+impl Image<'static> {
+    /// The picture stored as `len` bytes from `offset` inside a file (a camera RAW's JPEG
+    /// preview), read from the file as the decoder needs them. `orientation` (EXIF 1-8),
+    /// when given, replaces the picture's own.
+    pub fn from_file_part(path: &Path, offset: u64, len: u64, orientation: Option<u16>) -> Result<Self, String> {
+        let factory = factory()?;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let frame = unsafe {
+            let file = factory.CreateStream().map_err(unreadable)?;
+            file.InitializeFromFilename(PCWSTR(wide.as_ptr()), GENERIC_READ.0).map_err(unreadable)?;
+            let part = factory.CreateStream().map_err(unreadable)?;
+            part.InitializeFromIStreamRegion(&file, offset, len).map_err(unreadable)?;
+            let decoder = factory
+                .CreateDecoderFromStream(&part, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+                .map_err(unreadable)?;
+            decoder.GetFrame(0).map_err(unreadable)?
+        };
+        let mut image = Self::from_frame(factory, frame)?;
+        if let Some(o) = orientation {
+            image.orientation = Orientation::from_exif(o);
         }
         Ok(image)
     }
