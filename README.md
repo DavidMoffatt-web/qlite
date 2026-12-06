@@ -25,7 +25,7 @@ Built with AI assistance, reviewed and tested by me.
 On a Windows 11 PC, 127 test files of 37 types (Office, PDF, mail, images, text, code, up to 300 MB)
 were opened from File Explorer in qlite, QuickLook and PowerToys Peek. qlite was faster than QuickLook
 on every file both previewed and faster than Peek on all but two HEIC photos, using a fraction of the
-memory. [BENCHMARKS.md](BENCHMARKS.md) has the method, every file, and where qlite is weaker.
+memory. [BENCHMARKS.md](BENCHMARKS.md) has results by file type, every file, the method, and where qlite is weaker. A shorter run over the newer formats (archives, fonts, programs, certificates, more pictures) is there too: qlite gave a useful preview of 29 of 30 files, QuickLook 23 and Peek 14.
 
 | | qlite | QuickLook 4.5 | PowerToys Peek |
 |---|---:|---:|---:|
@@ -36,7 +36,9 @@ memory. [BENCHMARKS.md](BENCHMARKS.md) has the method, every file, and where qli
 
 qlite keeps a closed preview's process hidden for 5 seconds and reuses it. In this test every key
 press came within those 5 seconds; the first preview after a pause takes about 20 ms longer. Large
-single-image HEIC photos are qlite's weak spot: up to 2.2 GB while decoding.
+single-image HEIC photos were qlite's weak spot in this run: up to 2.2 GB while decoding. Since
+0.1.4 that decode uses two threads and is capped at 1.5 GB; in a separate test the same 45-megapixel
+photo peaked at 1.4 GB.
 
 ## What it previews
 
@@ -118,7 +120,7 @@ Opus and others). Each one needs a setting or a custom command. See
 A preview reads the file, so qlite is careful with what a file can ask of it. It never fetches
 anything from the network, never follows a link to another computer or drive (a Markdown picture
 is shown only when its link is relative to the file), and never deletes your files. Each preview may use at most 1 GB of
-memory: a file made to use more ends that preview, and the next Space says it couldn't be
+memory (1.5 GB for the separate process that decodes HEIC photos): a file made to use more ends that preview, and the next Space says it couldn't be
 previewed.
 
 Each preview also runs in a sandbox it sets up before it opens the file. It can read your files
