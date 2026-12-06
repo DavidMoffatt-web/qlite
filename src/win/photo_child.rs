@@ -3,6 +3,10 @@
 //! holds about 440 MB while it decodes, even for a thumbnail, so the Viewer only ever holds
 //! the window-sized result and the decoder's memory goes back to Windows when the child exits.
 //! This file is the Windows part: starting the process, and opening the photo with WIC.
+//!
+//! The decoder caps its own memory ([`heif_mf::DECODER_MEMORY_CAP`]), so on a shared host one
+//! huge photo can't take gigabytes: a HEIC planned to need more is shown from its embedded
+//! thumbnail, and any decode that still runs into the cap fails and falls back to the same.
 
 use std::{
     io,
@@ -17,13 +21,17 @@ use qlite::{
     photo_pipe::{self, Photo, PhotoInput, Pipes, Process},
 };
 
-use super::{heif_mf::HeifPhoto, wic};
+use super::{
+    heif_mf::{self, HeifPhoto},
+    wic,
+};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// `qlite.exe --decode-photo <path>` or `--decode-photo-stdin`: open, say the size, decode one
 /// request, exit.
 pub fn serve(input: &PhotoInput) {
+    super::cap_memory(heif_mf::DECODER_MEMORY_CAP);
     photo_pipe::serve(
         input,
         &mut io::stdin().lock(),
@@ -68,10 +76,17 @@ impl Source for HevcFirst<'_> {
     }
 
     fn decode(&mut self, max: Size, bg: Color) -> Result<Bitmap, String> {
-        self.heif.decode(max, bg).or_else(|e| {
-            super::trace(&format!("photo decoder: direct HEVC failed ({e}), using WIC"));
-            (self.wic)()?.decode(max, bg)
-        })
+        // Too big for the cap: WIC would need even more, so straight to the thumbnail.
+        if self.heif.too_big() {
+            return self.heif.decode(max, bg);
+        }
+        self.heif
+            .decode(max, bg)
+            .or_else(|e| {
+                super::trace(&format!("photo decoder: direct HEVC failed ({e}), using WIC"));
+                (self.wic)()?.decode(max, bg)
+            })
+            .or_else(|e| self.heif.thumbnail(max).map_err(|_| e))
     }
 }
 

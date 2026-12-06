@@ -393,6 +393,35 @@ pub fn fit_within(native: Size, max: Size) -> Size {
     Size { width: px(w), height: px(h) }
 }
 
+/// An opaque picture blown up to `to` (bilinear), for a small stand-in picture shown at the
+/// size the real one would have been. Smaller or equal sizes are returned as they are.
+pub fn enlarge(src: Bitmap, to: Size) -> Bitmap {
+    let (sw, sh) = (src.width.max(1) as usize, src.height.max(1) as usize);
+    let (dw, dh) = (to.width.max(1) as usize, to.height.max(1) as usize);
+    if dw <= sw || dh <= sh || src.bgrx.len() < sw * sh * 4 {
+        return src;
+    }
+    // Source position of an output pixel's centre, in 1/256ths, clamped to the edge pixels.
+    let map = |d: usize, dn: usize, sn: usize| -> (usize, usize, u32) {
+        let x = ((2 * d + 1) * sn * 256 / (2 * dn)).saturating_sub(128).min((sn - 1) * 256);
+        (x / 256, (x / 256 + 1).min(sn - 1), (x % 256) as u32)
+    };
+    let cols: Vec<_> = (0..dw).map(|x| map(x, dw, sw)).collect();
+    let mut out = Vec::with_capacity(dw * dh * 4);
+    for y in 0..dh {
+        let (y0, y1, fy) = map(y, dh, sh);
+        let (r0, r1) = (&src.bgrx[y0 * sw * 4..][..sw * 4], &src.bgrx[y1 * sw * 4..][..sw * 4]);
+        for &(x0, x1, fx) in &cols {
+            for c in 0..4 {
+                let top = r0[x0 * 4 + c] as u32 * (256 - fx) + r0[x1 * 4 + c] as u32 * fx;
+                let bottom = r1[x0 * 4 + c] as u32 * (256 - fx) + r1[x1 * 4 + c] as u32 * fx;
+                out.push(((top * (256 - fy) + bottom * fy + 32768) >> 16) as u8);
+            }
+        }
+    }
+    Bitmap { alpha: src.alpha, width: dw as i32, height: dh as i32, bgrx: out }
+}
+
 /// Premultiplied BGRA pixels laid over `bg`, as the opaque BGRx the window paints.
 /// Reuses the buffer: no second copy of the pixels.
 pub fn composite(width: i32, height: i32, mut pbgra: Vec<u8>, bg: Color) -> Bitmap {
@@ -483,5 +512,33 @@ impl Orientation {
         let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
         let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
         Rect::new(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grey(w: i32, h: i32, f: impl Fn(i32, i32) -> u8 + Copy) -> Bitmap {
+        let bgrx = (0..h).flat_map(|y| (0..w).flat_map(move |x| [f(x, y); 4])).collect::<Vec<_>>();
+        Bitmap { alpha: false, width: w, height: h, bgrx }
+    }
+
+    #[test]
+    fn enlarge_keeps_flat_colour_and_blends_edges() {
+        let big = enlarge(grey(4, 3, |_, _| 77), Size { width: 40, height: 30 });
+        assert_eq!((big.width, big.height), (40, 30));
+        assert!(big.bgrx.iter().all(|&v| v == 77));
+        // Black left half, white right half: the far edges keep their colour, the middle blends.
+        let big = enlarge(grey(2, 1, |x, _| if x == 0 { 0 } else { 255 }), Size { width: 8, height: 4 });
+        let row: Vec<u8> = big.bgrx.chunks(4).take(8).map(|p| p[0]).collect();
+        assert_eq!((row[0], row[7]), (0, 255));
+        assert!(row.windows(2).all(|w| w[0] <= w[1]), "{row:?}");
+    }
+
+    #[test]
+    fn enlarge_leaves_smaller_targets_alone() {
+        let b = enlarge(grey(4, 3, |x, y| (x + y) as u8), Size { width: 2, height: 2 });
+        assert_eq!((b.width, b.height), (4, 3));
     }
 }
