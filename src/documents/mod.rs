@@ -31,6 +31,7 @@ use std::cell::Cell;
 pub mod archive;
 pub mod calendar;
 pub mod cards;
+pub mod cert;
 pub mod codec;
 pub mod contact;
 pub mod csv;
@@ -40,6 +41,7 @@ pub mod docx;
 pub mod file_card;
 pub mod flow;
 pub mod folder;
+pub mod font;
 pub mod grid;
 pub mod icon;
 pub mod image;
@@ -54,6 +56,7 @@ pub mod pdf;
 pub mod pictures;
 pub mod platform;
 pub mod ppt;
+pub mod program;
 pub mod pptx;
 pub mod psd;
 pub mod raw;
@@ -93,6 +96,9 @@ static FORMATS: &[Format] = &[
     archive::FORMAT,
     calendar::FORMAT,
     contact::FORMAT,
+    font::FORMAT,
+    cert::FORMAT,
+    program::FORMAT,
     media::AUDIO,
     media::VIDEO,
     folder::FORMAT,

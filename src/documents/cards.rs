@@ -159,6 +159,23 @@ impl Cards {
         }
     }
 
+    /// A paragraph in its own style (a font's samples), `after` twips above the next one.
+    pub fn styled(&mut self, s: &str, style: RunStyle, after: i32) {
+        self.flush();
+        self.blocks.push(Block::Para(para(text(self.budget.text(s), style), after)));
+    }
+
+    /// The palette the cards are drawn in.
+    pub fn palette(&self) -> &Palette {
+        &self.pal
+    }
+
+    /// The laid-out blocks, for a document that keeps its own source and parses again itself
+    /// (see [`FlowDocument::plain`]).
+    pub fn into_flowed(self) -> Flowed {
+        self.finish().0
+    }
+
     /// True once the character budget is spent: the parser can stop reading.
     pub fn spent(&self) -> bool {
         self.budget.spent()

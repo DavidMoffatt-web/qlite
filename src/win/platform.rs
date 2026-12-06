@@ -34,6 +34,10 @@ pub fn install() {
         photo_decoded: super::photo_child::decoded,
         wake,
         open_media: super::media::open,
+        load_font: super::fonts::load,
+        unpack_woff2: super::fonts::unpack_woff2,
+        check_signature: super::signature::check,
+        pfx_certificates: super::signature::pfx_certificates,
     });
 }
 

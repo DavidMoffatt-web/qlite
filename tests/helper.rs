@@ -123,7 +123,7 @@ mod settings {
     #[test]
     fn switching_off_other_leaves_unknown_types_alone() {
         let mut h = with("[types]\nother = false\n");
-        assert_eq!(space(&mut h, Selection::One(file("setup.msi"))), vec![]);
+        assert_eq!(space(&mut h, Selection::One(file("backup.bak"))), vec![]);
         assert_eq!(space(&mut h, Selection::One(file("README"))), vec![]);
         assert_eq!(space(&mut h, Selection::One(file("budget.xlsx"))), vec![Action::Show(file("budget.xlsx"))]);
     }

@@ -20,7 +20,7 @@ use crate::hotkey::Hotkey;
 
 /// File types that can be switched off, by format name (see `documents::formats`), plus
 /// `other` for everything that would get a File card.
-pub const TYPES: &[&str] = &["pdf", "sheet", "csv", "text", "markdown", "svg", "image", "raw", "psd", "docx", "doc", "rtf", "odt", "pptx", "ppt", "mail", "zip", "ics", "vcf", "audio", "video", "folder", "other"];
+pub const TYPES: &[&str] = &["pdf", "sheet", "csv", "text", "markdown", "svg", "image", "raw", "psd", "docx", "doc", "rtf", "odt", "pptx", "ppt", "mail", "zip", "ics", "vcf", "font", "program", "certificate", "audio", "video", "folder", "other"];
 
 /// Documents with a Fill/Fit toggle, by [view key](crate::documents::Document::view_key), and
 /// how each opens until the user picks.
@@ -56,6 +56,9 @@ zip = true      # archives: zip, 7z, rar, tar, gz, xz, bz2, and zip-based packag
                 # nupkg, vsix, whl, cbz, msix...): the list of files inside; nothing is extracted
 ics = true      # calendar events and meeting invitations
 vcf = true      # contact cards
+font = true     # ttf, otf, ttc, woff, woff2: names, licence and samples in the font
+program = true  # exe, dll, msi...: version, maker and signer; never run or installed
+certificate = true # cer, crt, pem, p7b, pfx: who it is for, dates, thumbprints
 audio = true    # mp3, m4a, aac, wav, wma, flac, played by Windows
 video = true    # mp4, m4v, mov, wmv, avi, mkv, webm, 3gp, played by Windows without the GPU
 folder = true

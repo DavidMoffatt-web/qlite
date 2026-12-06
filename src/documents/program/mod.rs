@@ -1,0 +1,283 @@
+//! Programs, libraries and installers (.exe, .dll, .sys, .ocx, .cpl, .scr, .efi, .msi, .msp):
+//! a card with what the file says it is (description, product, version, company, copyright),
+//! what it runs on, when it was built, and who signed it.
+//!
+//! The file is only ever read as bytes. It is never run, never loaded as a library, never
+//! installed. Whether Windows trusts its signature is asked of Windows
+//! ([`platform::check_signature`](super::platform::Platform::check_signature)) on a background
+//! thread, offline: the card shows "Checking" until the answer comes, and nothing is fetched
+//! from the network (no revocation lists).
+
+pub mod msi;
+pub mod pe;
+
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
+
+use super::{
+    cards::Cards,
+    cert::x509::{self, Cert},
+    file_card::{civil, date_text_civil},
+    flow::{FlowDocument, Flowed, PictureSource},
+    platform,
+    theme::{self, Palette},
+    Document, Format, Frame, Measure, OpenContext, Viewport,
+};
+
+pub const EXTENSIONS: &[&str] = &["exe", "dll", "sys", "ocx", "cpl", "scr", "efi", "msi", "msp"];
+
+/// Bigger files are not checked: Windows hashes the whole file, which would keep a core busy
+/// for seconds on a shared host.
+pub const MAX_CHECK: u64 = 256 * 1024 * 1024;
+
+pub const FORMAT: Format = Format { name: "program", extensions: EXTENSIONS, folders: false, open };
+
+/// What Windows says about a file's signature.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trust {
+    /// Signed, and the signature checks out to a root this PC trusts.
+    Valid,
+    /// No signature in the file, but Windows vouches for it through a catalog (system files).
+    Catalog,
+    NotSigned,
+    /// Signed, but the signature fails: why, in words.
+    Bad(String),
+    /// Windows couldn't be asked, or couldn't answer.
+    Unchecked(String),
+}
+
+impl Trust {
+    pub fn text(&self) -> String {
+        match self {
+            Trust::Valid => "Valid: Windows trusts this signature".to_string(),
+            Trust::Catalog => "Valid: Windows vouches for this file through a system catalog".to_string(),
+            Trust::NotSigned => "Not signed".to_string(),
+            Trust::Bad(why) => format!("Not valid: {why}"),
+            Trust::Unchecked(why) => format!("Not checked: {why}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Info {
+    Pe(pe::Pe),
+    Msi(msi::Msi),
+}
+
+/// Everything the card is made from.
+#[derive(Clone, Debug)]
+pub struct Program {
+    file_name: String,
+    info: Info,
+    signer: Option<Cert>,
+    has_signature: bool,
+    /// `None` while Windows is still checking.
+    trust: Option<Trust>,
+}
+
+impl PictureSource for Program {
+    fn load(&mut self, _key: &str) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// The card, which is made again once the signature check answers.
+struct ProgramDocument {
+    program: Program,
+    inner: Box<dyn Document>,
+    pending: Option<mpsc::Receiver<Trust>>,
+}
+
+fn flow(p: Program) -> Box<dyn Document> {
+    let pal = theme::palette();
+    let flowed = p.cards(&pal);
+    FlowDocument::plain_boxed("program", flowed, pal, p, |p, pal| Some(p.cards(pal)))
+}
+
+impl Document for ProgramDocument {
+    fn kind(&self) -> &'static str {
+        "program"
+    }
+
+    fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
+        if let Some(t) = self.pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.pending = None;
+            self.program.trust = Some(t);
+            self.inner = flow(self.program.clone());
+        }
+        self.inner.view(vp, m)
+    }
+
+    fn busy(&self) -> bool {
+        self.inner.busy()
+    }
+
+    fn capped(&self) -> bool {
+        self.inner.capped()
+    }
+}
+
+fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+    let file = File::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
+    let map = super::map_file(&file, ctx).map_err(|e| format!("This file can't be read: {e}"))?;
+    let program = Program::read(&map, path)?;
+    drop(map);
+    Ok(Box::new(check_in_background(program, path.to_path_buf())))
+}
+
+fn check_in_background(program: Program, path: PathBuf) -> ProgramDocument {
+    let (tx, rx) = mpsc::channel();
+    let big = std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_CHECK);
+    let pending = if big {
+        None
+    } else if program.has_signature || matches!(program.info, Info::Pe(_)) {
+        let check = platform::get().check_signature;
+        let spawned = std::thread::Builder::new().name("signature".into()).spawn(move || {
+            let _ = tx.send(check(&path));
+            (platform::get().wake)();
+        });
+        spawned.is_ok().then_some(rx)
+    } else {
+        None
+    };
+    let mut p = program;
+    if pending.is_none() {
+        p.trust = Some(match (big, p.has_signature) {
+            (true, true) => Trust::Unchecked("the file is too big to check quickly".to_string()),
+            _ => Trust::NotSigned,
+        });
+    }
+    ProgramDocument { inner: flow(p.clone()), program: p, pending }
+}
+
+impl Program {
+    /// Reads what the card shows from a program's or package's bytes.
+    pub fn read(bytes: &[u8], path: &Path) -> Result<Program, String> {
+        let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (info, sig) = if pe::is_pe(bytes) {
+            let pe = pe::parse(bytes).ok_or("This program's headers are damaged")?;
+            let sig = pe.signature.clone().and_then(|r| bytes.get(r)).map(<[u8]>::to_vec);
+            (Info::Pe(pe), sig)
+        } else if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+            let m = msi::parse(bytes).ok_or("This installer package is damaged")?;
+            let sig = m.signature.clone();
+            (Info::Msi(m), sig)
+        } else if bytes.starts_with(b"MZ") {
+            return Err("This is an old DOS or 16-bit program, which qlite can't describe".to_string());
+        } else {
+            return Err("This isn't a Windows program or installer, or it is damaged".to_string());
+        };
+        let signer = sig.as_deref().and_then(pe::signer);
+        Ok(Program { file_name, info, signer, has_signature: sig.is_some(), trust: None })
+    }
+
+    /// Takes Windows' answer about the signature (tests, and the background check).
+    pub fn with_trust(mut self, t: Trust) -> Program {
+        self.trust = Some(t);
+        self
+    }
+
+    /// The card in `pal`'s colours.
+    pub fn cards(&self, pal: &Palette) -> Flowed {
+        let mut c = Cards::new(pal);
+        match &self.info {
+            Info::Pe(pe) => self.pe_card(&mut c, pe),
+            Info::Msi(m) => self.msi_card(&mut c, m),
+        }
+        self.signature_rows(&mut c);
+        c.into_flowed()
+    }
+
+    fn pe_card(&self, c: &mut Cards, pe: &pe::Pe) {
+        let net = if pe.dotnet { ".NET " } else { "" };
+        let kind = match pe.kind.as_str() {
+            "Library (DLL)" if pe.dotnet => ".NET library (DLL)".to_string(),
+            k => format!("{net}{k}"),
+        };
+        let description = pe.string("FileDescription");
+        let product = pe.string("ProductName");
+        let title = [description, product, self.file_name.as_str()].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+        c.start(Some(&format!("{kind} \u{2022} {}", pe.machine)), title);
+        c.subtitle(pe.string("CompanyName"));
+        if product != title {
+            c.row("Product", product);
+        }
+        let file_version = match pe.string("FileVersion") {
+            "" => pe.file_version.clone(),
+            v => v.to_string(),
+        };
+        c.row("Version", &file_version);
+        let product_version = match pe.string("ProductVersion") {
+            "" => pe.product_version.clone(),
+            v => v.to_string(),
+        };
+        if product_version != file_version {
+            c.row("Product version", &product_version);
+        }
+        c.row("Copyright", pe.string("LegalCopyright"));
+        c.row("Trademarks", pe.string("LegalTrademarks"));
+        let original = pe.string("OriginalFilename");
+        if !original.eq_ignore_ascii_case(&self.file_name) {
+            c.row("Original name", original);
+        }
+        c.row("Comments", pe.string("Comments"));
+        if let Some(t) = pe.built {
+            c.row("Built", &date_text_civil(civil(t)));
+        }
+    }
+
+    fn msi_card(&self, c: &mut Cards, m: &msi::Msi) {
+        let kicker = if m.patch || self.file_name.to_ascii_lowercase().ends_with(".msp") { "Windows Installer patch" } else { "Windows Installer package" };
+        let title = [m.property("ProductName"), m.subject.as_str(), m.title.as_str(), self.file_name.as_str()].into_iter().find(|s| !s.trim().is_empty()).unwrap_or_default();
+        c.start(Some(kicker), title);
+        let maker = match m.property("Manufacturer") {
+            "" => m.author.as_str(),
+            v => v,
+        };
+        c.subtitle(maker);
+        c.row("Version", m.property("ProductVersion"));
+        let (platform, langs) = m.template.split_once(';').unwrap_or((m.template.as_str(), ""));
+        let platform = match platform.trim() {
+            "Intel" | "" => "32-bit (x86)".to_string(),
+            "x64" | "AMD64" => "64-bit (x64)".to_string(),
+            "Arm64" => "64-bit (ARM64)".to_string(),
+            "Intel64" => "64-bit (Itanium)".to_string(),
+            p => p.to_string(),
+        };
+        if !m.template.is_empty() {
+            c.row("Runs on", &platform);
+        }
+        c.row("Languages", langs);
+        c.row("Installs for", match m.property("ALLUSERS") {
+            "1" => "All users",
+            "2" => "All users or just you (the installer asks)",
+            _ => "",
+        });
+        c.row("Product code", m.property("ProductCode"));
+        c.row("Upgrade code", m.property("UpgradeCode"));
+        c.row("Comments", &m.comments);
+        c.row("Help", m.property("ARPHELPLINK"));
+    }
+
+    fn signature_rows(&self, c: &mut Cards) {
+        let verdict = match &self.trust {
+            None => "Checking\u{2026}".to_string(),
+            Some(Trust::NotSigned) if self.has_signature => "Signed, but the signature can't be read".to_string(),
+            Some(t) => t.text(),
+        };
+        c.row("Signature", &verdict);
+        if let Some(s) = &self.signer {
+            let org = s.subject.iter().rev().find(|a| a.0 == "O").map(|a| a.1.as_str()).unwrap_or_default();
+            let who = x509::short_name(&s.subject);
+            c.row("Signed by", &if org.is_empty() || org == who { who } else { format!("{who} ({org})") });
+            c.row("Certificate from", &x509::short_name(&s.issuer));
+            if let Some(t) = &s.not_after {
+                c.row("Certificate valid until", &format!("{:04}-{:02}-{:02}", t.year, t.month, t.day));
+            }
+            c.row("Certificate thumbprint", &s.sha1);
+        }
+    }
+}
