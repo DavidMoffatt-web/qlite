@@ -62,6 +62,8 @@ struct Viewer {
     bench_scroll: bool,
     /// Debug mode: when the current file was handed over, until its first paint is logged.
     swapped_at: Option<Instant>,
+    /// The live Preview was closed and this Viewer waits, hidden and empty, for the next file.
+    hidden: bool,
     /// The Viewer mutex, held while this is the live Preview and released while pinned.
     mutex: Option<HANDLE>,
     /// While pinned: the watch on the file, for reloading it when it is saved.
@@ -75,6 +77,8 @@ struct Viewer {
 const IDM_PIN: usize = 0x0010;
 /// Timer that lets a burst of writes settle before a pinned window reloads.
 const RELOAD_TIMER: usize = 1;
+/// A hidden, lingering live Viewer ends when this fires (see [`handover::LINGER_MS`]).
+const LINGER_TIMER: usize = 2;
 /// Ticks while a text drag is held past the window's top or bottom edge, scrolling it.
 const AUTOSCROLL_TIMER: usize = 2;
 const AUTOSCROLL_MS: u32 = 30;
@@ -156,6 +160,7 @@ pub fn run(args: ViewerArgs, settings: Settings) {
             bench: args.bench,
             bench_scroll: args.bench_scroll,
             swapped_at: None,
+            hidden: false,
             mutex,
             watch: None,
             settings,
@@ -229,6 +234,7 @@ unsafe fn set_title(hwnd: HWND) {
 /// window keeps its file and answers false.
 fn swap_to(hwnd: HWND, path: &Path) -> bool {
     trace(&format!("swap {}", path.display()));
+    let mut was_hidden = false;
     let swapped = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let Some(v) = s.as_mut() else { return false };
@@ -236,6 +242,7 @@ fn swap_to(hwnd: HWND, path: &Path) -> bool {
         if !v.shown.swap(path) {
             return false;
         }
+        was_hidden = std::mem::take(&mut v.hidden);
         if let Some(key) = v.shown.preview().document().view_key() {
             // As last saved: a change in a pinned window or the settings window is sent here.
             v.shown.preview_mut().set_mode(v.settings.view_mode(key));
@@ -250,6 +257,12 @@ fn swap_to(hwnd: HWND, path: &Path) -> bool {
             // The live Preview stays above pinned windows, even one clicked since it opened.
             raise(hwnd);
             let _ = InvalidateRect(hwnd, None, false);
+            if was_hidden {
+                // Back from lingering: shown without activation, first frame drawn at once.
+                let _ = KillTimer(hwnd, LINGER_TIMER);
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = UpdateWindow(hwnd);
+            }
         }
     }
     swapped
@@ -301,8 +314,47 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// box close it.
 unsafe fn close_on_preview_key(hwnd: HWND) {
     if STATE.with(|s| s.borrow().as_ref().is_none_or(|v| v.shown.closes_on_space())) {
-        let _ = DestroyWindow(hwnd);
+        dismiss(hwnd);
     }
+}
+
+/// The live Preview closes. Its Viewer does not exit at once: it hides, lets go of the document
+/// and gives its pages back, and waits [`handover::LINGER_MS`] for the next file, which the
+/// Helper then hands over to it (no process start). Pinned windows, audio and video (the
+/// player must be fully stopped), bench runs and a Viewer already hidden end as before.
+unsafe fn dismiss(hwnd: HWND) {
+    // Already hidden (the Helper's Esc came after the window's own): nothing to do.
+    if STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.hidden)) {
+        return;
+    }
+    let lingers = STATE.with(|s| {
+        s.borrow().as_ref().is_some_and(|v| {
+            !v.bench && v.shown.lingers() && !v.shown.preview().document().stop_before_exit()
+        })
+    });
+    if !lingers {
+        let _ = DestroyWindow(hwnd);
+        return;
+    }
+    // Placement is remembered as it would be on exit.
+    STATE.with(|s| {
+        if let Some(v) = s.borrow_mut().as_mut() {
+            if v.shown.remembers_place() {
+                placement::save(hwnd);
+            }
+            v.shown.retire();
+            v.hidden = true;
+        }
+    });
+    let _ = ShowWindow(hwnd, SW_HIDE);
+    let _ = EmptyWorkingSet(GetCurrentProcess());
+    let _ = SetTimer(hwnd, LINGER_TIMER, handover::LINGER_MS, None);
+    debug::emit(|| Event::Retired);
+    // The Helper may not know: the close can come from this window's own key.
+    if let Some(helper) = win_instance::helper_window() {
+        win_instance::send(helper, handover::RETIRED, None);
+    }
+    trace("retired");
 }
 
 unsafe fn raise(hwnd: HWND) {
@@ -752,9 +804,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 use qlite::hotkey::Action;
                 match key_action(VIRTUAL_KEY(wparam.0 as u16)) {
                     Some(Action::PreviewKey) => close_on_preview_key(hwnd),
-                    Some(Action::Close) => {
-                        let _ = DestroyWindow(hwnd);
-                    }
+                    Some(Action::Close) => dismiss(hwnd),
                     Some(Action::SelectAll) => {
                         if STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().select_all())) {
                             let _ = InvalidateRect(hwnd, None, false);
@@ -903,7 +953,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     // A pinned window keeps its file: it never takes a hand-over.
                     Some((SHOW_PATH, Some(path))) => LRESULT(swap_to(hwnd, &path) as isize),
                     Some((handover::TOGGLE_PATH, Some(path))) => {
-                        let same = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| same_path(v.shown.path(), &path)));
+                        let same = STATE
+                            .with(|s| s.borrow().as_ref().is_some_and(|v| !v.hidden && same_path(v.shown.path(), &path)));
                         if same {
                             close_on_preview_key(hwnd);
                             LRESULT(1)
@@ -966,6 +1017,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 // Saves come as bursts of writes: reload once they settle.
                 if STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.reloads_on_change())) {
                     SetTimer(hwnd, RELOAD_TIMER, RELOAD_SETTLE_MS, None);
+                }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                dismiss(hwnd);
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == LINGER_TIMER => {
+                let _ = KillTimer(hwnd, LINGER_TIMER);
+                if STATE.with(|s| s.borrow().as_ref().is_none_or(|v| v.hidden)) {
+                    // Nothing came: the Viewer ends as a closed one always did.
+                    let _ = DestroyWindow(hwnd);
                 }
                 LRESULT(0)
             }

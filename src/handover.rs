@@ -110,6 +110,12 @@ pub const HELPER_WINDOW_CLASS: &str = "qlite_helper";
 pub const PINNED: usize = 0x716c_7070; // "qlpp"
 pub const UNPINNED: usize = 0x716c_7575; // "qluu"
 pub const PIN_REFUSED: usize = 0x716c_7072; // "qlpr"
+/// Viewer -> Helper: the live Preview closed itself but its process stays, hidden, for
+/// [`LINGER_MS`] so the next Space reuses it (no payload).
+pub const RETIRED: usize = 0x716c_7274; // "qlrt"
+/// How long a closed live Preview's Viewer waits, hidden and empty, for the next file before
+/// it exits. A hand-over into it skips the process start (about 12 ms).
+pub const LINGER_MS: u32 = 5000;
 pub const RAISE_IF_SHOWING: usize = 0x716c_7266; // "qlrf"
 /// Helper -> every Preview: the theme choice changed; the data is its settings name.
 pub const THEME: usize = 0x716c_7468; // "qlth"

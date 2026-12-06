@@ -28,7 +28,7 @@ use qlite::debug::{Event as DebugEvent, KeyFocus};
 use qlite::documents::theme::Choice;
 use qlite::handover::SHOW_PATH;
 use qlite::handover::{
-    ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, PREVIEW_KEY_CHANGED, RAISE_IF_SHOWING, RELOAD_SETTINGS, SAVE_SETTING, THEME, UNPINNED, VIEW,
+    ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, PREVIEW_KEY_CHANGED, RAISE_IF_SHOWING, RELOAD_SETTINGS, RETIRED, SAVE_SETTING, THEME, UNPINNED, VIEW,
     VIEWER_MUTEX,
 };
 use qlite::helper::runtime::{Apply, Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
@@ -222,6 +222,7 @@ extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             Some((PINNED, _)) => Some(Event::PreviewPinned),
             Some((UNPINNED, Some(path))) => Some(Event::PreviewUnpinned(path)),
             Some((PIN_REFUSED, _)) => Some(Event::PinRefused),
+            Some((RETIRED, _)) => Some(Event::ViewerGone),
             // Viewers save settings through here (`settings_save`). A Viewer reads files nobody
             // vouches for: only a well-formed placement or Fill/Fit choice gets through. The
             // write happens on the worker, never on this (the keyboard hook's) thread.

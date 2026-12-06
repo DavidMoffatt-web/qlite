@@ -117,6 +117,10 @@ pub enum Event<'a> {
     ViewerExit { viewer_pid: u32, code: Option<i32>, how: ViewerExit },
     /// The Helper ended a Viewer that had stopped answering, before starting a fresh one.
     ViewerStuck { viewer_pid: u32 },
+    /// The live Viewer closed but stays, hidden and empty, for the next file (see
+    /// [`crate::handover::LINGER_MS`]); no process ended. Logged by that Viewer, with its
+    /// memory after the pages were given back.
+    Retired,
     /// A Viewer or photo decoder locked itself down. `steps` names each step and how it
     /// went ("ok", or the error), `us` is the time all of them took.
     Sandbox { steps: &'a str, us: u64 },
@@ -199,6 +203,7 @@ impl Event<'_> {
             Event::Selection { .. } => "selection",
             Event::ViewerExit { .. } => "viewer_exit",
             Event::ViewerStuck { .. } => "viewer_stuck",
+            Event::Retired => "retired",
             Event::Sandbox { .. } => "sandbox",
             Event::ViewerSpawn { .. } => "viewer_spawn",
             Event::ViewerSpawnError { .. } => "viewer_spawn_error",
@@ -223,6 +228,7 @@ impl Event<'_> {
                 | Event::Open { .. }
                 | Event::Paint { kind: PaintKind::First | PaintKind::AfterSwap, .. }
                 | Event::Exit { .. }
+                | Event::Retired
         )
     }
 
@@ -351,6 +357,7 @@ impl Event<'_> {
             Event::ViewerExit { viewer_pid, code, how } => {
                 w.int("viewer_pid", viewer_pid.into()).int("code", code.map_or(-1, i64::from)).debug("how", &how);
             }
+            Event::Retired => {}
             Event::ViewerStuck { viewer_pid } => {
                 w.int("viewer_pid", viewer_pid.into());
             }
