@@ -158,6 +158,17 @@ impl ShownFile {
         what
     }
 
+    /// The live Preview's Viewer may wait hidden for the next file; a pinned window never does.
+    pub fn lingers(&self) -> bool {
+        !self.pinned
+    }
+
+    /// The Preview closed but the Viewer waits: the document is let go (a small card stands in
+    /// for it) so only the window's own memory stays.
+    pub fn retire(&mut self) {
+        self.preview.reload(file_card::open(&self.path, None));
+    }
+
     /// Space closes the live Preview; a pinned window stays open (Esc or the close box close it).
     pub fn closes_on_space(&self) -> bool {
         !self.pinned
