@@ -10,6 +10,7 @@ mod helper;
 mod icon;
 mod instance;
 mod media;
+mod mfplat;
 mod paint;
 mod photo_child;
 mod placement;

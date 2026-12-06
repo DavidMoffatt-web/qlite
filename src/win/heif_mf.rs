@@ -20,6 +20,7 @@ use windows::{
     },
 };
 
+use super::mfplat;
 use qlite::documents::{
     codec::{
         heif::{Heif, PictureDecoder},
@@ -76,7 +77,7 @@ const INPUT: MFT_REGISTER_TYPE_INFO = MFT_REGISTER_TYPE_INFO { guidMajorType: MF
 fn startup() -> windows::core::Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        MFStartup(MF_VERSION, MFSTARTUP_LITE)
+        mfplat::startup(MF_VERSION, MFSTARTUP_LITE)
     }
 }
 
@@ -86,7 +87,7 @@ fn decoders() -> windows::core::Result<Vec<IMFActivate>> {
     unsafe {
         let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
         let mut n = 0u32;
-        MFTEnumEx(
+        mfplat::tenum_ex(
             MFT_CATEGORY_VIDEO_DECODER,
             MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER,
             Some(&INPUT),
@@ -115,7 +116,7 @@ impl HevcDecoder {
             let mft: IMFTransform = act.ActivateObject()?;
             // No MF_LOW_LATENCY: it makes the decoder work one picture at a time, and a grid's
             // tiles decode about twice as fast as WIC when it can overlap them.
-            let t = MFCreateMediaType()?;
+            let t = mfplat::create_media_type()?;
             t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_HEVC)?;
             t.SetUINT64(&MF_MT_FRAME_SIZE, (width as u64) << 32 | height as u64)?;
@@ -164,8 +165,8 @@ impl HevcDecoder {
                 let sample = if info.dwFlags & provides != 0 {
                     None
                 } else {
-                    let s = MFCreateSample()?;
-                    s.AddBuffer(&MFCreateMemoryBuffer(info.cbSize)?)?;
+                    let s = mfplat::create_sample()?;
+                    s.AddBuffer(&mfplat::create_memory_buffer(info.cbSize)?)?;
                     Some(s)
                 };
                 let mut out =
@@ -247,13 +248,13 @@ impl HevcDecoder {
         for (k, stream) in streams.enumerate() {
             let stream = stream.ok_or_else(|| windows::core::Error::from(MF_E_INVALID_STREAM_DATA))?;
             unsafe {
-                let buf = MFCreateMemoryBuffer(stream.len() as u32)?;
+                let buf = mfplat::create_memory_buffer(stream.len() as u32)?;
                 let mut p = std::ptr::null_mut();
                 buf.Lock(&mut p, None, None)?;
                 std::ptr::copy_nonoverlapping(stream.as_ptr(), p, stream.len());
                 buf.Unlock()?;
                 buf.SetCurrentLength(stream.len() as u32)?;
-                let sample = MFCreateSample()?;
+                let sample = mfplat::create_sample()?;
                 sample.AddBuffer(&buf)?;
                 sample.SetSampleTime(k as i64 * 400_000)?;
                 sample.SetSampleDuration(400_000)?;
