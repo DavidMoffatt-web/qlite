@@ -1,4 +1,222 @@
-# qlite vs QuickLook: preview speed, CPU and memory
+# qlite vs QuickLook and PowerToys Peek: preview speed and memory
+
+Measured on one Windows 11 PC on 2026-12-06 over 127 files of 37 types (generated small, medium and large files up to 300 MB, plus 28 public real-world samples). Each file was opened from File Explorer with the key a user would press (Space for qlite and QuickLook, Ctrl+Space for Peek), one previewer at a time. Every preview was checked by screenshot; error messages, file-info cards and files shown as source text are marked and not counted.
+
+| | qlite 0.1.3+ | QuickLook 4.5 | PowerToys Peek 0.102 |
+|---|---:|---:|---:|
+| Files with a real preview (of 127) | 114 | 122 | 108 |
+| Median time from the key press to a finished preview | **42 ms** | 377 ms | 233 ms |
+| Median peak RAM while previewing (private) | **9 MB** | 354 MB | 1.25 GB |
+| Median CPU per preview | **16 ms** | 922 ms | 578 ms |
+| Resident before the first preview (private) | **2.2 MB** | 85 MB | 252 MB + 85 MB PowerToys runner |
+| Resident after all the previews (private) | **2.2 MB** | 313 MB | 2.07 GB + runner |
+
+Each median is over the files that app previewed.
+
+- **Against QuickLook:** qlite was faster on all 110 files both previewed (at least 1.6×, usually 5 to 15×) and used less memory on 109 of them. The exception is the 45-megapixel HDR HEIC sample, where qlite peaked at 2.2 GB and QuickLook at 1.3 GB.
+- **Against Peek:** qlite was faster on 94 of the 96 files both previewed and used less memory on all 96. Peek was faster on two HEIC photos (147 vs 180 ms and 179 vs 210 ms).
+- **QuickLook against Peek:** Peek was faster on 70 of the 108 files both previewed (images, PowerPoint, Excel, Markdown, HTML, big CSV), QuickLook on 38 (plain text and code, PDF, Word). QuickLook used less memory on all 108. Peek's own process started at 252 MB, passed 1 GB within about 60 previews and still held 2.07 GB after the run.
+
+**One thing that helps qlite here.** When a preview closes, qlite keeps its Viewer process hidden for 5 seconds and reuses it for the next key press. In this run each press came well inside those 5 seconds, so these are the numbers of someone flicking through files. The first preview after a pause starts a fresh Viewer, which another bench on the same PC put at about 20 ms more ([`dist/space-bench.ps1`](dist/space-bench.ps1): Space to first pixel, 31.7 ms with a fresh Viewer, 11.1 ms when reused). Across the 381 qlite previews the Helper plus the hidden Viewer stayed between 5 and 11 MB before each preview, with no upward trend; the Helper alone was back at 2.2 MB afterwards.
+
+Where qlite is weaker is listed [below](#where-qlite-is-weaker): HEIC memory, WebP in this build, HTML shown as source, and Office fidelity.
+
+## How it was measured
+
+[`dist/compare-quicklook.ps1`](dist/compare-quicklook.ps1) with `-Invoke Space -Runs 3 -StableMs 1000 -PauseMs 150 -Peek`:
+
+- An Explorer window is opened on the test folder. For each file the script selects it, presses the app's key, waits until the preview has settled, then closes it (the same key for qlite and QuickLook, Esc for Peek). Each app's own keyboard hook, Explorer lookup and resident process are in the time.
+- Only one app runs at a time; the others are stopped. PowerToys 0.102.3290 was installed with its default settings for the Peek part and removed afterwards; Peek's process was started fresh for the run.
+- **Time**: from the key press until the preview window stops changing on screen. *Settled* means 1 s with no visible change, and the time reported is the last change. A check on the eight slowest file types gave the same times with 1 s and 1.5 s; 0.5 s made QuickLook look slower, because the next preview started while it was still closing the last one. A window of one flat colour never counts as finished.
+- **RAM**: the highest total private bytes of the app's processes while the preview was open: qlite's Helper and Viewer (and its HEIC decoder); QuickLook.exe and the Office and preview-handler processes it starts; `PowerToys.Peek.UI.exe`, its WebView2 children and the preview-handler processes it starts. The PowerToys runner, which owns Peek's shortcut and runs PowerToys' other tools, is listed separately and not added. A helper that was already running counts only with its growth.
+- **CPU**: user and kernel time of the same processes, all cores. Windows counts CPU in 15.6 ms ticks, so small values are coarse.
+- One discarded warm-up preview per file and app, so every app reads the file from the OS cache, then 3 measured previews. Medians are reported.
+
+**Things that went wrong and how they were handled.** In the first QuickLook pass, the hidden Word that serves Office's preview handler showed a "Cannot find the proofing tools for Russian" box (two samples are in Russian), and the script timed that box instead of QuickLook's preview. That pass was thrown away and QuickLook was run again with a watcher that closes such boxes; it did not fire. The script now never takes a helper process's window for the preview. ¹ `dl-saut_page.docx` is an almost white page, which the script reads as a still-loading window, so qlite's time on it is not counted (its screenshot shows the page).
+
+## System
+
+| | |
+|---|---|
+| Windows | Windows 11 Home 24H2, build 26100 |
+| CPU | Intel Core i7-12700 (12 cores, 20 threads) |
+| RAM | 64 GB |
+| Disk holding the files | 1 TB SATA HDD (7200 rpm) |
+| qlite | 0.1.3 plus the arrow-key and hidden-Viewer changes that ship in 0.1.4 (exe sha256 3584ED9E1836…) |
+| QuickLook | 4.5.0, no plugins |
+| PowerToys | 0.102.3290, per-user install, default settings (Peek on Ctrl+Space) |
+| Microsoft Office | Microsoft 365 (QuickLook's and Peek's Office previews use it) |
+
+## Every file
+
+Median time · median peak private RAM of 3 previews.
+
+| File | Size | qlite | QuickLook 4.5 | PowerToys Peek |
+|---|---:|---|---|---|
+| archive-medium.zip | 5.0 MB | 37 ms · 5 MB | 243 ms · 186 MB | 177 ms · 295 MB |
+| archive-small.zip | 242 KB | 38 ms · 5 MB | 204 ms · 185 MB | 130 ms · 295 MB |
+| big-rtf-body.msg | 1.3 MB | 59 ms · 14 MB | info card | info card |
+| big.pdf | 8.9 MB | 58 ms · 14 MB | 805 ms · 396 MB | 942 ms · 556 MB |
+| calendar-large.ics | 712 KB | 38 ms · 9 MB | 218 ms · 234 MB | 347 ms · 502 MB |
+| calendar-medium.ics | 18 KB | 36 ms · 8 MB | 188 ms · 222 MB | 201 ms · 535 MB |
+| calendar-small.ics | 0 KB | 34 ms · 8 MB | 190 ms · 222 MB | 170 ms · 534 MB |
+| config-large.yaml | 2.7 MB | 39 ms · 8 MB | 322 ms · 264 MB | 1.08 s · 736 MB |
+| config-medium.yaml | 182 KB | 37 ms · 8 MB | 189 ms · 227 MB | 246 ms · 782 MB |
+| config-small.yaml | 1 KB | 55 ms · 8 MB | 190 ms · 225 MB | 206 ms · 712 MB |
+| contacts-large.vcf | 681 KB | 52 ms · 10 MB | 228 ms · 240 MB | 314 ms · 689 MB |
+| contacts-medium.vcf | 22 KB | 37 ms · 8 MB | 188 ms · 225 MB | 206 ms · 701 MB |
+| contacts-small.vcf | 0 KB | 41 ms · 8 MB | 181 ms · 220 MB | 179 ms · 703 MB |
+| data-large.json | 8.0 MB | 40 ms · 8 MB | 486 ms · 331 MB | info card |
+| data-large.xml | 7.5 MB | 36 ms · 8 MB | 1.16 s · 361 MB | info card |
+| data-medium.json | 673 KB | 40 ms · 8 MB | 207 ms · 272 MB | 397 ms · 1.24 GB |
+| data-medium.xml | 627 KB | 36 ms · 8 MB | 266 ms · 278 MB | 355 ms · 1.29 GB |
+| data-small.json | 1 KB | 36 ms · 7 MB | 181 ms · 273 MB | 225 ms · 1.23 GB |
+| data-small.xml | 1 KB | 53 ms · 8 MB | 172 ms · 271 MB | 210 ms · 1.28 GB |
+| deck-medium.ppt | 2.3 MB | 36 ms · 8 MB | 528 ms · 337 MB | 297 ms · 1.12 GB |
+| deck-medium.pptx | 2.1 MB | 33 ms · 8 MB | 502 ms · 338 MB | 251 ms · 1.12 GB |
+| deck-small.ppt | 476 KB | 33 ms · 8 MB | 518 ms · 326 MB | 293 ms · 1.12 GB |
+| deck-small.pptx | 243 KB | 41 ms · 8 MB | 435 ms · 325 MB | 228 ms · 1.12 GB |
+| deck.ppt | 453 KB | 38 ms · 8 MB | 469 ms · 335 MB | 231 ms · 1.27 GB |
+| dl-1.webp | 30 KB | error | 190 ms · 312 MB | 88 ms · 1.12 GB |
+| dl-2.webp | 59 KB | error | 184 ms · 320 MB | 92 ms · 1.13 GB |
+| dl-3.webp | 198 KB | error | 213 ms · 338 MB | 122 ms · 1.13 GB |
+| dl-3B_HEIC_SDR.heic | 4.3 MB | 715 ms · 2.20 GB | 2.77 s · 1.30 GB | 785 ms · 3.35 GB |
+| dl-4.webp | 173 KB | error | 189 ms · 353 MB | 109 ms · 1.21 GB |
+| dl-5.webp | 81 KB | error | 186 ms · 354 MB | 92 ms · 1.10 GB |
+| dl-alterman_security.ppt | 814 KB | 48 ms · 8 MB | 515 ms · 363 MB | 228 ms · 1.10 GB |
+| dl-alterman_security.pptx | 933 KB | 75 ms · 9 MB | 461 ms · 352 MB | 230 ms · 1.10 GB |
+| dl-aptia.pptx | 389 KB | 88 ms · 15 MB | 477 ms · 351 MB | 228 ms · 1.11 GB |
+| dl-attachment_msg_pdf.msg | 70 KB | 59 ms · 11 MB | 772 ms · 489 MB | info card |
+| dl-Basic_Expense_Template_2011.xls | 2.5 MB | 56 ms · 12 MB | 698 ms · 393 MB | 464 ms · 1.17 GB |
+| dl-bricks.heif | 660 KB | info card | blank | info card |
+| dl-ConditionalFormattingSamples.xls | 1.3 MB | 51 ms · 10 MB | 685 ms · 360 MB | 470 ms · 1.11 GB |
+| dl-ConditionalFormattingSamples.xlsx | 639 KB | 58 ms · 10 MB | 596 ms · 360 MB | 374 ms · 1.11 GB |
+| dl-deep-data.xlsx | 942 KB | error | error | info card |
+| dl-drawing.docx | 93 KB | 59 ms · 10 MB | 625 ms · 332 MB | 607 ms · 1.12 GB |
+| dl-example_received_unicode.msg | 56 KB | 54 ms · 11 MB | 736 ms · 496 MB | info card |
+| dl-GaiaTest.doc | 132 KB | 55 ms · 11 MB | 271 ms · 330 MB | 447 ms · 1.10 GB |
+| dl-gallery3-1_webp_a.webp | 18 KB | error | 171 ms · 319 MB | 91 ms · 1.10 GB |
+| dl-gallery3-1_webp_ll.webp | 80 KB | error | 162 ms · 321 MB | 75 ms · 1.10 GB |
+| dl-iisd_report.ppt | 2.1 MB | 42 ms · 11 MB | 498 ms · 345 MB | 225 ms · 1.11 GB |
+| dl-KEY02.pptx | 2.2 MB | 76 ms · 12 MB | 871 ms · 365 MB | 651 ms · 1.13 GB |
+| dl-lots-of-recipients.msg | 2.0 MB | 132 ms · 13 MB | 2.16 s · 495 MB | info card |
+| dl-o_kurs.doc | 198 KB | 47 ms · 10 MB | 390 ms · 333 MB | 406 ms · 1.11 GB |
+| dl-picture.doc | 1.4 MB | 82 ms · 11 MB | 287 ms · 331 MB | 433 ms · 1.11 GB |
+| dl-picture.xlsx | 419 KB | 50 ms · 11 MB | 505 ms · 345 MB | 241 ms · 1.12 GB |
+| dl-saut_page.docx | 2.8 MB | not timed¹ · 11 MB | 319 ms · 338 MB | 183 ms · 1.11 GB |
+| dl-VariousPictures.docx | 101 KB | 62 ms · 11 MB | 325 ms · 344 MB | 460 ms · 1.11 GB |
+| doc.docx | 1 KB | 35 ms · 10 MB | 380 ms · 336 MB | 462 ms · 1.11 GB |
+| IMG_renamed.jpg | 57 KB | 180 ms · 369 MB | 296 ms · 1.26 GB | 147 ms · 1.45 GB |
+| inline.eml | 78 KB | 179 ms · 368 MB | photo missing | source text |
+| lib-large.rs | 3.9 MB | 41 ms · 10 MB | 352 ms · 373 MB | 1.03 s · 1.61 GB |
+| lib-medium.rs | 267 KB | 41 ms · 10 MB | 202 ms · 341 MB | 311 ms · 1.54 GB |
+| lib-small.rs | 2 KB | 45 ms · 10 MB | 183 ms · 339 MB | 214 ms · 1.49 GB |
+| mail-large.eml | 1.5 MB | 45 ms · 11 MB | 775 ms · 539 MB | source text |
+| mail-medium.eml | 138 KB | 40 ms · 10 MB | 754 ms · 533 MB | source text |
+| mail-small.eml | 1 KB | 43 ms · 10 MB | 694 ms · 507 MB | source text |
+| mail.eml | 3 KB | 37 ms · 10 MB | 667 ms · 509 MB | source text |
+| notes-large.txt | 30.0 MB | 50 ms · 10 MB | 629 ms · 353 MB | info card |
+| notes-medium.txt | 1.0 MB | 36 ms · 10 MB | 226 ms · 319 MB | 2.06 s · 1.28 GB |
+| notes-small.txt | 4 KB | 38 ms · 10 MB | 192 ms · 316 MB | 1.70 s · 1.28 GB |
+| orders-large.csv | 100.0 MB | 39 ms · 10 MB | 824 ms · 342 MB | info card |
+| orders-large.tsv | 100.0 MB | 40 ms · 10 MB | 727 ms · 336 MB | info card |
+| orders-medium.csv | 5.0 MB | 42 ms · 10 MB | 629 ms · 339 MB | 1.99 s · 1.42 GB |
+| orders-medium.tsv | 5.0 MB | 42 ms · 10 MB | 568 ms · 339 MB | 1.91 s · 1.13 GB |
+| orders-small.csv | 20 KB | 43 ms · 10 MB | 610 ms · 332 MB | 206 ms · 1.02 GB |
+| orders-small.tsv | 20 KB | 44 ms · 10 MB | 544 ms · 332 MB | 200 ms · 1.02 GB |
+| page-large.html | 2.3 MB | source text | 1.08 s · 1.05 GB | 749 ms · 1.45 GB |
+| page-medium.html | 187 KB | source text | 764 ms · 530 MB | 180 ms · 971 MB |
+| page-small.html | 2 KB | source text | 774 ms · 486 MB | 101 ms · 942 MB |
+| pdf.pdf | 1.4 MB | 51 ms · 16 MB | 379 ms · 362 MB | 881 ms · 1.02 GB |
+| photo-large.bmp | 183.1 MB | 113 ms · 9 MB | 474 ms · 1.06 GB | 306 ms · 2.45 GB |
+| photo-large.gif | 21.2 MB | 231 ms · 9 MB | 656 ms · 768 MB | 453 ms · 3.08 GB |
+| photo-large.jpg | 1.7 MB | 72 ms · 9 MB | 434 ms · 928 MB | 142 ms · 2.34 GB |
+| photo-large.png | 3.8 MB | 120 ms · 9 MB | 559 ms · 1.08 GB | 162 ms · 2.36 GB |
+| photo-medium.bmp | 22.9 MB | 63 ms · 9 MB | 231 ms · 472 MB | 127 ms · 2.50 GB |
+| photo-medium.gif | 2.7 MB | 60 ms · 9 MB | 275 ms · 396 MB | 147 ms · 2.65 GB |
+| photo-medium.jpg | 408 KB | 48 ms · 9 MB | 223 ms · 470 MB | 111 ms · 2.67 GB |
+| photo-medium.png | 1.1 MB | 65 ms · 9 MB | 262 ms · 476 MB | 147 ms · 1.70 GB |
+| photo-small.bmp | 1.8 MB | 41 ms · 7 MB | 209 ms · 346 MB | 123 ms · 1.72 GB |
+| photo-small.gif | 234 KB | 40 ms · 7 MB | 204 ms · 341 MB | 85 ms · 1.73 GB |
+| photo-small.jpg | 78 KB | 37 ms · 7 MB | 199 ms · 345 MB | 96 ms · 1.73 GB |
+| photo-small.png | 244 KB | 38 ms · 7 MB | 196 ms · 349 MB | 94 ms · 1.74 GB |
+| photo.heic | 57 KB | 210 ms · 369 MB | 424 ms · 553 MB | 178 ms · 1.40 GB |
+| photo.jpg | 233 KB | 50 ms · 14 MB | 271 ms · 641 MB | 100 ms · 1.16 GB |
+| photo.png | 75 KB | 60 ms · 14 MB | 274 ms · 538 MB | 121 ms · 1.23 GB |
+| readme-large.md | 661 KB | source text | 967 ms · 847 MB | 390 ms · 1.38 GB |
+| readme-medium.md | 53 KB | 39 ms · 6 MB | 813 ms · 573 MB | 107 ms · 1.32 GB |
+| readme-small.md | 2 KB | 39 ms · 6 MB | 787 ms · 562 MB | 100 ms · 1.32 GB |
+| report-medium.doc | 1.0 MB | 52 ms · 6 MB | 886 ms · 366 MB | 572 ms · 1.21 GB |
+| report-medium.docx | 998 KB | 42 ms · 7 MB | 948 ms · 355 MB | 894 ms · 1.19 GB |
+| report-medium.odt | 990 KB | 53 ms · 8 MB | 817 ms · 353 MB | 952 ms · 1.20 GB |
+| report-medium.pdf | 283 KB | 39 ms · 10 MB | 237 ms · 361 MB | 830 ms · 1.29 GB |
+| report-medium.rtf | 10.5 MB | 65 ms · 8 MB | 885 ms · 402 MB | 616 ms · 1.33 GB |
+| report-small.doc | 32 KB | 37 ms · 7 MB | 314 ms · 333 MB | 169 ms · 1.29 GB |
+| report-small.docx | 14 KB | 39 ms · 7 MB | 334 ms · 338 MB | 193 ms · 1.29 GB |
+| report-small.odt | 7 KB | 39 ms · 7 MB | 333 ms · 352 MB | 453 ms · 1.26 GB |
+| report-small.pdf | 35 KB | 41 ms · 10 MB | 209 ms · 357 MB | 801 ms · 1.23 GB |
+| report-small.rtf | 58 KB | 41 ms · 8 MB | 218 ms · 335 MB | 481 ms · 1.23 GB |
+| report.doc | 16 KB | 36 ms · 6 MB | 331 ms · 346 MB | 218 ms · 1.32 GB |
+| report.rtf | 11 KB | 37 ms · 6 MB | 203 ms · 345 MB | 463 ms · 1.32 GB |
+| rtf-body.msg | 32 KB | 36 ms · 8 MB | info card | info card |
+| sales-medium.ods | 446 KB | 86 ms · 16 MB | 687 ms · 378 MB | 367 ms · 1.23 GB |
+| sales-medium.xls | 1000 KB | 75 ms · 15 MB | 596 ms · 377 MB | 256 ms · 1.23 GB |
+| sales-medium.xlsb | 295 KB | 40 ms · 12 MB | 532 ms · 358 MB | 248 ms · 1.21 GB |
+| sales-medium.xlsx | 412 KB | 66 ms · 13 MB | 565 ms · 363 MB | 294 ms · 1.22 GB |
+| sales-small.ods | 8 KB | 37 ms · 9 MB | 578 ms · 374 MB | 280 ms · 1.22 GB |
+| sales-small.xls | 37 KB | 39 ms · 9 MB | 526 ms · 376 MB | 235 ms · 1.22 GB |
+| sales-small.xlsb | 13 KB | 36 ms · 10 MB | 542 ms · 380 MB | 229 ms · 1.21 GB |
+| sales-small.xlsx | 14 KB | 36 ms · 8 MB | 555 ms · 377 MB | 224 ms · 1.22 GB |
+| scan-large.tif | 219.6 MB | 130 ms · 13 MB | 372 ms · 429 MB | 271 ms · 3.15 GB |
+| scan-medium.tif | 43.8 MB | 124 ms · 13 MB | 377 ms · 430 MB | 169 ms · 2.21 GB |
+| scan-small.tif | 3.7 MB | 99 ms · 11 MB | 348 ms · 424 MB | 131 ms · 1.98 GB |
+| script-large.py | 3.0 MB | 35 ms · 8 MB | 349 ms · 390 MB | 1.23 s · 2.24 GB |
+| script-medium.py | 205 KB | 37 ms · 8 MB | 228 ms · 366 MB | 292 ms · 2.18 GB |
+| script-small.py | 1 KB | 36 ms · 8 MB | 203 ms · 366 MB | 230 ms · 2.18 GB |
+| server-large.log | 300.0 MB | 39 ms · 8 MB | 535 ms · 400 MB | info card |
+| server-medium.log | 20.0 MB | 50 ms · 8 MB | 734 ms · 426 MB | info card |
+| server-small.log | 64 KB | 35 ms · 8 MB | 221 ms · 368 MB | 233 ms · 2.12 GB |
+| settings-large.ini | 187 KB | 35 ms · 8 MB | 227 ms · 368 MB | 263 ms · 2.18 GB |
+| settings-medium.ini | 12 KB | 37 ms · 8 MB | 223 ms · 367 MB | 217 ms · 2.18 GB |
+| settings-small.ini | 0 KB | 53 ms · 8 MB | 201 ms · 363 MB | 383 ms · 2.20 GB |
+| SOURCES.txt | 4 KB | 37 ms · 8 MB | 204 ms · 368 MB | 1.52 s · 2.09 GB |
+
+## Where qlite is weaker
+
+**HEIC memory.** qlite decodes HEIC in a short-lived helper process using Windows' HEVC decoder. Photos from phones, which are stored as tiles, take about 60 MB; single-image HEICs take far more: 369 MB for the 12-megapixel `photo.heic` (also inside `IMG_renamed.jpg` and `inline.eml`) and 2.2 GB for the 45-megapixel `dl-3B_HEIC_SDR.heic`, more than QuickLook's 1.3 GB. The memory is freed as soon as the decode ends. Work to cap it is under way.
+
+**WebP in this build.** All seven WebP samples showed "Cannot read this image: The component initialization has failed", although they opened in the 2026-12-01 run. This is being fixed. `dl-bricks.heif` is VVC-coded, which Windows has no decoder for.
+
+**Source instead of a rendered page.** HTML files and large Markdown files (`readme-large.md`, 661 KB) are shown as text.
+
+**Office fidelity.** qlite draws Office files itself, so some things are missing that QuickLook and Peek (which use Office's preview handlers) show: slide graphics in `.ppt`, some pictures in Word and Excel. The [earlier run](#where-qlite-is-weaker-1) lists them file by file.
+
+**What the others did not preview:** QuickLook showed file-info cards for the two `.msg` files with RTF bodies, a blank window for the `.heif`, an error for the damaged `dl-deep-data.xlsx` (qlite also errors on it) and a broken picture inside `inline.eml`. Peek showed file-info cards for all five `.msg` files, the `.heif`, the damaged xlsx, and seven large text, JSON, XML, CSV and log files (it has size limits), and showed every `.eml` as message source.
+
+## Files
+
+- [`bench/2026-12-06/runs.csv`](bench/2026-12-06/runs.csv): every measured preview.
+- [`bench/2026-12-06/summary.csv`](bench/2026-12-06/summary.csv) and [`summary.md`](bench/2026-12-06/summary.md): the medians per file.
+- [`bench/2026-12-06/idle.csv`](bench/2026-12-06/idle.csv): resident memory.
+- [`bench/2026-12-06/review.txt`](bench/2026-12-06/review.txt): the screenshot review.
+- [`bench/2026-12-06/shots/`](bench/2026-12-06/shots/): a Word, an Excel, a PowerPoint and a mail file in each app.
+
+**Run it yourself**
+
+```powershell
+# 1. make a folder of test files (Office files need Word, Excel and PowerPoint installed)
+powershell -ExecutionPolicy Bypass -File .\dist\make-bench-test.ps1 -Out "D:\Bench Test"
+# 2. compare (presses keys in an Explorer window for about 45 minutes; leave the mouse and keyboard alone)
+powershell -ExecutionPolicy Bypass -File .\dist\compare-quicklook.ps1 -Folder "D:\Bench Test" -Runs 3 -StableMs 1000 -PauseMs 150 -Plugins AsInstalled -Peek -Out "D:\Bench Results"
+```
+
+It stops qlite and QuickLook while it runs and starts them again at the end; PowerToys is left running. Leave out `-Peek` if PowerToys isn't installed, or add `-OnePerType` for a quick run on one file per type. Check `shots\report.html`: a window that shows an error or a file-info card still counts as a window.
+
+**Caveats.** One PC. Times come from screen captures, so they are good to a few milliseconds. Generated files are synthetic; real documents vary more.
+
+---
+
+## Earlier run (2026-12-01): qlite vs QuickLook, 127 files
 
 Measured on one Windows 11 PC on 2026-12-01 over 127 files of 37 types (generated small, medium and large files plus public real-world samples). Every preview was checked by screenshot; error cards, file-info cards and blank windows are listed as **no preview** and are not counted.
 
@@ -10,9 +228,11 @@ Measured on one Windows 11 PC on 2026-12-01 over 127 files of 37 types (generate
 | Median peak RAM while previewing (private) | **5 MB** | 392 MB |
 | Resident when idle (private) | **2.1 MB** (Helper) | 84 MB after start, 314 MB after the run |
 
-Where qlite is weaker is listed in [its own section](#where-qlite-is-weaker): HEIC memory, and missing graphics in some Office files.
+Where qlite is weaker is listed in [its own section](#where-qlite-is-weaker-1): HEIC memory, and missing graphics in some Office files.
 
-## What is measured
+This run asked each app for a preview directly (`-Invoke Pipe`: a fresh qlite Viewer per file, and QuickLook's own named pipe) instead of pressing Space in Explorer, so there is no Explorer lookup and no reuse of a hidden qlite Viewer in it. Its times are not comparable with the run above.
+
+### What is measured
 
 [`dist/compare-quicklook.ps1`](dist/compare-quicklook.ps1) asks each app for a preview the way Explorer's Space key does (qlite: a fresh Viewer process per preview, as its Helper starts one; QuickLook: the `Invoke` message on its own named pipe, so the resident QuickLook.exe does the work) and measures, per file:
 
@@ -22,7 +242,7 @@ Where qlite is weaker is listed in [its own section](#where-qlite-is-weaker): HE
 
 Each file was previewed once to warm up (so both apps read it from the OS cache) and then 3 times per app, alternating which app went first; medians are reported. QuickLook stayed running between previews, as it does in normal use.
 
-## System
+### System
 
 | | |
 |---|---|
@@ -34,7 +254,7 @@ Each file was previewed once to warm up (so both apps read it from the OS cache)
 | QuickLook | 4.5.0, no user plugins (a separate run with two plugins is below) |
 | Microsoft Office | Microsoft 365, version 16.0.20625 (QuickLook's Office previews use it) |
 
-## Results by file type
+### Results by file type
 
 Medians over the files of each type where both apps showed a real preview. *Added* is QuickLook's peak minus what it held just before the preview (its resident process grows during a session, from 84 MB to 314 MB here).
 
@@ -76,7 +296,7 @@ Medians over the files of each type where both apps showed a real preview. *Adde
 | yaml | 3 | 85 ms | 169 ms | 2.0× | 62 ms | 188 ms | 4 MB | 168 MB | 7 MB |
 | zip | 2 | 82 ms | 150 ms | 1.8× | 62 ms | 141 ms | 4 MB | 128 MB | 7 MB |
 
-## QuickLook with plugins
+### QuickLook with plugins
 
 QuickLook's two "native" plugins were installed for one run over the Office, PDF and mail files: [OfficeViewer-Native](https://github.com/QL-Win/QuickLook.Plugin.OfficeViewer-Native) v2 (replaces the built-in Office viewer, uses the installed Office) and [PdfViewer-Native](https://github.com/QL-Win/QuickLook.Plugin.PdfViewer-Native) v2 (shows PDFs in WebView2/Edge). They were removed again afterwards.
 
@@ -98,7 +318,7 @@ QuickLook's two "native" plugins were installed for one run over the Office, PDF
 
 The plugins do not make QuickLook faster. Office files come out about the same (QuickLook's built-in Office viewer already uses Office's own preview handlers; spreadsheets were about 10% quicker, RTF 4× slower because it now goes through Word), and PDFs became about 6× slower and 60% heavier in WebView2. The rendering is Office's and Edge's own, so fidelity is what Office and Edge show. In every row qlite stays 3–14× faster and uses a hundredth of the memory.
 
-## Idle memory
+### Idle memory
 
 | | Private | Working set |
 |---|---:|---:|
@@ -106,9 +326,9 @@ The plugins do not make QuickLook faster. Office files come out about the same (
 | QuickLook.exe just after start | 84.1 MB | 110.5 MB |
 | QuickLook.exe after the 127-file run | 313.8 MB | 380.6 MB |
 
-A qlite Viewer process exists only while a preview is open and exits when it closes, so after a preview qlite is back to the Helper alone.
+A qlite Viewer process exists only while a preview is open (in this 2026-12-01 build it exited when the preview closed; since 0.1.4 it waits hidden for 5 s first), so after a preview qlite is back to the Helper alone.
 
-## Office previews in QuickLook run inside Word, Excel and PowerPoint
+### Office previews in QuickLook run inside Word, Excel and PowerPoint
 
 QuickLook's Office viewer (built-in and the native plugin alike) hosts Microsoft Office's own preview handlers, which Windows runs inside hidden `WINWORD.EXE`, `EXCEL.EXE` and `POWERPNT.EXE` processes started through COM, outside QuickLook's process tree. Reproduced on this PC with one file of each kind:
 
@@ -118,7 +338,7 @@ QuickLook's Office viewer (built-in and the native plugin alike) hosts Microsoft
 
 All QuickLook Office numbers on this page include those processes. Without them QuickLook's Office previews looked like about 150 MB; with them it is 400–620 MB.
 
-## No preview
+### No preview
 
 | File | qlite | QuickLook |
 |---|---|---|
@@ -127,7 +347,7 @@ All QuickLook Office numbers on this page include those processes. Without them 
 | dl-deep-data.xlsx | error card (invalid zip) | COM error from the Excel preview handler |
 | rtf-body.msg | preview | file-info card |
 
-## Where qlite is weaker
+### Where qlite is weaker
 
 **HEIC memory.** qlite decodes HEIC in a short-lived helper process. It is fast (the 4.3 MB HDR sample in 0.89 s against QuickLook's 2.7 s), but that helper peaks at **2.37 GB** committed (645 MB working set) on the 4.3 MB HDR sample and about 440 MB on a 12-megapixel photo, against QuickLook's 1.05 GB and 370 MB. The Viewer itself stays near 5 MB.
 
@@ -144,7 +364,7 @@ All QuickLook Office numbers on this page include those processes. Without them 
 
 **What qlite does that QuickLook did not:** `.msg` with an RTF body, `.heic` inside an email, and the whole of large text and log files (QuickLook loads the first 5 MB).
 
-## Every file
+### Every file
 
 Time · CPU · peak private RAM, medians of 3 runs.
 
@@ -277,7 +497,7 @@ Time · CPU · peak private RAM, medians of 3 runs.
 | settings-medium.ini | 12 KB | 88 ms · 62 ms · 4 MB | 185 ms · 188 ms · 306 MB |
 | settings-small.ini | 0 KB | 87 ms · 62 ms · 4 MB | 165 ms · 156 ms · 306 MB |
 
-## Screenshots
+### Screenshots
 
 **report-medium.docx**
 
@@ -311,7 +531,7 @@ Time · CPU · peak private RAM, medians of 3 runs.
 
 ![photo-large.jpg](bench/shots/photo-large.jpg.png)
 
-## Files
+### Files
 
 - [`bench/runs.csv`](bench/runs.csv): every measured run (column `Set` says which pass it came from: the full run, the re-runs after the blank-window and Office-helper fixes, and the plugin run). Later passes replace earlier ones for the same file and app.
 - [`bench/summary.csv`](bench/summary.csv): the medians per file used on this page.
@@ -319,13 +539,13 @@ Time · CPU · peak private RAM, medians of 3 runs.
 
 The test files are not in the repository. The generated ones come from [`dist/make-bench-test.ps1`](dist/make-bench-test.ps1); the downloaded ones are public samples from the [Apache POI test data](https://github.com/apache/poi/tree/trunk/test-data) (Apache-2.0), Google's [WebP gallery](https://developers.google.com/speed/webp/gallery) and Nokia's [HEIF samples](https://nokiatech.github.io/heif/), prefixed `dl-`.
 
-## Run it yourself
+### Run it yourself
 
 ```powershell
 # 1. make a folder of test files (Office files need Word, Excel and PowerPoint installed)
 powershell -ExecutionPolicy Bypass -File .\dist\make-bench-test.ps1 -Out "D:\Bench Test"
-# 2. compare (pops windows up; leave the mouse and keyboard alone)
-powershell -ExecutionPolicy Bypass -File .\dist\compare-quicklook.ps1 -Folder "D:\Bench Test" -Runs 3 -Plugins AsInstalled -Out "D:\Bench Results"
+# 2. compare the way this earlier run did (pops windows up; leave the mouse and keyboard alone)
+powershell -ExecutionPolicy Bypass -File .\dist\compare-quicklook.ps1 -Folder "D:\Bench Test" -Invoke Pipe -Runs 3 -Plugins AsInstalled -Out "D:\Bench Results"
 ```
 
 Any folder of your own files works for step 2. Results land in `summary.md`, `runs.csv` and `shots\report.html`; check the screenshots, because a window that shows an error or a file-info card still counts as a window.
