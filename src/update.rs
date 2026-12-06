@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod run;
+
 /// Where `releases/latest` redirects to the newest published release.
 pub const LATEST_URL: &str = "https://github.com/DavidMoffatt-web/qlite/releases/latest";
 /// The licences, as shipped in the repository.
@@ -445,15 +447,30 @@ pub fn text_file_is_qlites(name: &str, existing: &[u8]) -> bool {
     }
 }
 
+/// Whether the file at `path` is a Windows program (starts with `MZ`): Ok(false) for any other
+/// file, however short; Err if it can't be opened, NotFound when nothing is there. The one test
+/// every "is this one of qlite's programs" check uses.
+pub fn program_at(path: &Path) -> std::io::Result<bool> {
+    let mut head = Vec::with_capacity(2);
+    std::fs::File::open(path)?.take(2).read_to_end(&mut head)?;
+    Ok(head == b"MZ")
+}
+
+/// Ok if nothing is at `path` or it is a program: a name a rename may land on.
+fn free_or_program(path: &Path) -> bool {
+    match program_at(path) {
+        Ok(is) => is,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 /// Whether `path` may be overwritten by a rename: nothing is there, or it starts with `MZ`
 /// (an old qlite program or dll). Anything else is somebody's file.
 fn overwritable_program(path: &Path) -> Result<(), InstallError> {
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let mut head = [0u8; 2];
-    match std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)) {
-        Ok(()) if &head == b"MZ" => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Ok(()) | Err(_) => Err(InstallError::Failed(format!(
+    match free_or_program(path) {
+        true => Ok(()),
+        false => Err(InstallError::Failed(format!(
             "{name} is in the way and isn't a qlite program, so nothing was changed. Move or rename it, then update again"
         ))),
     }
@@ -472,8 +489,17 @@ fn overwritable_program(path: &Path) -> Result<(), InstallError> {
 /// `<name>.old` and replaced by their new copy; if any rename fails the `.old` files are
 /// renamed back. Only once that has worked are the text files put in place, so a failed swap
 /// leaves nothing half done. The `.old` files are left for the next Helper to clean up
-/// (`update_cleanup`). The whole install holds [`LOCK_FILE`].
+/// (`update_cleanup`). The whole install holds [`LOCK_FILE`]. If it stops, the `.new-<process
+/// id>` files this install wrote are removed again: they are the only files it ever removes,
+/// and only ones it made itself.
 pub fn install(dir: &Path, files: &[(&str, Vec<u8>)]) -> Result<Vec<String>, InstallError> {
+    install_with(dir, files, &mut || {})
+}
+
+/// [`install`], calling `before_swap` once everything is checked, the lock is held and the new
+/// files are written, just before the first file is replaced: the moment Update now closes
+/// the Previews, so a refused or failed update leaves them open.
+pub fn install_with(dir: &Path, files: &[(&str, Vec<u8>)], before_swap: &mut dyn FnMut()) -> Result<Vec<String>, InstallError> {
     if let Some((name, _)) = files.iter().find(|(n, _)| !FILES.contains(n)) {
         return Err(InstallError::Failed(format!("{name} isn't one of qlite's files")));
     }
@@ -501,9 +527,14 @@ pub fn install(dir: &Path, files: &[(&str, Vec<u8>)]) -> Result<Vec<String>, Ins
     }
     let tag = std::process::id();
     let temp = |name: &str| at(name, &format!(".new-{tag}"));
+    // The temp files this install made, removed if it stops. Each was made new (`create_new`)
+    // by this process, so nothing of anyone else's can be among them.
+    let mut made = Made(Vec::new());
     for (name, bytes) in programs().chain(texts.iter().copied()) {
-        let write = || -> std::io::Result<()> {
-            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(temp(name))?;
+        let path = temp(name);
+        let mut write = || -> std::io::Result<()> {
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+            made.0.push(path.clone());
             f.write_all(bytes)?;
             f.sync_all()
         };
@@ -512,6 +543,7 @@ pub fn install(dir: &Path, files: &[(&str, Vec<u8>)]) -> Result<Vec<String>, Ins
             _ => io_failed(&format!("couldn't write {name}.new-{tag}"), e),
         })?;
     }
+    before_swap();
     let mut aside: Vec<&str> = Vec::new();
     if let Err(e) = swap(dir, files, tag, &mut aside) {
         let mut stuck = Vec::new();
@@ -532,6 +564,19 @@ pub fn install(dir: &Path, files: &[(&str, Vec<u8>)]) -> Result<Vec<String>, Ins
         }
     }
     Ok(left_alone)
+}
+
+/// Temp files an install wrote; whichever of them are still there when it ends are removed.
+/// After a full install none are (each was renamed into place), unless a text file couldn't
+/// be, and then its copy goes too.
+struct Made(Vec<PathBuf>);
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// The most of an existing text file that is read to tell whether it is qlite's.
@@ -598,11 +643,9 @@ fn toggle(dir: &Path, name: &str) -> std::io::Result<()> {
 
 /// Ok if nothing is at `tmp` (a `.swap` name) or it is a program.
 fn swap_is_free(tmp: &Path) -> std::io::Result<()> {
-    let mut head = [0u8; 2];
-    match std::fs::File::open(tmp).and_then(|mut f| f.read_exact(&mut head)) {
-        Ok(()) if &head == b"MZ" => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        _ => Err(std::io::Error::other(format!("{} is in the way and isn't a qlite program", tmp.display()))),
+    match free_or_program(tmp) {
+        true => Ok(()),
+        false => Err(std::io::Error::other(format!("{} is in the way and isn't a qlite program", tmp.display()))),
     }
 }
 
@@ -619,11 +662,9 @@ pub fn rollback(dir: &Path) -> Result<(), RollbackError> {
         if let Err(e) = swap_is_free(&at(dir, name, ".swap")) {
             return Err(RollbackError::Failed(e.to_string()));
         }
-        let old = at(dir, name, ".old");
-        let mut head = [0u8; 2];
-        match std::fs::File::open(&old).and_then(|mut f| f.read_exact(&mut head)) {
-            Ok(()) if &head == b"MZ" => {}
-            Ok(()) => return Err(RollbackError::Failed(format!("{name}.old isn't a Windows program"))),
+        match program_at(&at(dir, name, ".old")) {
+            Ok(true) => {}
+            Ok(false) => return Err(RollbackError::Failed(format!("{name}.old isn't a Windows program"))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(RollbackError::NoPrevious(format!("there is no {name}.old beside qlite.exe, so there is no previous version to go back to")))
             }

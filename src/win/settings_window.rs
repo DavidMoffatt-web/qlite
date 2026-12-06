@@ -1182,6 +1182,8 @@ fn about_updated(outcome: update::Outcome, main: HWND) {
         }
         NoHelper => (Busy::Done, "Updated. The new version starts the next time you run qlite.exe.".to_string(), false),
         HelperStuck => (Busy::Done, "Updated, but the old qlite didn't close. Choose Exit in its tray menu, then run qlite.exe again.".to_string(), true),
+        OtherCopy => (Busy::Done, "Updated this copy. The qlite that's running is from another folder, so it keeps its own version.".to_string(), false),
+        Nothing(text) => (Busy::Idle, text, false),
         CantUpdateHere => {
             with(|s| s.about.cant_update = true);
             let from = latest.map_or_else(|| upd::LATEST_URL.trim_start_matches("https://").to_string(), release_text);

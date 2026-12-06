@@ -246,6 +246,10 @@ fn a_failed_swap_puts_the_old_program_files_back() {
     // The documents are only put in place once the programs are: they are as they were.
     assert_eq!(read(&dir, "LICENSE.txt"), "GNU GENERAL PUBLIC LICENSE old");
     assert!(!dir.join("THIRD-PARTY-NOTICES.txt").exists());
+    // No temp copy is left behind (each could be tens of MB).
+    let temps: Vec<String> =
+        std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".new-")).collect();
+    assert!(temps.is_empty(), "{temps:?}");
 }
 
 #[test]
@@ -298,6 +302,9 @@ fn the_temp_copy_is_a_new_file_per_process_and_an_existing_one_is_never_overwrit
     std::fs::write(dir.join(&format!("pdfium.dll.new-{}", std::process::id())), "clash").unwrap();
     assert!(matches!(install(dir.path(), &files()), Err(InstallError::Failed(_))));
     assert_eq!((read(&dir, "qlite.exe").as_str(), read(&dir, "pdfium.dll").as_str()), ("MZ old exe", "MZ old dll"));
+    // The temp copy it had already written is gone again; the one in its way is left alone.
+    assert!(!dir.join(&format!("qlite.exe.new-{}", std::process::id())).exists());
+    assert_eq!(read(&dir, &format!("pdfium.dll.new-{}", std::process::id())), "clash");
 }
 
 #[test]

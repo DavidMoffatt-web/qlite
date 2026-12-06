@@ -1,7 +1,8 @@
 //! qlite must never delete the user's files. The only deletes in the app are of the copies a
-//! mail preview writes to its own new temp folder (`documents/mail/stack.rs`), and the two
+//! mail preview writes to its own new temp folder (`documents/mail/stack.rs`), the two
 //! `.old` files an update leaves beside qlite.exe (`update_cleanup.rs`, which deletes those
-//! names and no others). This guards against a recursive delete, or a delete anywhere else,
+//! names and no others), and the `.new-<pid>` temp copies a failed update made itself with
+//! `create_new` (`update.rs`). This guards against a recursive delete, or a delete anywhere else,
 //! creeping back in.
 //!
 //! Nor may qlite replace a file that isn't its own: `rename` replaces an existing target and
@@ -35,7 +36,9 @@ fn the_app_deletes_nothing_but_its_own_copies_and_stale_update_files() {
             }
             let allowed = (path == "src/documents/mail/stack.rs" && matches!(d, "remove_file" | "remove_dir("))
                 // Only `remove_file`, and only in the one function that deletes `STALE`.
-                || (path == "src/update_cleanup.rs" && d == "remove_file");
+                || (path == "src/update_cleanup.rs" && d == "remove_file")
+                // Only `remove_file`, and only of the temp copies the same install created.
+                || (path == "src/update.rs" && d == "remove_file");
             assert!(allowed, "{path} uses {d}: qlite must not delete files");
         }
     }
@@ -46,6 +49,18 @@ fn the_update_cleanup_has_one_delete_and_it_is_of_a_name_from_stale() {
     let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/update_cleanup.rs")).unwrap();
     assert_eq!(text.matches("remove_file(").count(), 1, "one call site");
     assert!(text.contains("for name in STALE {\n        match std::fs::remove_file(dir.join(name))"), "it deletes dir.join(name) for a name in STALE");
+}
+
+#[test]
+fn an_install_deletes_only_the_temp_copies_it_created() {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/update.rs")).unwrap();
+    assert_eq!(text.matches("remove_file(").count(), 1, "one call site");
+    assert!(text.contains("impl Drop for Made {\n    fn drop(&mut self) {\n        for path in &self.0 {\n            let _ = std::fs::remove_file(path);"), "it deletes only what Made holds");
+    assert_eq!(text.matches("made.0.push(").count(), 1, "one place adds to Made");
+    assert!(
+        text.contains(".create_new(true).open(&path)?;\n            made.0.push(path.clone());"),
+        "a path joins Made only once create_new has made that file"
+    );
 }
 
 /// The files that may rename over, or write into, a path that might already exist, and what

@@ -22,7 +22,6 @@
 
 use std::{
     fs::File,
-    io::Read,
     os::windows::io::AsRawHandle,
     path::Path,
     process::Command,
@@ -67,8 +66,7 @@ fn look(path: &Path) -> Option<FileId> {
 }
 
 fn is_program(path: &Path) -> bool {
-    let mut head = [0u8; 2];
-    File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"MZ"
+    qlite::update::program_at(path).unwrap_or(false)
 }
 
 /// The file this process's qlite.exe is now, for [`start`]. The Helper takes it first thing,
