@@ -6,27 +6,16 @@ mod support;
 
 use std::io::Write;
 
-use qlite::documents::{self, Document, FixedMeasure, OpenContext, Viewport};
+use qlite::documents::{self, listing, Document, FixedMeasure, OpenContext, Viewport};
 use support::TempDir;
 
+/// Opens with every phase of a listing run there and then.
 fn open(p: &std::path::Path) -> Box<dyn Document> {
-    documents::open(p, &OpenContext::default())
+    documents::open(p, &OpenContext { spawn: listing::inline, ..OpenContext::default() })
 }
 
 fn texts(doc: &mut Box<dyn Document>) -> Vec<String> {
     doc.view(&Viewport::new(600, 100_000), &FixedMeasure).texts().into_iter().map(str::to_string).collect()
-}
-
-/// Views until a listing read on a thread has finished reading.
-fn settled(doc: &mut Box<dyn Document>) -> Vec<String> {
-    for _ in 0..500 {
-        let t = texts(doc);
-        if !t.iter().any(|s| s == "Reading\u{2026}") && doc.repaint_after().is_none() {
-            return t;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("never finished reading: {:?}", texts(doc));
 }
 
 fn has(t: &[String], s: &str) -> bool {
@@ -115,7 +104,7 @@ fn a_tar_inside_gzip_xz_and_bzip2_is_listed() {
     for p in [gz, xz, bz] {
         let mut doc = open(&p);
         assert_eq!(doc.kind(), "tar", "{p:?}");
-        assert_sample_tar(&settled(&mut doc));
+        assert_sample_tar(&texts(&mut doc));
     }
 }
 
@@ -132,37 +121,140 @@ fn a_compressed_tar_with_many_files_shows_500_and_counts_the_rest() {
     e.write_all(&tar).unwrap();
     e.finish().unwrap();
     let mut doc = open(&p);
-    for _ in 0..500 {
-        let t = texts(&mut doc);
-        if t.last().map(String::as_str) == Some("and 703 more") {
-            assert_eq!(t.iter().filter(|s| s.ends_with(".txt")).count(), 500);
-            assert_eq!(doc.repaint_after(), None, "stops repainting once counted");
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("never counted: {:?}", texts(&mut doc).last());
+    let t = texts(&mut doc);
+    assert_eq!(t.iter().filter(|s| s.ends_with(".txt")).count(), 500);
+    assert_eq!(t.last().map(String::as_str), Some("and 703 more"), "{t:?}");
+    assert_eq!(doc.repaint_after(), None, "stops repainting once counted");
+}
+
+/// Bytes that don't read as text.
+fn binary(n: usize) -> Vec<u8> {
+    (0..n).map(|i| (i % 7) as u8).collect()
 }
 
 #[test]
-fn a_gzip_of_one_file_lists_its_stored_name_and_size() {
+fn a_gzip_of_one_file_lists_its_stored_name_and_counted_size() {
     let dir = TempDir::new("gz");
     let p = dir.join("download.gz");
-    let mut e = flate2::GzBuilder::new().filename("server.log").write(std::fs::File::create(&p).unwrap(), flate2::Compression::default());
-    e.write_all(&vec![b'a'; 3000]).unwrap();
+    let mut e = flate2::GzBuilder::new().filename("disk.img").write(std::fs::File::create(&p).unwrap(), flate2::Compression::default());
+    e.write_all(&binary(3000)).unwrap();
     e.finish().unwrap();
     let mut doc = open(&p);
+    assert_eq!(doc.kind(), "compressed");
     let t = texts(&mut doc);
-    assert!(has(&t, "server.log"), "{t:?}");
+    assert!(has(&t, "disk.img"), "{t:?}");
     assert!(has(&t, "2.9 KB"), "{t:?}");
 
-    let p = dir.join("notes.txt.xz");
+    let p = dir.join("blob.bin.xz");
     let mut e = lzma_rust2::XzWriter::new(std::fs::File::create(&p).unwrap(), lzma_rust2::XzOptions::with_preset(1)).unwrap();
-    e.write_all(&vec![b'b'; 4096]).unwrap();
+    e.write_all(&binary(4096)).unwrap();
     e.finish().unwrap();
     let mut doc = open(&p);
+    assert_eq!(doc.kind(), "compressed");
     let t = texts(&mut doc);
-    assert!(has(&t, "notes.txt") && has(&t, "4.0 KB"), "the name less .xz, and the size from the index: {t:?}");
+    assert!(has(&t, "blob.bin") && has(&t, "4.0 KB"), "the name less .xz, and the size from the index: {t:?}");
+}
+
+#[test]
+fn a_multi_member_gzip_shows_the_size_of_all_its_members() {
+    // The trailer of the last member says 1000 bytes; the file holds 3000.
+    let dir = TempDir::new("gz-multi");
+    let p = dir.join("parts.bin.gz");
+    let mut all = Vec::new();
+    for _ in 0..3 {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(&binary(1000)).unwrap();
+        all.extend(e.finish().unwrap());
+    }
+    std::fs::write(&p, all).unwrap();
+    let t = texts(&mut open(&p));
+    assert!(has(&t, "2.9 KB"), "{t:?}");
+}
+
+#[test]
+fn a_gzip_still_being_sized_shows_an_ellipsis_and_repaints() {
+    let dir = TempDir::new("gz-late");
+    let p = dir.join("disk.img.gz");
+    let mut e = flate2::write::GzEncoder::new(std::fs::File::create(&p).unwrap(), flate2::Compression::default());
+    e.write_all(&binary(3000)).unwrap();
+    e.finish().unwrap();
+    // A thread starter that never starts the job: the size is never found.
+    fn never(_job: Box<dyn FnOnce() + Send>) {}
+    let mut doc = documents::open(&p, &OpenContext { spawn: never, ..OpenContext::default() });
+    let t = texts(&mut doc);
+    assert!(has(&t, "disk.img") && has(&t, "\u{2026}"), "{t:?}");
+    assert!(doc.repaint_after().is_some());
+}
+
+#[test]
+fn a_gzipped_log_shows_its_text() {
+    let dir = TempDir::new("gz-log");
+    let p = dir.join("server.log.gz");
+    let mut e = flate2::write::GzEncoder::new(std::fs::File::create(&p).unwrap(), flate2::Compression::default());
+    e.write_all(b"10:00 started\n10:01 listening on 8080\n").unwrap();
+    e.finish().unwrap();
+    let mut doc = open(&p);
+    assert_eq!(doc.kind(), "text");
+    let t = texts(&mut doc);
+    assert!(has(&t, "10:01 listening on 8080"), "{t:?}");
+}
+
+#[test]
+fn a_big_gzipped_log_shows_the_first_part_and_says_so() {
+    let dir = TempDir::new("gz-biglog");
+    let p = dir.join("big.log.gz");
+    let mut e = flate2::write::GzEncoder::new(std::fs::File::create(&p).unwrap(), flate2::Compression::fast());
+    let line = b"0123456789 a log line that repeats\n";
+    for _ in 0..(6 << 20) / line.len() {
+        e.write_all(line).unwrap();
+    }
+    e.finish().unwrap();
+    let mut doc = open(&p);
+    assert_eq!(doc.kind(), "text");
+    let vp = Viewport::new(600, 400);
+    let extent = doc.view(&vp, &FixedMeasure).extent;
+    let t: Vec<String> = doc.view(&vp.scrolled(0, i32::MAX).clamped(extent), &FixedMeasure).texts().into_iter().map(str::to_string).collect();
+    assert!(t.iter().any(|s| s.contains("Only the first 4 MB")), "{t:?}");
+    assert!(has(&t, "0123456789 a log line that repeats"), "ends on a whole line: {t:?}");
+}
+
+#[test]
+fn with_text_previews_off_a_gzipped_log_is_listed() {
+    let dir = TempDir::new("gz-log-off");
+    let p = dir.join("server.log.gz");
+    let mut e = flate2::write::GzEncoder::new(std::fs::File::create(&p).unwrap(), flate2::Compression::default());
+    e.write_all(b"10:00 started\n").unwrap();
+    e.finish().unwrap();
+    let doc = documents::open(&p, &OpenContext { spawn: listing::inline, sniff_text: false, ..OpenContext::default() });
+    assert_eq!(doc.kind(), "compressed");
+}
+
+#[test]
+fn a_tgz_cut_short_lists_what_it_has_and_says_the_rest_is_damaged() {
+    let dir = TempDir::new("tgz-cut");
+    let mut tar = Vec::new();
+    tar_entry(&mut tar, "a.txt", &[b'a'; 100], b'0');
+    tar_entry(&mut tar, "b.txt", &[b'b'; 2000], b'0');
+    tar.truncate(512 + 512 + 512 + 300); // into b.txt's data
+    let p = dir.join("cut.tgz");
+    let mut e = flate2::write::GzEncoder::new(std::fs::File::create(&p).unwrap(), flate2::Compression::default());
+    e.write_all(&tar).unwrap();
+    e.finish().unwrap();
+    let t = texts(&mut open(&p));
+    assert!(has(&t, "a.txt"), "{t:?}");
+    assert_eq!(t.last().map(String::as_str), Some("The rest of this archive is damaged"), "{t:?}");
+}
+
+#[test]
+fn a_tar_without_end_blocks_is_complete() {
+    let dir = TempDir::new("tar-noend");
+    let mut tar = Vec::new();
+    tar_entry(&mut tar, "a.txt", b"hello", b'0');
+    let p = dir.join("x.tar");
+    std::fs::write(&p, tar).unwrap();
+    let t = texts(&mut open(&p));
+    assert_eq!(t.iter().filter(|s| s.contains("damaged")).count(), 0, "{t:?}");
+    assert!(has(&t, "a.txt"), "{t:?}");
 }
 
 // ---- zip-based packages ----
@@ -398,6 +490,7 @@ fn a_truncated_rar_lists_what_it_has() {
     let mut doc = open(&p);
     let t = texts(&mut doc);
     assert!(has(&t, "a.txt") && !has(&t, "b.txt"), "{t:?}");
+    assert_eq!(t.last().map(String::as_str), Some("The rest of this archive is damaged"), "{t:?}");
 }
 
 #[test]

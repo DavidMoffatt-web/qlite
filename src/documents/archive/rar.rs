@@ -4,7 +4,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{dos_time, name as oem_name, u16_at, u32_at, u64_at, Entry, FileBytes};
+use super::{dos_time, listing, name as oem_name, u16_at, u32_at, u64_at, End, Entry, FileBytes};
 
 const SIG4: &[u8] = b"Rar!\x1a\x07\x00";
 const SIG5: &[u8] = b"Rar!\x1a\x07\x01\x00";
@@ -21,6 +21,8 @@ pub struct Entries {
     pos: usize,
     version: Version,
     done: bool,
+    /// Set by the end-of-archive block.
+    ended: bool,
 }
 
 impl Entries {
@@ -32,7 +34,7 @@ impl Entries {
         } else {
             return Err("This isn't a RAR file, or it is damaged".to_string());
         };
-        let e = Entries { map, pos, version, done: false };
+        let e = Entries { map, pos, version, done: false, ended: false };
         if e.encrypted() {
             return Err(ENCRYPTED.to_string());
         }
@@ -69,7 +71,10 @@ impl Entries {
         self.pos = end.checked_add(usize::try_from(data).ok()?)?;
         match typ {
             2 => {}
-            5 => return None, // end of archive
+            5 => {
+                self.ended = true; // end of archive
+                return None;
+            }
             _ => return Some(None),
         }
         let file_flags = vint(b, &mut at)?;
@@ -113,7 +118,10 @@ impl Entries {
         self.pos = p.checked_add(head)?.checked_add(usize::try_from(add).ok()?)?;
         match typ {
             0x74 => {}
-            0x7b => return None, // end of archive
+            0x7b => {
+                self.ended = true; // end of archive
+                return None;
+            }
             _ => return Some(None),
         }
         if flags & 0xE0 == 0xE0 {
@@ -241,6 +249,18 @@ fn unicode_name(oem: &[u8], enc: &[u8]) -> String {
         bits -= 2;
     }
     String::from_utf16_lossy(&out)
+}
+
+/// Old tools leave out the end-of-archive block, so running out of file exactly at a block's
+/// end is complete too. Anything else that stops the walk is damage.
+impl listing::Entries for Entries {
+    fn end(&self) -> End {
+        if self.ended || self.pos == self.map.len() {
+            End::Complete
+        } else {
+            End::Damaged
+        }
+    }
 }
 
 impl Iterator for Entries {
