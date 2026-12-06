@@ -14,7 +14,7 @@ fn texts(doc: &mut Box<dyn Document>) -> String {
 fn an_unsupported_file_shows_its_name_type_size_and_date() {
     let dir = TempDir::new("card");
     let p = dir.join("Budget.unknownext");
-    std::fs::write(&p, vec![b'x'; 2560]).unwrap();
+    std::fs::write(&p, vec![0u8; 2560]).unwrap(); // binary: text would open as text
     // 2021-03-04 12:00:00 UTC
     let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_614_859_200);
     std::fs::File::options().write(true).open(&p).unwrap().set_modified(when).unwrap();
@@ -52,8 +52,8 @@ fn a_missing_file_says_so_and_still_names_it() {
 #[test]
 fn a_file_without_extension_is_just_a_file() {
     let dir = TempDir::new("card");
-    let p = dir.join("README");
-    std::fs::write(&p, b"hi").unwrap();
+    let p = dir.join("BLOB");
+    std::fs::write(&p, b"\x00\x01").unwrap(); // binary: text would open as text
     let t = texts(&mut documents::open(&p, &OpenContext::default()));
     assert!(t.lines().any(|l| l == "File"), "{t}");
 }

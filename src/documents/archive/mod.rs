@@ -1,7 +1,20 @@
-//! Zip archives: the files inside, listed like a folder (path, size, date), capped the same
-//! way. Only the central directory at the end of the file is read, straight from a memory
-//! map and one entry at a time, so a zip of any size costs the pages of its directory that
-//! are listed. Nothing is ever extracted or decompressed.
+//! Archives: the files inside, listed like a folder (path, size, date), capped the same way.
+//! Nothing is ever extracted to disk.
+//!
+//! - Zip, and the packages that are zips under another name (jar, apk, nupkg, vsix, whl, cbz,
+//!   appx, msix...): only the central directory at the end of the file is read, straight from
+//!   a memory map and one entry at a time, so a zip of any size costs the pages of its
+//!   directory that are listed. Nothing is decompressed.
+//! - RAR (4 and 5): the block headers are walked through the map; file data is skipped,
+//!   never decompressed. See [`rar`].
+//! - 7z: the header at the end of the file is read (usually LZMA-packed, so it is
+//!   decompressed, within a memory limit). See [`sevenz`].
+//! - tar, and tar inside gzip, xz or bzip2: a plain tar's headers are walked through the map.
+//!   A compressed one has to be decompressed to reach each header, so it is read on a thread
+//!   of its own and the listing fills in as it goes. A compressed file that is not a tar is
+//!   listed as the one file inside it. See [`tar`].
+//!
+//! The kind of archive is told by its first bytes, not its extension: a .cbr is often a zip.
 
 use std::{fs::File, path::Path};
 
@@ -13,9 +26,60 @@ use super::{
     Document, Format, OpenContext,
 };
 
-pub const EXTENSIONS: &[&str] = &["zip"];
+mod rar;
+mod sevenz;
+mod stream;
+mod tar;
 
+pub const EXTENSIONS: &[&str] = &[
+    "zip",
+    // Zips under other names: Java, Android/iOS apps, NuGet, VS Code/Visual Studio extensions,
+    // Python wheels and zipapps, browser extensions, comic books, Windows app packages.
+    "jar", "war", "ear", "apk", "aab", "xapk", "ipa", "nupkg", "snupkg", "vsix", "whl", "egg", "pyz", "crx", "xpi",
+    "cbz", "appx", "appxbundle", "msix", "msixbundle",
+    "7z", "cb7",
+    "rar", "cbr",
+    "tar", "cbt", "gz", "tgz", "xz", "txz", "bz2", "tbz", "tbz2",
+];
+
+/// The settings switch keeps the name it had when only zips were listed.
 pub const FORMAT: Format = Format { name: "zip", extensions: EXTENSIONS, folders: false, open };
+
+/// What an archive's first bytes say it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Zip,
+    SevenZ,
+    Rar,
+    Tar,
+    Gzip,
+    Xz,
+    Bzip2,
+}
+
+fn kind_of(b: &[u8]) -> Option<Kind> {
+    if b.starts_with(b"PK") || b.starts_with(b"Cr24") {
+        Some(Kind::Zip)
+    } else if b.starts_with(sevenz::SIGNATURE) {
+        Some(Kind::SevenZ)
+    } else if b.starts_with(b"Rar!\x1a\x07") {
+        Some(Kind::Rar)
+    } else if b.starts_with(&[0x1f, 0x8b]) {
+        Some(Kind::Gzip)
+    } else if b.starts_with(&[0xFD, b'7', b'z', b'X', b'Z', 0]) {
+        Some(Kind::Xz)
+    } else if b.starts_with(b"BZh") {
+        Some(Kind::Bzip2)
+    } else if b.get(..512).is_some_and(tar::is_header) {
+        Some(Kind::Tar)
+    } else if directory(b).is_some() {
+        Some(Kind::Zip) // a self-extracting zip, or one with something stuck on the front
+    } else {
+        None
+    }
+}
+
+const EMPTY: &str = "This archive is empty";
 
 const EOCD: u32 = 0x0605_4b50;
 const EOCD64_LOCATOR: u32 = 0x0706_4b50;
@@ -25,11 +89,21 @@ const CENTRAL: u32 = 0x0201_4b50;
 const EOCD_SEARCH: usize = 22 + 0xFFFF;
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let file = File::open(path).map_err(|e| format!("This zip file can't be read: {e}"))?;
+    let file = File::open(path).map_err(|e| format!("This archive can't be read: {e}"))?;
+    let len = file.metadata().map_err(|e| format!("This archive can't be read: {e}"))?.len();
+    if len == 0 {
+        return Err("This file is empty".to_string());
+    }
     // SAFETY: read-only map; a file truncated under us faults like any other read error would.
-    let map = crate::documents::map_file(&file, ctx).map_err(|e| format!("This zip file can't be read: {e}"))?;
-    let entries = Entries::new(map)?;
-    Ok(folder::listing(entries, "zip", "This zip file is empty"))
+    let map = crate::documents::map_file(&file, ctx).map_err(|e| format!("This archive can't be read: {e}"))?;
+    match kind_of(&map) {
+        Some(Kind::Zip) => Ok(folder::listing(Entries::new(map)?, "zip", "This zip file is empty")),
+        Some(Kind::SevenZ) => Ok(folder::listing(sevenz::entries(&map)?.into_iter(), "7z", EMPTY)),
+        Some(Kind::Rar) => Ok(folder::listing(rar::Entries::new(map)?, "rar", EMPTY)),
+        Some(Kind::Tar) => Ok(folder::listing(tar::Entries::new(stream::MapReader::new(map.into())), "tar", EMPTY)),
+        Some(k @ (Kind::Gzip | Kind::Xz | Kind::Bzip2)) => stream::open(map, k, path, ctx),
+        None => Err("This isn't an archive qlite can list, or it is damaged".to_string()),
+    }
 }
 
 /// The central directory's entries, read lazily from the map. Folders are skipped: every file
@@ -40,13 +114,13 @@ pub struct Entries {
     end: usize,
 }
 
-fn u16_at(b: &[u8], i: usize) -> Option<u16> {
+pub(super) fn u16_at(b: &[u8], i: usize) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?))
 }
-fn u32_at(b: &[u8], i: usize) -> Option<u32> {
+pub(super) fn u32_at(b: &[u8], i: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?))
 }
-fn u64_at(b: &[u8], i: usize) -> Option<u64> {
+pub(super) fn u64_at(b: &[u8], i: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(i..i + 8)?.try_into().ok()?))
 }
 
@@ -73,8 +147,15 @@ fn directory(b: &[u8]) -> Option<(usize, usize)> {
             offset = u64_at(b, z + 48)?;
         }
     }
-    let start = usize::try_from(offset).ok()?;
-    let end = start.checked_add(usize::try_from(size).ok()?)?.min(b.len());
+    let mut start = usize::try_from(offset).ok()?;
+    let size = usize::try_from(size).ok()?;
+    // A zip with something in front of it (a browser extension's header, a self-extractor's
+    // program) stores offsets from its own start: its directory then ends where the end
+    // record begins.
+    if u32_at(b, start) != Some(CENTRAL) && !zip64 {
+        start = at.checked_sub(size)?;
+    }
+    let end = start.checked_add(size)?.min(b.len());
     if start > end {
         return None;
     }
@@ -82,7 +163,7 @@ fn directory(b: &[u8]) -> Option<(usize, usize)> {
 }
 
 /// The DOS date and time a zip entry carries, which is local time already.
-fn dos_time(date: u16, time: u16) -> Option<CivilTime> {
+pub(super) fn dos_time(date: u16, time: u16) -> Option<CivilTime> {
     let month = u32::from((date >> 5) & 0xF);
     let day = u32::from(date & 0x1F);
     if date == 0 || !(1..=12).contains(&month) || day == 0 {

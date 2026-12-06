@@ -333,7 +333,7 @@ fn the_window_writes_each_changed_value_where_it_stands_and_keeps_comments() {
     assert!(back.problems.is_empty(), "{:?}", back.problems);
     assert_eq!(back.settings, s);
     assert!(out.contains("max_cols = 12 # wide"), "untouched lines stay as written");
-    assert!(out.contains("zip = false   # the list of files inside; nothing is extracted"), "{out}");
+    assert!(out.contains("zip = false   # archives: zip, 7z, rar, tar"), "{out}");
     assert!(out.contains("# Spreadsheets and CSV grids show at most"), "comments stay");
     assert_eq!(out.lines().count(), mine.lines().count(), "values change in place, none are added");
 }

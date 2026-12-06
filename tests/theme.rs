@@ -155,7 +155,7 @@ fn the_surround_and_folder_follow_the_theme_both_ways() {
             _ => None,
         });
         assert_eq!(text.map(|c| luma(c) > 0.5), Some(dark), "folder text contrasts with its background");
-        let mut card = open(&dir, "x.unknownext", b"?");
+        let mut card = open(&dir, "x.unknownext", b"\0");
         assert_eq!(frame(&mut card).background, theme::surround().bg, "File card");
     }
 }
