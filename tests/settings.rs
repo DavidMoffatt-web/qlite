@@ -460,6 +460,7 @@ fn every_setting_round_trips_through_its_edit() {
     s.space_to_app = true;
     s.debug = true;
     s.sandbox = false;
+    s.update_check = false;
     s.window = Some(LEFT);
     let all = edits(&Settings::default(), &s);
     assert_eq!(all.len(), known_keys().len() + 4, "one edit per setting, four for the placement");
@@ -512,4 +513,132 @@ fn the_window_saves_autoplay_and_the_media_types() {
     assert!(back.problems.is_empty(), "{:?}", back.problems);
     assert_eq!(back.settings, s);
     assert!(out.contains("[media]\nautoplay = false"), "{out}");
+}
+
+#[test]
+fn the_update_check_is_on_unless_the_file_says_false() {
+    assert!(Settings::parse(DEFAULT_FILE).settings.update_check);
+    assert!(Settings::parse("").settings.update_check);
+    let off = DEFAULT_FILE.replace("check = true", "check = false");
+    let loaded = Settings::parse(&off);
+    assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+    assert!(!loaded.settings.update_check);
+    // The settings window writes only this line, in its section.
+    let text = rewrite(DEFAULT_FILE, &loaded.settings);
+    assert!(text.contains("[updates]") && text.contains("check = false"), "{text}");
+    assert_eq!(text.matches("check =").count(), 1);
+    assert!(text.contains("# the only time qlite uses the network"), "comments stay");
+}
+
+// The administrator's file (%ProgramData%\qlite\settings.toml) over the user's.
+
+fn merged(user: &str, admin: &str) -> (Settings, Vec<(&'static str, &'static str)>) {
+    let mut s = Settings::parse(user).settings;
+    let locked = qlite::settings::merge_admin(&mut s, admin);
+    (s, locked)
+}
+
+#[test]
+fn the_admin_file_overrides_only_the_keys_it_has() {
+    let user = "[types]\npdf = false\ncsv = false\n[sheet]\nmax_rows = 100\nmax_cols = 7\n[updates]\ncheck = true\n[keys]\npreview = \"f3\"\n";
+    let admin = "# set by IT\n[updates]\ncheck = false\n[types]\ncsv = true   # keep\n[sheet]\nmax_rows = 2_000\n";
+    let (s, locked) = merged(user, admin);
+    assert!(!s.update_check, "the admin's value wins");
+    assert!(s.type_enabled("csv") && !s.type_enabled("pdf"), "csv is the admin's, pdf stays the user's");
+    assert_eq!((s.max_rows, s.max_cols), (2000, 7), "max_cols isn't in the admin file");
+    assert_eq!(s.preview_key.name(), "f3", "a section the admin file lacks is the user's");
+    assert_eq!(locked, vec![("updates", "check"), ("types", "csv"), ("sheet", "max_rows")]);
+    // Merging nothing changes nothing.
+    assert_eq!(merged(user, "").0, Settings::parse(user).settings);
+    assert!(merged(user, "").1.is_empty());
+}
+
+#[test]
+fn a_malformed_admin_file_is_ignored_and_a_bad_line_costs_only_itself() {
+    let user = "[sheet]\nmax_rows = 100\n[debug]\nenabled = true\n";
+    let before = Settings::parse(user).settings;
+    for junk in ["", "\u{1}\u{2}binary?", "[[[", "= = =", "max_rows", "[sheet]\nmax_rows = lots\n", "[nonsense]\nx = 1\n", "<html>not toml</html>"] {
+        let (s, locked) = merged(user, junk);
+        assert_eq!(s, before, "{junk:?}");
+        assert!(locked.is_empty(), "{junk:?}");
+    }
+    let (s, locked) = merged(user, "[sheet]\nmax_rows = lots\nmax_cols = 9\n[debug]\nenabled = false\n");
+    assert_eq!((s.max_rows, s.max_cols, s.debug), (100, 9, false));
+    assert_eq!(locked, vec![("sheet", "max_cols"), ("debug", "enabled")]);
+    // A header that can't be read drops the keys under it, as the user's file does; they don't
+    // land in the section before it.
+    let (s, locked) = merged(user, "[debug]\nenabled = false\n[sheet\nmax_rows = 5\n");
+    assert_eq!((s.max_rows, s.debug), (100, false));
+    assert_eq!(locked, vec![("debug", "enabled")]);
+    // The Preview's placement is the user's own, whatever the admin file says.
+    assert_eq!(merged(user, "[window]\nx = 1\ny = 2\nwidth = 3\nheight = 4\n").0.window, None);
+    // A byte order mark (Notepad's "UTF-8 with BOM") doesn't hide the first section.
+    assert_eq!(merged(user, "\u{feff}[sheet]\nmax_cols = 11\n").0.max_cols, 11);
+}
+
+#[test]
+fn load_merges_the_admin_file_if_it_can_be_read() {
+    let dir = TempDir::new("admin");
+    let (user, admin) = (dir.join("user.toml"), dir.join("admin.toml"));
+    std::fs::write(&user, "[sheet]\nmax_rows = 100\nmax_cols = 7\n").unwrap();
+    std::fs::write(&admin, "[sheet]\nmax_rows = 9\n").unwrap();
+    let loaded = qlite::settings::load(Some(&user), Some(&admin));
+    assert_eq!((loaded.settings.max_rows, loaded.settings.max_cols), (9, 7));
+    assert_eq!(loaded.locked, vec![("sheet", "max_rows")]);
+    // The admin file is never written; the user's file keeps its own value.
+    assert_eq!(std::fs::read_to_string(&admin).unwrap(), "[sheet]\nmax_rows = 9\n");
+    assert!(std::fs::read_to_string(&user).unwrap().contains("max_rows = 100"));
+    // No admin file, a missing one, or one that isn't text: the user's settings as they are.
+    let missing = dir.join("missing.toml");
+    std::fs::write(dir.join("binary.toml"), [0xffu8, 0xfe, 0x00, 0x80]).unwrap();
+    for none in [None, Some(missing.as_path()), Some(dir.join("binary.toml").as_path())] {
+        let loaded = qlite::settings::load(Some(&user), none);
+        assert_eq!(loaded.settings.max_rows, 100);
+        assert!(loaded.locked.is_empty());
+    }
+    assert!(!missing.exists(), "a missing admin file is not created");
+    // No user file path (no %APPDATA%): the defaults, with the admin's values on top.
+    assert_eq!(qlite::settings::load(None, Some(&admin)).settings.max_rows, 9);
+}
+
+#[test]
+fn saving_never_writes_a_locked_key() {
+    let user = "[sheet]\nmax_rows = 100\n[updates]\ncheck = true\n";
+    let (merged_now, locked) = merged(user, "[updates]\ncheck = false\n[sheet]\nmax_rows = 9\n");
+    // The user changes max_cols and (somehow) a locked value too.
+    let mut after = merged_now.clone();
+    after.max_cols = 12;
+    after.max_rows = 50;
+    after.update_check = true;
+    let kept = qlite::settings::unlocked(edits(&merged_now, &after), &locked);
+    assert_eq!(kept, vec![Edit::Set { section: "sheet", key: "max_cols", value: "12".into() }]);
+    let text = apply_edits(user, &kept);
+    assert!(text.contains("max_rows = 100") && text.contains("check = true"), "the user's own values stay: {text}");
+    assert!(text.contains("max_cols = 12"));
+}
+
+#[test]
+fn the_admin_file_is_honoured_only_when_its_folder_and_it_are_an_administrators() {
+    use qlite::settings::{admin_file_trusted, admin_owner_allowed, Seen};
+    for sid in [
+        "S-1-5-32-544",
+        "S-1-5-18",
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+    ] {
+        assert!(admin_owner_allowed(Some(sid)), "{sid}");
+    }
+    // An ordinary user, Everyone, Users, Authenticated Users, CREATOR OWNER, a look-alike, nothing.
+    for sid in ["S-1-5-21-1-2-3-1001", "S-1-1-0", "S-1-5-32-545", "S-1-5-11", "S-1-3-0", "S-1-5-32-5440", "S-1-5-180", "", "x"] {
+        assert!(!admin_owner_allowed(Some(sid)), "{sid:?}");
+    }
+    assert!(!admin_owner_allowed(None));
+    let seen = |owner, reparse| Seen { owner, reparse };
+    let admin = seen(Some("S-1-5-32-544"), false);
+    let user = seen(Some("S-1-5-21-1-2-3-1001"), false);
+    assert!(admin_file_trusted(admin, seen(Some("S-1-5-18"), false)));
+    assert!(!admin_file_trusted(user, admin), "a folder a user owns");
+    assert!(!admin_file_trusted(admin, user), "a file a user owns");
+    assert!(!admin_file_trusted(seen(Some("S-1-5-32-544"), true), admin), "a folder that is a link");
+    assert!(!admin_file_trusted(admin, seen(Some("S-1-5-32-544"), true)), "a file that is a link");
+    assert!(!admin_file_trusted(seen(None, false), admin), "an owner that couldn't be read");
 }

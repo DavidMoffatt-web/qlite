@@ -1,6 +1,6 @@
 //! One exe, two roles: Helper without a file (or with --helper), Viewer with a path.
 
-use qlite::cli::{debug_flag, parse, Role};
+use qlite::cli::{debug_flag, parse, restart_flag, restart_pid, AdminUpdate, Role};
 use qlite::photo_pipe::PhotoInput;
 use std::path::PathBuf;
 
@@ -91,6 +91,59 @@ fn toggle_is_for_other_file_managers() {
 
 #[test]
 fn settings_opens_the_settings_window() {
-    assert_eq!(parse(args(&["--settings"])), Role::Settings);
-    assert_eq!(parse(args(&["--settings", "--debug"])), Role::Settings);
+    assert_eq!(parse(args(&["--settings"])), Role::Settings { updated_from: None });
+    assert_eq!(parse(args(&["--settings", "--debug"])), Role::Settings { updated_from: None });
+}
+
+#[test]
+fn updated_from_reaches_the_settings_window_and_is_not_a_file() {
+    let from = |v: &str| Role::Settings { updated_from: Some(v.to_string()) };
+    assert_eq!(parse(args(&["--settings", "--updated-from", "1.2.3"])), from("1.2.3"));
+    assert_eq!(parse(args(&["--settings", "--updated-from", "1.2.3", "--debug"])), from("1.2.3"));
+    assert_eq!(parse(args(&["--updated-from", "1.2.3", "--settings"])), from("1.2.3"));
+    // No value: nothing to carry, and nothing taken as a file.
+    assert_eq!(parse(args(&["--settings", "--updated-from"])), Role::Settings { updated_from: None });
+    // Without --settings the value is still consumed, not opened as a file.
+    assert_eq!(parse(args(&["--updated-from", "1.2.3"])), Role::Helper);
+}
+
+#[test]
+fn admin_update_takes_an_optional_zip_or_rollback() {
+    let zip = |z: &str| Role::AdminUpdate(AdminUpdate { zip: Some(PathBuf::from(z)), rollback: false });
+    assert_eq!(parse(args(&["--admin-update"])), Role::AdminUpdate(AdminUpdate { zip: None, rollback: false }));
+    assert_eq!(parse(args(&["--admin-update", "\\\\srv\\share\\qlite-0.2.0-win-x64.zip"])), zip("\\\\srv\\share\\qlite-0.2.0-win-x64.zip"));
+    assert_eq!(parse(args(&["C:\\a b\\q.zip", "--admin-update"])), zip("C:\\a b\\q.zip"), "order doesn't matter");
+    assert_eq!(parse(args(&["--admin-update", "--rollback"])), Role::AdminUpdate(AdminUpdate { zip: None, rollback: true }));
+    assert_eq!(parse(args(&["--rollback", "--admin-update"])), Role::AdminUpdate(AdminUpdate { zip: None, rollback: true }));
+    // Both are kept, for the runner to refuse.
+    assert_eq!(parse(args(&["--admin-update", "--rollback", "q.zip"])), Role::AdminUpdate(AdminUpdate { zip: Some(PathBuf::from("q.zip")), rollback: true }));
+    // --debug beside it changes nothing; --rollback alone is not a file to preview.
+    assert_eq!(parse(args(&["--admin-update", "--debug"])), Role::AdminUpdate(AdminUpdate { zip: None, rollback: false }));
+    assert_eq!(parse(args(&["--rollback"])), Role::Helper);
+}
+
+#[test]
+fn restart_is_a_helper_flag_and_not_a_file() {
+    assert_eq!(parse(args(&["--helper", "--restart", "--debug"])), Role::Helper);
+    assert_eq!(parse(args(&["--restart"])), Role::Helper);
+    assert!(restart_flag(&args(&["--helper", "--restart"])));
+    assert!(!restart_flag(&args(&["--helper", "--debug"])));
+}
+
+#[test]
+fn restart_takes_the_old_helpers_process_id_and_a_bare_one_still_works() {
+    assert_eq!(parse(args(&["--helper", "--restart", "4242", "--debug"])), Role::Helper);
+    assert_eq!(parse(args(&["--restart", "4242"])), Role::Helper, "the number is not a file");
+    assert_eq!(parse(args(&["--restart", "4242", "--helper"])), Role::Helper);
+    assert!(restart_flag(&args(&["--helper", "--restart", "4242"])));
+    assert_eq!(restart_pid(&args(&["--helper", "--restart", "4242", "--debug"])), Some(4242));
+    assert_eq!(restart_pid(&args(&["--restart", "7"])), Some(7));
+    // Bare (an older Helper started this one): no pid, same Helper as before.
+    assert_eq!(restart_pid(&args(&["--helper", "--restart"])), None);
+    assert_eq!(restart_pid(&args(&["--helper", "--restart", "--debug"])), None);
+    assert_eq!(parse(args(&["--helper", "--restart", "--debug"])), Role::Helper);
+    assert_eq!(restart_pid(&args(&["--helper", "--restart", "x1"])), None);
+    assert_eq!(restart_pid(&args(&["--helper", "--debug"])), None);
+    // A path after a bare --restart is still a file for a Viewer.
+    assert!(matches!(parse(args(&["--restart", "C:\\a.txt"])), Role::Viewer(_)));
 }

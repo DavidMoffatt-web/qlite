@@ -26,7 +26,9 @@ pub fn save(change: Change) {
         return;
     }
     if let Some(path) = settings::default_path() {
-        let _ = locked(|| settings::save(&path, &change));
+        // Never a value the administrator's file sets, as when the Helper saves.
+        let edits = settings::unlocked(change.edits(), &super::locked_keys());
+        let _ = locked(|| settings::save_edits(&path, &edits));
     }
     // No Helper to tell the other Previews (it does when there is one): tell them here.
     if let (Change::View(..), Some(data)) = (&change, save_message(&change)) {

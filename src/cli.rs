@@ -5,6 +5,12 @@
 //!   qlite.exe <path> [--bench] [--trace] [--pdfium <dll>]   run a Viewer for <path>
 //!   qlite.exe <path> --bench-scroll   as --bench, then time End and Page Up (qlite-bench-scroll.csv)
 //!   qlite.exe --settings          the settings window (the tray's "Settings" opens it)
+//!   qlite.exe --settings --updated-from <version>   the same, right after an update from <version>
+//!   qlite.exe --admin-update [zip]   install a release over this copy (an administrator's, from a
+//!                                 zip with its SHA256SUMS.txt beside it, else from GitHub)
+//!   qlite.exe --admin-update --rollback   swap the previous version back in
+//!   qlite.exe --helper --restart <pid>   the Helper started by the one it replaces, which has process
+//!                                 id <pid> (see `qlite::cli::restart_flag`); a bare --restart still works
 //!   qlite.exe --toggle <path>     as `qlite.exe <path>`, but closes the Preview if it already
 //!                                 shows <path> (for other file managers' custom commands)
 //!   qlite.exe <path> --failed     a Viewer showing a File card: the last Viewer died on <path>
@@ -22,8 +28,21 @@ pub enum Role {
     Viewer(ViewerArgs),
     /// Decode one photo for a Viewer over stdin/stdout, then exit.
     DecodePhoto(PhotoInput),
+    /// An administrator updating (or rolling back) the copy this exe is in; no window.
+    AdminUpdate(AdminUpdate),
     /// The settings window: edits the settings file, then asks the Helper to read it again.
-    Settings,
+    Settings {
+        /// `--updated-from <version>`: the window of an update opens on the About tab.
+        updated_from: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdminUpdate {
+    /// The release zip, local or on a share. None: the newest release on GitHub.
+    pub zip: Option<PathBuf>,
+    /// `--rollback`: go back to the previous version instead of installing one.
+    pub rollback: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +69,9 @@ pub fn parse(args: Vec<String>) -> Role {
     let (mut failed, mut bench_scroll, mut toggle) = (false, false, false);
     let mut decode = None;
     let mut settings = false;
-    let mut it = args.into_iter();
+    let mut updated_from = None;
+    let (mut admin, mut rollback) = (false, false);
+    let mut it = args.into_iter().peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--helper" => helper = true,
@@ -61,6 +82,15 @@ pub fn parse(args: Vec<String>) -> Role {
             "--failed" => failed = true,
             "--toggle" => toggle = true,
             "--debug" => {}
+            // Followed by the old Helper's process id (a bare `--restart` is the older form).
+            "--restart" => {
+                if it.peek().is_some_and(|n| n.parse::<u32>().is_ok()) {
+                    it.next();
+                }
+            }
+            "--admin-update" => admin = true,
+            "--rollback" => rollback = true,
+            "--updated-from" => updated_from = it.next(),
             "--pdfium" => pdfium = it.next().map(PathBuf::from),
             "--decode-photo" => decode = it.next().map(|p| PhotoInput::File(PathBuf::from(p))),
             "--decode-photo-stdin" => decode = Some(PhotoInput::Stdin),
@@ -70,8 +100,11 @@ pub fn parse(args: Vec<String>) -> Role {
     if let Some(input) = decode {
         return Role::DecodePhoto(input);
     }
+    if admin {
+        return Role::AdminUpdate(AdminUpdate { zip: file, rollback });
+    }
     if settings {
-        return Role::Settings;
+        return Role::Settings { updated_from };
     }
     match file {
         Some(file) if !helper => {
@@ -85,4 +118,18 @@ pub fn parse(args: Vec<String>) -> Role {
 /// Whether `--debug` is among `args` (either role; see `qlite::debug`).
 pub fn debug_flag(args: &[String]) -> bool {
     args.iter().any(|a| a == "--debug")
+}
+
+/// Whether `--restart` is among `args`: this Helper was started by the one it replaces, after
+/// qlite.exe in its folder changed, so the old one may still hold the single-instance lock
+/// for a moment.
+pub fn restart_flag(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--restart")
+}
+
+/// The process id after `--restart`: the Helper being replaced, for the new one to wait for.
+/// None for a bare `--restart` (started by an older qlite.exe) or a value that isn't a number.
+pub fn restart_pid(args: &[String]) -> Option<u32> {
+    let at = args.iter().position(|a| a == "--restart")?;
+    args.get(at + 1)?.parse().ok()
 }

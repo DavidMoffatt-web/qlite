@@ -2,7 +2,7 @@
 //! over the settings file, which stays the one source of truth.
 //!
 //! It runs as a short-lived process of its own, so the resident Helper's memory is the same
-//! whether or not anyone ever opens it. It reads the file, shows it in four tabs, and on OK
+//! whether or not anyone ever opens it. It reads the file, shows it in five tabs, and on OK
 //! or Apply writes only the values the user changed, in place (`qlite::settings::save_edits`),
 //! keeping every comment and line the user wrote. Then it asks the Helper to read the file
 //! again (`qlite::handover::RELOAD_SETTINGS`), so nothing needs a restart.
@@ -19,6 +19,7 @@ use qlite::handover::RELOAD_SETTINGS;
 use qlite::helper::{startup_command, Modifiers, ISSUES_URL};
 use qlite::hotkey::Hotkey;
 use qlite::settings::{Settings, TYPES};
+use qlite::update::{self as upd, Version};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -34,13 +35,13 @@ use windows::{
         UI::{
             Controls::{INITCOMMONCONTROLSEX, ICC_STANDARD_CLASSES, ICC_TAB_CLASSES, NMHDR, TCIF_TEXT, TCITEMW, TCM_ADJUSTRECT, TCM_GETCURSEL, TCM_INSERTITEMW, TCM_SETCURSEL, TCN_SELCHANGE},
             HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi},
-            Input::KeyboardAndMouse::{EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_TAB},
+            Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, GetKeyState, SetFocus, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_TAB},
             WindowsAndMessaging::*,
         },
     },
 };
 
-use super::{instance, theme, tray};
+use super::{instance, theme, tray, update};
 
 /// `ACTCTX_FLAG_RESOURCE_NAME_VALID | ACTCTX_FLAG_HMODULE_VALID` (winbase.h).
 const ACTCTX_FROM_RESOURCE: u32 = 0x008 | 0x080;
@@ -72,16 +73,34 @@ const ID_DEBUG: i32 = 254;
 const ID_OPENLOG: i32 = 255;
 const ID_FORGET: i32 = 258;
 const ID_OPENFILE: i32 = 260;
+const ID_UPDCHECK: i32 = 270;
+const ID_CHECKNOW: i32 = 271;
+const ID_UPDATENOW: i32 = 272;
+const ID_NOTES: i32 = 273;
+const ID_LICENCES: i32 = 274;
 // Notes the window rewrites. Ids of their own, apart from every range above (the key box's
 // note once shared 210 with the Pictures box, so Pictures read as unticked).
 const ID_KEYNOTE: i32 = 900;
 const ID_SANDBOXNOTE: i32 = 901;
 const ID_DEBUGNOTE: i32 = 902;
+const ID_UPDSTATUS: i32 = 903;
+const ID_UPDNOTE: i32 = 904;
+const ID_NETNOTE: i32 = 905;
+/// One note per tab (General to Advanced): `+ page`.
+const ID_ADMINNOTE: i32 = 910;
 const ID_OK: i32 = 1; // IDOK: Enter
 const ID_CANCEL: i32 = 2; // IDCANCEL: Esc
 const ID_APPLY: i32 = 262;
 
-const TABS: [&str; 4] = ["General", "File types", "File managers", "Advanced"];
+const TABS: [&str; 5] = ["General", "File types", "File managers", "Advanced", "About"];
+
+// Messages from the update threads (`super::update`), each carrying a boxed value.
+/// A `Result<Version, String>`: the newest published version.
+const WM_CHECKED: u32 = WM_APP + 1;
+/// A `String`: what Update now is doing.
+const WM_UPDATE_STATUS: u32 = WM_APP + 2;
+/// An `update::Outcome`.
+const WM_UPDATED: u32 = WM_APP + 3;
 
 /// What each `[types]` name is called here, in the order shown (two columns, across).
 const TYPE_LABELS: [(&str, &str); 20] = [
@@ -114,6 +133,9 @@ fn opt_in_apps() -> impl Iterator<Item = FileManager> {
     file_managers::ALL.iter().copied().filter(|m| spec(*m).setting.is_some())
 }
 
+const ADMIN_NOTE: &str = "Some settings are set by your administrator.";
+const MANAGED: &str = "Updates are managed by your administrator.";
+
 const KEY_HINT: &str = "Click the box, then press a key such as Ctrl+Space or F3.";
 const KEY_LISTENING: &str = "Press the key or combination you want (Tab leaves the box).";
 
@@ -145,13 +167,43 @@ struct State {
     window: Option<qlite::settings::WindowRect>,
     main: HWND,
     tab: HWND,
-    pages: [HWND; 4],
+    pages: [HWND; 5],
     placed: Vec<Placed>,
     inks: Vec<(HWND, Ink)>,
     font: HFONT,
     dpi: u32,
     /// Filling the controls: their change notices aren't edits.
     loading: bool,
+    about: About,
+    /// The keys the administrator's file sets: their controls are greyed, and never saved.
+    locked: Vec<(&'static str, &'static str)>,
+    /// Their controls: (control id, page).
+    locked_ids: Vec<(i32, usize)>,
+}
+
+/// The About tab's state: what the update jobs have found and are doing.
+struct About {
+    /// The newest published version, once a check has found it.
+    latest: Option<Version>,
+    busy: Busy,
+    /// A Microsoft Store copy: the Store updates it.
+    packaged: bool,
+    /// Update now found qlite's folder or name not one it can replace.
+    cant_update: bool,
+    /// The version this window's qlite was just updated from, until the open-time check
+    /// has reported.
+    updated_from: Option<Version>,
+    /// The administrator turned update checks off: nothing here goes online.
+    managed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Busy {
+    Idle,
+    Checking,
+    Updating,
+    /// Updated: this window still runs the old version, so it offers nothing more.
+    Done,
 }
 
 thread_local! {
@@ -167,8 +219,21 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-pub fn run() {
+/// `updated_from`: `--updated-from`, set when an update just started this window.
+pub fn run(updated_from: Option<&str>) {
+    // It arrives on a command line: anything but a version is ignored.
+    let updated_from = updated_from.and_then(Version::parse);
     unsafe {
+        // After an update the old version's window is still closing (it hears the outcome
+        // after this process starts): give it a moment rather than bring it forward.
+        if updated_from.is_some() {
+            for _ in 0..50 {
+                if FindWindowW(CLASS, PCWSTR::null()).map_or(true, |w| w.0.is_null()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
         // One settings window: a second "Settings" brings the open one forward.
         if let Ok(open) = FindWindowW(CLASS, PCWSTR::null()) {
             if !open.0.is_null() {
@@ -182,8 +247,11 @@ pub fn run() {
         register(hinst);
 
         let path = qlite::settings::default_path();
-        let saved = super::load_settings().settings;
+        let loaded = super::load_settings();
+        let (saved, locked) = (loaded.settings, loaded.locked);
+        let managed = locked.contains(&("updates", "check")) && !saved.update_check;
         let startup_saved = tray::startup_on();
+        let check_on_open = saved.update_check;
 
         // Centred on the monitor under the pointer (where the tray menu was).
         let mut pt = POINT::default();
@@ -225,18 +293,25 @@ pub fn run() {
             startup_saved,
             main,
             tab: HWND::default(),
-            pages: [HWND::default(); 4],
+            pages: [HWND::default(); 5],
             placed: Vec::new(),
             inks: Vec::new(),
             font: HFONT::default(),
             dpi,
             loading: true,
+            about: About { latest: None, busy: Busy::Idle, packaged: update::packaged(), cant_update: false, updated_from: None, managed },
+            locked_ids: lock_ids(&locked),
+            locked,
         };
         STATE.with(|s| *s.borrow_mut() = Some(state));
         build(hinst);
         fill();
         layout();
         show_page(0);
+        if updated_from.is_some() {
+            select_tab(4);
+        }
+        about_start(check_on_open, updated_from);
         let _ = ShowWindow(main, SW_SHOW);
         let _ = SetForegroundWindow(main);
 
@@ -367,7 +442,7 @@ unsafe fn build(hinst: HINSTANCE) {
         let item = TCITEMW { mask: TCIF_TEXT, pszText: windows::core::PWSTR(text.as_mut_ptr()), ..Default::default() };
         SendMessageW(tab, TCM_INSERTITEMW, WPARAM(i), LPARAM(&item as *const _ as isize));
     }
-    let mut pages = [HWND::default(); 4];
+    let mut pages = [HWND::default(); 5];
     for page in pages.iter_mut() {
         // No WS_CLIPCHILDREN: a group box is see-through, and a page that skipped painting
         // under it would leave the last tab's controls showing inside it.
@@ -378,7 +453,7 @@ unsafe fn build(hinst: HINSTANCE) {
         s.tab = tab;
         s.pages = pages;
     });
-    let [general, types, apps, advanced] = pages;
+    let [general, types, apps, advanced, about] = pages;
 
     // General.
     group(general, "Preview key", (8, 6, 452, 92));
@@ -454,6 +529,28 @@ unsafe fn build(hinst: HINSTANCE) {
     label(advanced, "", (22, 262, 290, 20)); // filled by refresh()
     button(advanced, ID_FORGET, "Forget", (318, 258, 128, 28));
 
+    // About.
+    group(about, "Updates", (8, 6, 452, 210));
+    label(about, &format!("Installed version: {}", upd::CURRENT), (22, 34, 420, 20));
+    note(about, ID_UPDSTATUS, "", (22, 58, 424, 54));
+    button(about, ID_CHECKNOW, "Check now", (22, 118, 110, 28));
+    button(about, ID_UPDATENOW, "Update now", (142, 118, 120, 28));
+    note(about, ID_UPDNOTE, "Open previews will close.", (22, 152, 424, 20));
+    check(about, ID_UPDCHECK, "Check for updates when Settings opens", (22, 180, 420, 22));
+    group(about, "More", (8, 224, 452, 128));
+    button(about, ID_NOTES, "Release notes", (22, 250, 130, 28));
+    button(about, ID_LICENCES, "Licences", (162, 250, 130, 28));
+    note(
+        about,
+        ID_NETNOTE,
+        "The only time qlite uses the network is the check above: a plain request to github.com when Settings opens, or when you press Check now. Untick it to switch that off.",
+        (22, 286, 424, 58),
+    );
+
+    for page in 0..4 {
+        note([general, types, apps, advanced][page], ID_ADMINNOTE + page as i32, "", (10, 434, 440, 20));
+    }
+
     // Along the bottom.
     let y = CLIENT_H - 44;
     button(main, ID_OPENFILE, "Open settings file", (10, y, 140, 30));
@@ -505,9 +602,53 @@ fn text_of(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
+/// Enables or disables a control; one the administrator's file sets stays disabled.
 fn enable(id: i32, on: bool) {
+    let locked = with(|s| s.locked_ids.iter().any(|(i, _)| *i == id)).unwrap_or(false);
     unsafe {
-        let _ = EnableWindow(item(id), on);
+        let _ = EnableWindow(item(id), on && !locked);
+    }
+    // Update now follows whether there is something to apply.
+    if id == ID_APPLY {
+        about_refresh();
+    }
+}
+
+/// Whether there are changes not yet applied (Apply is enabled). Update now restarts qlite and
+/// closes this window, so it waits until they are applied or cancelled.
+fn unapplied() -> bool {
+    unsafe { IsWindowEnabled(item(ID_APPLY)).as_bool() }
+}
+
+/// The controls whose setting the administrator's file sets, with the page each is on.
+fn lock_ids(locked: &[(&str, &str)]) -> Vec<(i32, usize)> {
+    let mut all: Vec<(i32, usize, &str, &str)> = vec![(ID_KEYBOX, 0, "keys", "preview"), (ID_KEYRESET, 0, "keys", "preview")];
+    all.extend((0..3).map(|i| (ID_THEME + i, 0, "view", "theme")));
+    all.extend(VIEW_LABELS.iter().enumerate().map(|(i, (k, _))| (ID_VIEW + i as i32, 0, "view", *k)));
+    all.extend(TYPE_LABELS.iter().enumerate().map(|(i, (k, _))| (ID_TYPE + i as i32, 1, "types", *k)));
+    all.push((ID_AUTOPLAY, 1, "media", "autoplay"));
+    all.extend(opt_in_apps().enumerate().filter_map(|(i, m)| spec(m).setting.map(|k| (ID_APP + i as i32, 2, "apps", k))));
+    all.extend([
+        (ID_SPACE, 2, "apps", "space_to_app"),
+        (ID_ROWS, 3, "sheet", "max_rows"),
+        (ID_COLS, 3, "sheet", "max_cols"),
+        (ID_SANDBOX, 3, "security", "sandbox"),
+        (ID_DEBUG, 3, "debug", "enabled"),
+        (ID_UPDCHECK, 4, "updates", "check"),
+    ]);
+    all.into_iter().filter(|(_, _, s, k)| locked.contains(&(*s, *k))).map(|(id, page, _, _)| (id, page)).collect()
+}
+
+/// Greys the controls the administrator's file sets, and says so on each tab that has one.
+fn apply_locks() {
+    let Some(ids) = with(|s| s.locked_ids.clone()) else { return };
+    for (id, _) in &ids {
+        enable(*id, false);
+    }
+    for page in 0..4 {
+        if ids.iter().any(|(_, p)| *p == page) {
+            set_text(item(ID_ADMINNOTE + page as i32), ADMIN_NOTE);
+        }
     }
 }
 
@@ -542,8 +683,10 @@ fn fill() {
     set_text(item(ID_COLS), &saved.max_cols.to_string());
     set_check(ID_SANDBOX, saved.sandbox);
     set_check(ID_DEBUG, debug);
+    set_check(ID_UPDCHECK, saved.update_check);
     let _ = window;
     refresh();
+    apply_locks();
     enable(ID_APPLY, false);
     with(|s| s.loading = false);
 }
@@ -641,6 +784,7 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
     s.space_to_app = checked(ID_SPACE);
     s.autoplay = checked(ID_AUTOPLAY);
     s.sandbox = checked(ID_SANDBOX);
+    s.update_check = checked(ID_UPDCHECK);
     Ok((s, checked(ID_STARTUP)))
 }
 
@@ -656,9 +800,10 @@ fn apply() -> bool {
             return false;
         }
     };
-    let Some((path, startup_was, before)) = with(|s| (s.path.clone(), s.startup_saved, s.saved.clone())) else { return false };
+    let Some((path, startup_was, before, locked)) = with(|s| (s.path.clone(), s.startup_saved, s.saved.clone(), s.locked.clone())) else { return false };
     if let Some(path) = &path {
-        let edits = qlite::settings::edits(&before, &new);
+        // Never the administrator's values: those aren't the user's to write.
+        let edits = qlite::settings::unlocked(qlite::settings::edits(&before, &new), &locked);
         if let Err(e) = super::settings_save::locked(|| qlite::settings::save_edits(path, &edits)) {
             message(main, &format!("qlite couldn't save {}:\n{e}", path.display()));
             return false;
@@ -706,7 +851,7 @@ fn show_page(i: usize) {
         for (n, page) in pages.iter().enumerate() {
             let _ = ShowWindow(*page, if n == i { SW_SHOW } else { SW_HIDE });
         }
-        let _ = RedrawWindow(pages[i.min(3)], None, None, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+        let _ = RedrawWindow(pages[i.min(4)], None, None, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
 }
 
@@ -781,6 +926,18 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 SetBkMode(dc, TRANSPARENT);
                 LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize)
             }
+            WM_CHECKED => {
+                about_checked(*Box::from_raw(lparam.0 as *mut Result<Version, String>));
+                LRESULT(0)
+            }
+            WM_UPDATE_STATUS => {
+                about_status(&Box::from_raw(lparam.0 as *mut String), false);
+                LRESULT(0)
+            }
+            WM_UPDATED => {
+                about_updated(*Box::from_raw(lparam.0 as *mut update::Outcome), hwnd);
+                LRESULT(0)
+            }
             WM_DPICHANGED => {
                 with(|s| s.dpi = (wparam.0 & 0xffff) as u32);
                 let r = &*(lparam.0 as *const RECT);
@@ -793,6 +950,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 theme::title_bar(hwnd, theme::resolve(choice));
                 LRESULT(0)
             }
+            // Not while qlite's files are being replaced.
+            WM_CLOSE if updating() => LRESULT(0),
             WM_CLOSE => {
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)
@@ -807,7 +966,17 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
 }
 
 fn command(hwnd: HWND, id: i32, code: u32) {
+    if updating() && matches!(id, ID_OK | ID_CANCEL | ID_APPLY) {
+        return;
+    }
     match id {
+        ID_CHECKNOW => about_check(),
+        ID_UPDATENOW => about_update(),
+        ID_NOTES => {
+            let url = with(|s| s.about.latest).flatten().map_or_else(|| upd::LATEST_URL.to_string(), Version::release_page);
+            update::open_url(&url);
+        }
+        ID_LICENCES => update::open_url(upd::LICENCES_URL),
         ID_OK => {
             if apply() {
                 unsafe {
@@ -842,7 +1011,9 @@ fn command(hwnd: HWND, id: i32, code: u32) {
         }
         ID_ALL | ID_NONE => {
             for i in 0..TYPE_LABELS.len() as i32 {
-                set_check(ID_TYPE + i, id == ID_ALL);
+                if unsafe { IsWindowEnabled(item(ID_TYPE + i)).as_bool() } {
+                    set_check(ID_TYPE + i, id == ID_ALL);
+                }
             }
             changed();
         }
@@ -859,6 +1030,163 @@ fn command(hwnd: HWND, id: i32, code: u32) {
         _ if code == BN_CLICKED && id != ID_TAB && id >= ID_THEME => changed(),
         _ => {}
     }
+}
+
+fn updating() -> bool {
+    with(|s| s.about.busy == Busy::Updating).unwrap_or(false)
+}
+
+fn show(id: i32, on: bool) {
+    unsafe {
+        let _ = ShowWindow(item(id), if on { SW_SHOW } else { SW_HIDE });
+    }
+}
+
+/// The update status line.
+fn about_status(text: &str, error: bool) {
+    let note = item(ID_UPDSTATUS);
+    set_text(note, text);
+    with(|s| {
+        if let Some(ink) = s.inks.iter_mut().find(|(h, _)| *h == note) {
+            ink.1 = if error { Ink::Error } else { Ink::Note };
+        }
+    });
+    unsafe {
+        let _ = InvalidateRect(note, None, true);
+    }
+}
+
+/// The update buttons, from what the checks and the update have found.
+fn about_refresh() {
+    let Some((latest, busy, packaged, cant, managed)) = with(|s| (s.about.latest, s.about.busy, s.about.packaged, s.about.cant_update, s.about.managed)) else { return };
+    if managed {
+        for id in [ID_CHECKNOW, ID_UPDATENOW, ID_UPDNOTE, ID_UPDCHECK] {
+            show(id, false);
+        }
+        return;
+    }
+    let available = latest.is_some_and(upd::is_newer) && !cant;
+    let idle = busy == Busy::Idle;
+    for id in [ID_CHECKNOW, ID_UPDCHECK] {
+        show(id, !packaged);
+    }
+    show(ID_UPDATENOW, !packaged && available);
+    show(ID_UPDNOTE, !packaged && available);
+    let pending = unapplied();
+    set_text(item(ID_UPDNOTE), if pending { "Apply or cancel your changes first." } else { "Open previews will close." });
+    enable(ID_CHECKNOW, idle);
+    enable(ID_UPDATENOW, idle && !pending);
+    enable(ID_UPDCHECK, busy != Busy::Updating);
+}
+
+/// "Updated from qlite 1.0.0 to 1.1.0."
+fn updated_text(from: Version) -> String {
+    format!("Updated from qlite {from} to {}.", upd::CURRENT)
+}
+
+/// Sets the About tab up when the window opens, checking at once if the setting says to.
+fn about_start(check_on_open: bool, updated_from: Option<Version>) {
+    if managed() {
+        about_status(MANAGED, false);
+        set_text(item(ID_NETNOTE), "Your administrator has turned update checks off, so qlite doesn't use the network.");
+        about_refresh();
+    } else if with(|s| s.about.packaged).unwrap_or(false) {
+        about_status("Updates come from the Microsoft Store.", false);
+        about_refresh();
+    } else if check_on_open {
+        with(|s| s.about.updated_from = updated_from);
+        about_check();
+    } else if let Some(from) = updated_from {
+        about_status(&updated_text(from), false);
+        about_refresh();
+    } else {
+        about_status("Not checked. Press Check now to look for a newer version.", false);
+        about_refresh();
+    }
+}
+
+/// Whether the administrator's file turned update checks off.
+fn managed() -> bool {
+    with(|s| s.about.managed).unwrap_or(false)
+}
+
+fn about_check() {
+    if managed() {
+        return;
+    }
+    let Some(main) = with(|s| {
+        s.about.busy = Busy::Checking;
+        s.main
+    }) else {
+        return;
+    };
+    about_status("Checking for updates...", false);
+    about_refresh();
+    update::spawn_check(main, WM_CHECKED);
+}
+
+fn release_text(v: Version) -> String {
+    v.release_page().trim_start_matches("https://").to_string()
+}
+
+fn about_checked(result: Result<Version, String>) {
+    let (cant, updated) = with(|s| {
+        s.about.busy = Busy::Idle;
+        if let Ok(v) = &result {
+            s.about.latest = Some(*v);
+        }
+        (s.about.cant_update, s.about.updated_from.take())
+    })
+    .unwrap_or((false, None));
+    match result {
+        // Right after an update: say so, as well as what the check found.
+        Ok(v) if !upd::is_newer(v) && updated.is_some() => about_status(&format!("{} You're up to date.", updated_text(updated.unwrap())), false),
+        Err(why) if updated.is_some() => about_status(&format!("{}\nCouldn't check for updates: {why}", updated_text(updated.unwrap())), true),
+        Ok(v) if upd::is_newer(v) && cant => about_status(&format!("qlite {v} is available. Can't update here. Download it from {}", release_text(v)), true),
+        Ok(v) if upd::is_newer(v) => about_status(&format!("qlite {v} is available.\nRelease page: {}", release_text(v)), false),
+        Ok(_) => about_status("You have the latest version.", false),
+        Err(why) => about_status(&format!("Couldn't check for updates: {why}"), true),
+    }
+    about_refresh();
+}
+
+fn about_update() {
+    if managed() {
+        return;
+    }
+    let Some((main, latest)) = with(|s| (s.main, s.about.latest)) else { return };
+    let Some(version) = latest.filter(|v| upd::is_newer(*v)) else { return };
+    with(|s| s.about.busy = Busy::Updating);
+    about_status("Starting the update...", false);
+    about_refresh();
+    // The new Helper starts with the flag this window got from the old one.
+    let debug = qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>());
+    update::spawn_install(main, version, debug, WM_UPDATE_STATUS, WM_UPDATED);
+}
+
+fn about_updated(outcome: update::Outcome, main: HWND) {
+    use update::Outcome::*;
+    let latest = with(|s| s.about.latest).flatten();
+    let (busy, text, error) = match outcome {
+        Restarted => {
+            // The new Helper is up; this window belongs to the old version.
+            unsafe {
+                let _ = DestroyWindow(main);
+            }
+            return;
+        }
+        NoHelper => (Busy::Done, "Updated. The new version starts the next time you run qlite.exe.".to_string(), false),
+        HelperStuck => (Busy::Done, "Updated, but the old qlite didn't close. Choose Exit in its tray menu, then run qlite.exe again.".to_string(), true),
+        CantUpdateHere => {
+            with(|s| s.about.cant_update = true);
+            let from = latest.map_or_else(|| upd::LATEST_URL.trim_start_matches("https://").to_string(), release_text);
+            (Busy::Idle, format!("Can't update here. Download it from {from}"), true)
+        }
+        Failed(why) => (Busy::Idle, format!("The update didn't finish: {why}"), true),
+    };
+    with(|s| s.about.busy = busy);
+    about_status(&text, error);
+    about_refresh();
 }
 
 fn held_mods() -> Modifiers {

@@ -119,6 +119,122 @@ pictures by Windows' own codecs, so keep Windows and `pdfium.dll` up to date. If
 working on a computer whose other software has to load into every program, set `sandbox = false`
 under `[security]` in the settings file.
 
+## Updates and privacy
+
+When the settings window opens, qlite asks github.com for the newest release number (one plain
+request that sends nothing about you or your files) and, if there is a newer one, offers **Update now** on the
+About tab. That is the only network use: previews and the tray never go online. To switch it off,
+untick "Check for updates when Settings opens" on the About tab, or set `check = false` under
+`[updates]` in the settings file. Update now downloads the release zip and its `SHA256SUMS.txt`,
+refuses the zip unless the checksum matches, and replaces only `qlite.exe`, `pdfium.dll` and the two
+text files. It needs a folder you can write to; otherwise the About tab links the release page.
+On a shared host the administrator updates the shared copy instead (see For administrators).
+
+## For administrators
+
+On a shared host (Citrix, RDS) you can install one copy that users can read but not change, start
+it for every user, set some settings for everyone, and update it yourself. Copies that users keep
+in their own folders work as described above, with Update now.
+
+**Install.** Unzip the release into a folder users have only read access to, such as
+`C:\Program Files\qlite` (or a read-only share), and start it for each user from the machine's Run
+key:
+
+    reg add HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v qlite /d "\"C:\Program Files\qlite\qlite.exe\""
+
+Each user then gets their own Helper in their session, with their own settings in
+`%APPDATA%\qlite\settings.toml`. On a copy users can't write to, Update now says it can't update
+here, so you'll usually want the update check off for everyone (below).
+
+**Settings for everyone.** If `%ProgramData%\qlite\settings.toml` exists, qlite reads it in the
+Helper, in every Preview and in the settings window. Any user can create files in `%ProgramData%`,
+so qlite only honours the file when both the `qlite` folder and the file are owned by an
+administrator (Administrators, SYSTEM or TrustedInstaller) and neither is a link. Create the folder
+and the file yourself from an administrator prompt or an elevated editor, and check that ordinary
+users can read them but not change them (`icacls "%ProgramData%\qlite"`); a file or folder made by
+anyone else is ignored (with `--debug`, the log says so). It has the same format as a user's file, and
+any key it sets overrides the user's value; keys it doesn't have stay the user's. For example:
+
+    [updates]
+    check = false
+
+    [security]
+    sandbox = true
+
+In the settings window the controls for these keys are greyed out, and each tab that has one says
+"Some settings are set by your administrator." qlite never writes or creates this file, and never
+writes your values into a user's file. Make sure users can read it (the default permissions of
+`%ProgramData%` usually allow that). A line it can't read is skipped and the rest still apply; the
+`[window]` section is ignored. Changes reach a running Helper when it next starts or the user
+saves in the settings window, and each Preview when it opens.
+
+With `check = false` there, qlite makes no network request at all (the Preview and the Helper
+never did), and the About tab says "Updates are managed by your administrator."
+
+**Updating.** Run this from an administrator command prompt:
+
+    "C:\Program Files\qlite\qlite.exe" --admin-update \\server\share\qlite-0.2.0-win-x64.zip
+
+Download the release zip and its `SHA256SUMS.txt` from the release page into the same folder (local
+or a share). qlite refuses the zip unless `SHA256SUMS.txt` is beside it, lists it and matches.
+Without a zip path, `--admin-update` downloads the newest release from GitHub and checks it the
+way Update now does. Either way it installs into the folder `qlite.exe` is in, prints each step,
+and does not ask for elevation: if the folder isn't writable it says "Can't write to <folder>. Run
+this from an administrator command prompt." and exits with 2.
+
+`qlite.exe` has no console of its own, so cmd.exe doesn't wait for it. To see the whole output and
+the exit code, run it like this:
+
+    start /wait "" "C:\Program Files\qlite\qlite.exe" --admin-update \\server\share\qlite-0.2.0-win-x64.zip
+    echo %errorlevel%
+
+In PowerShell, `(Start-Process -Wait -NoNewWindow -PassThru "C:\Program Files\qlite\qlite.exe" -ArgumentList '--admin-update').ExitCode`
+does the same.
+
+The old version stays as `qlite.exe.old` and `pdfium.dll.old`: exactly one previous version, which
+the next update replaces. qlite deletes no file of yours: an update renames and replaces only its own
+files. It overwrites an existing `.old` only if it is a program (starts with `MZ`), and otherwise
+stops before changing anything; it replaces `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt` only when
+they are qlite's own (or absent) and says so when it leaves one alone. The two program files are
+swapped first and the text files after, so a failed update changes none of them. While an update
+or rollback runs it holds an empty file `qlite-update.lock` in the folder (left there afterwards,
+qlite never deletes it); a second update at the same time stops with "another update is
+running".
+
+Running Helpers move over by themselves. Each one watches the folder `qlite.exe` is in, and when
+it becomes a different file it waits for 2 seconds of quiet and for the user's Previews to close,
+starts the new `qlite.exe`, and exits. Nobody has to sign out. Previews that were open keep running
+from the old files until they close; if one is still open when you update again, the update
+stops with "in use" and you try again in a minute. On a network share that doesn't deliver change
+notifications, Helpers move over the next time they start.
+
+**Rolling back.**
+
+    "C:\Program Files\qlite\qlite.exe" --admin-update --rollback
+
+swaps `qlite.exe.old` and `pdfium.dll.old` back in. The version you rolled back from becomes the
+`.old` one, so running it again returns to it. It refuses if there is no `.old` pair. Helpers
+follow it the same way.
+
+**Exit codes.** 0 done; 1 arguments that don't go together (a zip and `--rollback`); 2 the folder
+isn't writable; 3 the zip or its `SHA256SUMS.txt` is missing, doesn't match or isn't a release;
+4 the download from GitHub failed; 5 the files couldn't be swapped (anything moved was put back) or
+this copy isn't named `qlite.exe`; 6 `--rollback` with no previous version; 7 GitHub's latest release is
+older than this copy, so nothing was installed (with the same version, `--admin-update` says it is
+already up to date and exits 0; to go back on purpose use `--rollback` or a zip of that release).
+
+**Log.** Every `--admin-update` and `--rollback` appends one tab-separated line to
+`%ProgramData%\qlite\update.log` when that folder is already an administrator's (see above) or
+when the update runs elevated and creates it. Otherwise (a non-elevated administrator account, or a
+folder someone else made) it writes `qlite-update.log` beside `qlite.exe` instead, and never
+creates `%ProgramData%\qlite`. A line holds: UTC time, user name,
+`update` or `rollback`, `from -> to` (a rollback's target is just `previous`), the zip path or
+`GitHub`, and `ok` or why not. qlite never removes lines from it.
+
+qlite deletes its `.old` files only after a user's own Update now. An administrator's update
+leaves them for `--rollback`, wherever the Helper runs. Running a Helper elevated on a shared copy
+isn't supported.
+
 ## Building
 
 You can build the same zip yourself, either on GitHub or on your own machine.
