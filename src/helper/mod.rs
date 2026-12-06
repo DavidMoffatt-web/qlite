@@ -44,6 +44,18 @@ pub enum Key {
 /// holding an arrow down only renders the file where it stops.
 pub const SETTLE: Duration = Duration::from_millis(100);
 
+/// How long after the first key-down of an arrow the selection is read: Explorer has moved it
+/// by then. A key being held sends repeats, which fall back to [`SETTLE`], so holding an arrow
+/// down still renders only where it stops (and the first file it passes, once).
+pub const FIRST_SETTLE: Duration = Duration::from_millis(35);
+
+/// How long after a held arrow is let go the selection is read.
+pub const RELEASE_SETTLE: Duration = Duration::from_millis(25);
+
+/// The one extra wait when the first read found the selection where it already was (Explorer
+/// had not moved it yet).
+pub const RECHECK: Duration = Duration::from_millis(40);
+
 /// Modifier keys held when the key went down.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
@@ -158,6 +170,10 @@ pub enum Selection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Key(Key),
+    /// An arrow key repeated: it is being held down.
+    ArrowRepeat,
+    /// A held arrow key was let go.
+    ArrowReleased,
     /// The shell's answer to [`Action::ReadSelection`].
     Selected(Selection),
     /// The Viewer is no longer running: it closed itself, or was ended from outside
@@ -332,6 +348,9 @@ pub struct Helper {
     asked_by: Option<Key>,
     /// The key whose [`Action::Wait`] is outstanding (an arrow or a click), if any.
     settling: Option<Key>,
+    /// The first read after an arrow may still find the old selection once: then it asks again
+    /// after [`RECHECK`].
+    recheck: bool,
     /// The file a Viewer crashed on twice in a row, so no File card was put up for it: the
     /// next Space or selection change says so instead. Cleared then.
     failed: Option<PathBuf>,
@@ -369,14 +388,34 @@ impl Helper {
                 self.failed = None;
                 self.close()
             }
-            Event::Key(key @ (Key::Arrow | Key::Click)) => self.arrow(key),
+            Event::Key(Key::Click) => self.arrow(Key::Click, SETTLE),
+            Event::Key(Key::Arrow) => {
+                self.recheck = true;
+                self.arrow(Key::Arrow, FIRST_SETTLE)
+            }
+            Event::ArrowRepeat => {
+                self.recheck = false;
+                self.arrow(Key::Arrow, SETTLE)
+            }
+            Event::ArrowReleased => {
+                self.recheck = false;
+                self.arrow(Key::Arrow, RELEASE_SETTLE)
+            }
             Event::Settled => self.settled(),
             Event::Selected(sel) => match self.asked_by.take() {
                 Some(Key::Space) => match self.failed.take() {
                     Some(failed) => self.space_after_crash(failed, sel),
                     None => self.space_on(sel),
                 },
-                Some(Key::Arrow) => self.browse_to(sel),
+                Some(Key::Arrow) => {
+                    let unmoved = matches!((&sel, &self.shown), (Selection::One(p), Some(s)) if p == s);
+                    let actions = self.browse_to(sel);
+                    if unmoved && actions.is_empty() && std::mem::take(&mut self.recheck) {
+                        self.settling = Some(Key::Arrow);
+                        return vec![Action::Wait(RECHECK)];
+                    }
+                    actions
+                }
                 Some(Key::Click) => self.clicked_to(sel),
                 _ => vec![],
             },
@@ -483,12 +522,12 @@ impl Helper {
     /// While a Preview is open (or its Viewer just died), an arrow key starts the pause;
     /// otherwise it is Explorer's alone.
     /// A click counts as one too, and is remembered as such until the pause ends.
-    fn arrow(&mut self, key: Key) -> Vec<Action> {
+    fn arrow(&mut self, key: Key, wait: Duration) -> Vec<Action> {
         if self.shown.is_none() && self.failed.is_none() {
             return vec![];
         }
         self.settling = Some(key);
-        vec![Action::Wait(SETTLE)]
+        vec![Action::Wait(wait)]
     }
 
     fn settled(&mut self) -> Vec<Action> {
