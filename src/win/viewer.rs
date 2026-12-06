@@ -78,7 +78,7 @@ const IDM_PIN: usize = 0x0010;
 /// Timer that lets a burst of writes settle before a pinned window reloads.
 const RELOAD_TIMER: usize = 1;
 /// A hidden, lingering live Viewer ends when this fires (see [`handover::LINGER_MS`]).
-const LINGER_TIMER: usize = 2;
+const LINGER_TIMER: usize = 4;
 /// Ticks while a text drag is held past the window's top or bottom edge, scrolling it.
 const AUTOSCROLL_TIMER: usize = 2;
 const AUTOSCROLL_MS: u32 = 30;
