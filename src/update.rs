@@ -81,6 +81,36 @@ pub fn is_newer(latest: Version) -> bool {
     Version::current().is_some_and(|now| latest > now)
 }
 
+/// "Updated from qlite 1.0.0 to 1.1.0."
+pub fn updated_text(from: Version) -> String {
+    format!("Updated from qlite {from} to {CURRENT}.")
+}
+
+/// A release's page without `https://`, for the settings window to show.
+pub fn release_text(v: Version) -> String {
+    v.release_page().trim_start_matches("https://").to_string()
+}
+
+/// The settings window's update line once a check has `found` the latest release (or why
+/// it couldn't), and whether it is an error. `updated_from`: the check runs right after an
+/// update from that version, which the line says first, whatever the check found.
+/// `cant_update`: an update was refused here before (the folder can't be written).
+pub fn checked_text(found: &Result<Version, String>, updated_from: Option<Version>, cant_update: bool) -> (String, bool) {
+    let (text, error) = match found {
+        Ok(v) if is_newer(*v) && cant_update => (format!("qlite {v} is available. Can't update here. Download it from {}", release_text(*v)), true),
+        Ok(v) if is_newer(*v) => (format!("qlite {v} is available.\nRelease page: {}", release_text(*v)), false),
+        Ok(_) if updated_from.is_some() => ("You're up to date.".to_string(), false),
+        Ok(_) => ("You have the latest version.".to_string(), false),
+        Err(why) => (format!("Couldn't check for updates: {why}"), true),
+    };
+    match updated_from {
+        // A failed check goes on a line of its own, below the update's.
+        Some(from) if found.is_err() => (format!("{}\n{text}", updated_text(from)), error),
+        Some(from) => (format!("{} {text}", updated_text(from)), error),
+        None => (text, error),
+    }
+}
+
 /// What `--admin-update` without a zip does with GitHub's latest release `latest`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LatestStep {
@@ -364,6 +394,12 @@ impl FileId {
         } else {
             (self.size, self.written) == (other.size, other.written)
         }
+    }
+
+    /// Whether the file at the path this one was found at is now `now` and no longer this
+    /// one: replaced by another, or gone (renamed aside, the new one not there yet).
+    pub fn replaced_by(&self, now: Option<&FileId>) -> bool {
+        now.is_none_or(|now| !self.same_file(now))
     }
 }
 

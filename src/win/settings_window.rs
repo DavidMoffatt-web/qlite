@@ -1087,11 +1087,6 @@ fn about_refresh() {
     enable(ID_UPDCHECK, busy != Busy::Updating);
 }
 
-/// "Updated from qlite 1.0.0 to 1.1.0."
-fn updated_text(from: Version) -> String {
-    format!("Updated from qlite {from} to {}.", upd::CURRENT)
-}
-
 /// Sets the About tab up when the window opens, checking at once if the setting says to.
 fn about_start(check_on_open: bool, updated_from: Option<Version>) {
     if managed() {
@@ -1105,7 +1100,7 @@ fn about_start(check_on_open: bool, updated_from: Option<Version>) {
         with(|s| s.about.updated_from = updated_from);
         about_check();
     } else if let Some(from) = updated_from {
-        about_status(&updated_text(from), false);
+        about_status(&upd::updated_text(from), false);
         about_refresh();
     } else {
         about_status("Not checked. Press Check now to look for a newer version.", false);
@@ -1133,10 +1128,6 @@ fn about_check() {
     update::spawn_check(main, WM_CHECKED);
 }
 
-fn release_text(v: Version) -> String {
-    v.release_page().trim_start_matches("https://").to_string()
-}
-
 fn about_checked(result: Result<Version, String>) {
     let (cant, updated) = with(|s| {
         s.about.busy = Busy::Idle;
@@ -1146,15 +1137,8 @@ fn about_checked(result: Result<Version, String>) {
         (s.about.cant_update, s.about.updated_from.take())
     })
     .unwrap_or((false, None));
-    match result {
-        // Right after an update: say so, as well as what the check found.
-        Ok(v) if !upd::is_newer(v) && updated.is_some() => about_status(&format!("{} You're up to date.", updated_text(updated.unwrap())), false),
-        Err(why) if updated.is_some() => about_status(&format!("{}\nCouldn't check for updates: {why}", updated_text(updated.unwrap())), true),
-        Ok(v) if upd::is_newer(v) && cant => about_status(&format!("qlite {v} is available. Can't update here. Download it from {}", release_text(v)), true),
-        Ok(v) if upd::is_newer(v) => about_status(&format!("qlite {v} is available.\nRelease page: {}", release_text(v)), false),
-        Ok(_) => about_status("You have the latest version.", false),
-        Err(why) => about_status(&format!("Couldn't check for updates: {why}"), true),
-    }
+    let (text, error) = upd::checked_text(&result, updated, cant);
+    about_status(&text, error);
     about_refresh();
 }
 
@@ -1189,7 +1173,7 @@ fn about_updated(outcome: update::Outcome, main: HWND) {
         Nothing(text) => (Busy::Idle, text, false),
         CantUpdateHere => {
             with(|s| s.about.cant_update = true);
-            let from = latest.map_or_else(|| upd::LATEST_URL.trim_start_matches("https://").to_string(), release_text);
+            let from = latest.map_or_else(|| upd::LATEST_URL.trim_start_matches("https://").to_string(), upd::release_text);
             (Busy::Idle, format!("Can't update here. Download it from {from}"), true)
         }
         Failed(why) => (Busy::Idle, format!("The update didn't finish: {why}"), true),

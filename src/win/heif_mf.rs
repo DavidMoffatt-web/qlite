@@ -26,7 +26,7 @@ use qlite::documents::{
         heif::{Heif, Layout, PictureDecoder},
         yuv::Planes,
     },
-    image::{enlarge, fit_within, Source},
+    image::{enlarge, fit_within, stand_in_size, Source},
     Bitmap, Color, Size,
 };
 
@@ -89,7 +89,8 @@ impl HeifPhoto<'_> {
         Heif::parse(&self.data).is_some_and(|h| planned_commit(&h) > DECODER_MEMORY_CAP)
     }
 
-    /// The photo's embedded thumbnail, enlarged to the size the photo would have been shown at.
+    /// The photo's embedded thumbnail, enlarged to fill the box the photo would have been shown
+    /// in, keeping the thumbnail's own shape.
     pub fn thumbnail(&self, max: Size) -> Result<Bitmap, String> {
         const NONE: &str = "This photo is too large to preview";
         let thumb = Heif::parse_thumbnail(&self.data).ok_or(NONE)?;
@@ -97,7 +98,8 @@ impl HeifPhoto<'_> {
             return Err(NONE.into());
         }
         let small = decode(&thumb, max)?;
-        Ok(enlarge(small, fit_within(self.size, max)))
+        let to = stand_in_size(Size { width: small.width, height: small.height }, fit_within(self.size, max));
+        Ok(enlarge(small, to))
     }
 }
 
