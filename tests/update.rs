@@ -7,6 +7,7 @@ use qlite::update::{
     append_log, digest_for, entry_is_safe, extract, extract_any, install, is_newer, log_line, open_local, pick_entries, resolve_location, rollback, sha256, split_https,
     tag_from_location, utc, verify, version_from_entries, FileId, InstallError, LogEntry, RollbackError, Version,
 };
+use qlite::update;
 use support::{write_zip, TempDir};
 
 fn hex(d: [u8; 32]) -> String {
@@ -531,4 +532,46 @@ fn the_latest_github_release_is_never_a_downgrade() {
     assert_eq!(latest_step(v(0, 9, 9), Some(v(1, 0, 0))), Downgrade);
     assert_eq!(latest_step(v(0, 1, 0), None), Install);
     assert_eq!(qlite::update::exit::DOWNGRADE, 7);
+}
+
+#[test]
+fn the_check_right_after_an_update_still_says_it_updated() {
+    let from = Version(0, 0, 1);
+    let newer = Version(999, 0, 0);
+    let now = Version::current().unwrap();
+    let updated = update::updated_text(from);
+    assert_eq!(updated, format!("Updated from qlite 0.0.1 to {}.", update::CURRENT));
+    // Up to date: one line, as before.
+    assert_eq!(update::checked_text(&Ok(now), Some(from), false), (format!("{updated} You're up to date."), false));
+    // An even newer release: the update is still reported, then the offer.
+    assert_eq!(
+        update::checked_text(&Ok(newer), Some(from), false),
+        (format!("{updated} qlite 999.0.0 is available.\nRelease page: github.com/DavidMoffatt-web/qlite/releases/tag/v999.0.0"), false)
+    );
+    let (text, error) = update::checked_text(&Ok(newer), Some(from), true);
+    assert!(text.starts_with(&format!("{updated} qlite 999.0.0 is available. Can't update here.")) && error, "{text}");
+    // The check failed: the update first, the failure below it.
+    assert_eq!(update::checked_text(&Err("offline".into()), Some(from), false), (format!("{updated}\nCouldn't check for updates: offline"), true));
+}
+
+#[test]
+fn a_check_on_its_own_says_only_what_it_found() {
+    let now = Version::current().unwrap();
+    assert_eq!(update::checked_text(&Ok(now), None, false), ("You have the latest version.".to_string(), false));
+    assert_eq!(update::checked_text(&Ok(Version(0, 0, 1)), None, false), ("You have the latest version.".to_string(), false));
+    assert_eq!(
+        update::checked_text(&Ok(Version(999, 0, 0)), None, false),
+        ("qlite 999.0.0 is available.\nRelease page: github.com/DavidMoffatt-web/qlite/releases/tag/v999.0.0".to_string(), false)
+    );
+    assert_eq!(update::checked_text(&Err("offline".into()), None, false), ("Couldn't check for updates: offline".to_string(), true));
+}
+
+#[test]
+fn qlite_exe_counts_as_replaced_when_it_is_another_file_or_gone() {
+    let started = FileId { serial: 7, index: 42, size: 100, written: 1 };
+    // The same file, even rewritten in place (an index is the identity).
+    assert!(!started.replaced_by(Some(&FileId { size: 200, written: 2, ..started })));
+    // Another file under the name, or none yet (renamed aside before the new one lands).
+    assert!(started.replaced_by(Some(&FileId { index: 43, ..started })));
+    assert!(started.replaced_by(None));
 }

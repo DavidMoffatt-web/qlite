@@ -490,6 +490,16 @@ pub fn fit_within(native: Size, max: Size) -> Size {
     Size { width: px(w), height: px(h) }
 }
 
+/// The size a stand-in picture of `stand_in` size (an embedded thumbnail) is enlarged to so it
+/// fills the `shown` box the real picture would have filled, keeping its own aspect ratio:
+/// a thumbnail shaped differently from its photo is never stretched, only fitted inside.
+pub fn stand_in_size(stand_in: Size, shown: Size) -> Size {
+    let (w, h) = (stand_in.width.max(1) as f64, stand_in.height.max(1) as f64);
+    let scale = (shown.width.max(1) as f64 / w).min(shown.height.max(1) as f64 / h);
+    let px = |v: f64| ((v * scale).round() as i32).max(1);
+    Size { width: px(w), height: px(h) }
+}
+
 /// An opaque picture blown up to `to` (bilinear), for a small stand-in picture shown at the
 /// size the real one would have been. Smaller or equal sizes are returned as they are.
 pub fn enlarge(src: Bitmap, to: Size) -> Bitmap {
@@ -631,6 +641,17 @@ mod tests {
         let row: Vec<u8> = big.bgrx.chunks(4).take(8).map(|p| p[0]).collect();
         assert_eq!((row[0], row[7]), (0, 255));
         assert!(row.windows(2).all(|w| w[0] <= w[1]), "{row:?}");
+    }
+
+    #[test]
+    fn a_stand_in_fills_the_box_without_stretching() {
+        let s = |width, height| Size { width, height };
+        // Same shape as the photo: fills its box exactly.
+        assert_eq!(stand_in_size(s(320, 240), s(1600, 1200)), s(1600, 1200));
+        // A 4:3 thumbnail of a 16:9 photo: as wide as it can be, keeping 4:3.
+        assert_eq!(stand_in_size(s(320, 240), s(1600, 900)), s(1200, 900));
+        // An unturned landscape thumbnail of a portrait photo: fitted, not squeezed.
+        assert_eq!(stand_in_size(s(320, 240), s(900, 1200)), s(900, 675));
     }
 
     #[test]

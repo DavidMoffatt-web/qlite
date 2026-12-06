@@ -4,7 +4,8 @@
 //!
 //! One thread of 64 KB, asleep in `ReadDirectoryChangesW` on the folder qlite.exe is in (as
 //! `watch.rs` does for a pinned file): no polling, no network, nothing to do until something in
-//! that folder is renamed or written under the name `qlite.exe`. Then:
+//! that folder is renamed or written under the name `qlite.exe` (or, once as the watch starts,
+//! if qlite.exe was already replaced while the Helper started up). Then:
 //! 1. wait for the file to settle: its size and time unchanged across 2 s, and a file there at
 //!    all (an update renames the old one aside a moment before the new one takes its name);
 //! 2. check it is a different file from the one this Helper started from, by identity (volume
@@ -92,7 +93,18 @@ fn run(exit: fn(), started: FileId) {
     // The file a restart was tried for and failed, so it isn't tried again.
     let mut failed: Option<FileId> = None;
     let mut buf = [0u32; 256];
+    // Replaced while this Helper started up, before the watch began? Then no change will be
+    // reported for it, so it is looked at once now, without waiting for one.
+    let mut look_now = started.replaced_by(look(&exe).as_ref());
     loop {
+        if std::mem::take(&mut look_now) {
+            if let Some(new) = due(&exe, &started, failed.as_ref()) {
+                if try_restart(&exe, exit, new, &mut failed) {
+                    break;
+                }
+            }
+            continue;
+        }
         let mut bytes = 0u32;
         let read = unsafe { ReadDirectoryChangesW(handle, buf.as_mut_ptr().cast(), (buf.len() * 4) as u32, false, filter, Some(&mut bytes), None, None) };
         if read.is_err() {
@@ -113,21 +125,30 @@ fn run(exit: fn(), started: FileId) {
             continue;
         }
         let Some(new) = due(&exe, &started, failed.as_ref()) else { continue };
-        let tried = if !is_program(&exe) { Err("the new qlite.exe isn't a Windows program".to_string()) } else { restart(&exe) };
-        match tried {
-            Ok(child_pid) => {
-                debug::emit(|| DebugEvent::SelfRestart { child_pid });
-                exit();
-                break;
-            }
-            Err(why) => {
-                debug::emit(|| DebugEvent::SelfRestartFailed { error: &why });
-                failed = Some(new);
-            }
+        if try_restart(&exe, exit, new, &mut failed) {
+            break;
         }
     }
     unsafe {
         let _ = CloseHandle(handle);
+    }
+}
+
+/// Starts the new Helper from `new` (the file now at `exe`) and calls `exit` once it is up.
+/// False, with `new` kept in `failed` so it isn't tried again, if it couldn't be.
+fn try_restart(exe: &Path, exit: fn(), new: FileId, failed: &mut Option<FileId>) -> bool {
+    let tried = if !is_program(exe) { Err("the new qlite.exe isn't a Windows program".to_string()) } else { restart(exe) };
+    match tried {
+        Ok(child_pid) => {
+            debug::emit(|| DebugEvent::SelfRestart { child_pid });
+            exit();
+            true
+        }
+        Err(why) => {
+            debug::emit(|| DebugEvent::SelfRestartFailed { error: &why });
+            *failed = Some(new);
+            false
+        }
     }
 }
 
