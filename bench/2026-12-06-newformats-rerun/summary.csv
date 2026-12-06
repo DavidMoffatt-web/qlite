@@ -1,0 +1,6 @@
+﻿"File","Ext","SizeKB","App","Runs","Settled","PreviewMs","CpuMs","PeakPrivateMB","PeakWorkingSetMB","WindowSize"
+"flux.psd","psd","253","qlite","1","1","72.1","46.9","7.9","34.5","1086x944"
+"NVIDIASans-Regular.woff2","woff2","28","qlite","1","1","40.3","0","5.9","32.8","1086x944"
+"server.log.gz","gz","24","qlite","1","1","61.5","15.6","9.5","36.3","1086x944"
+"skia-sample_1mp.dng","dng","85","qlite","1","1","34.5","15.6","6.8","34","1086x944"
+"test.pfx","pfx","2","qlite","1","1","35.4","15.6","6.9","33","1086x944"
