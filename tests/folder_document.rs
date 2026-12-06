@@ -2,12 +2,13 @@
 
 mod support;
 
-use qlite::documents::{self, folder, Document, FixedMeasure, OpenContext, Viewport};
+use qlite::documents::{self, folder, listing, Document, FixedMeasure, OpenContext, Viewport};
 use std::time::{Duration, SystemTime};
 use support::TempDir;
 
+/// Opens with every phase of the listing run there and then.
 fn open(p: &std::path::Path) -> Box<dyn Document> {
-    documents::open(p, &OpenContext::default())
+    documents::open(p, &OpenContext { spawn: listing::inline, ..OpenContext::default() })
 }
 
 fn texts(doc: &mut Box<dyn Document>, vp: Viewport) -> Vec<String> {
@@ -50,26 +51,13 @@ fn a_huge_folder_shows_500_entries_and_n_more() {
     assert!(visible > 0 && visible < 50, "only visible rows are drawn: {:?}", frame.texts());
 
     let end = vp.scrolled(0, i32::MAX).clamped(frame.extent);
-    let t = footer_when_counted(&mut doc, end);
+    let t = texts(&mut doc, end);
     assert_eq!(t.last().map(String::as_str), Some("and 703 more"), "{t:?}");
 
     let all = texts(&mut doc, Viewport::new(600, 1_000_000));
     let names: Vec<&String> = all.iter().filter(|s| s.ends_with(".txt")).collect();
     assert_eq!(names.len(), 500);
     assert!(names.windows(2).all(|w| w[0] < w[1]), "sorted by name");
-}
-
-/// The texts at `vp` once the entries past the cap have been counted.
-fn footer_when_counted(doc: &mut Box<dyn Document>, vp: Viewport) -> Vec<String> {
-    let start = std::time::Instant::now();
-    loop {
-        let t = texts(doc, vp);
-        let counting = t.last().is_some_and(|s| s.ends_with("+ more"));
-        if !counting || start.elapsed() > Duration::from_secs(10) {
-            return t;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
 }
 
 /// A folder that never ends: if the first view read every entry, it would never return.
@@ -81,7 +69,7 @@ fn endless() -> impl Iterator<Item = folder::Entry> + Send + 'static {
 fn the_first_view_of_a_huge_folder_reads_only_the_first_500_entries() {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut doc = folder::from_entries(endless());
+        let mut doc = folder::from_entries(endless(), &OpenContext::default());
         let vp = Viewport::new(600, 400);
         let extent = doc.view(&vp, &FixedMeasure).extent;
         let _ = tx.send(texts(&mut doc, vp.scrolled(0, i32::MAX).clamped(extent)));
@@ -101,7 +89,7 @@ fn a_folder_of_exactly_500_has_no_more_line() {
     }
     let mut doc = open(dir.path());
     let extent = doc.view(&Viewport::new(600, 400), &FixedMeasure).extent;
-    let t = footer_when_counted(&mut doc, Viewport::new(600, 400).scrolled(0, i32::MAX).clamped(extent));
+    let t = texts(&mut doc, Viewport::new(600, 400).scrolled(0, i32::MAX).clamped(extent));
     assert_eq!(t.iter().filter(|s| s.as_str() == "f0499").count(), 1, "{t:?}");
     assert!(!t.iter().any(|s| s.contains("more")), "{t:?}");
 }

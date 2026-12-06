@@ -109,9 +109,14 @@ pub fn open_text(path: &Path, ctx: &OpenContext) -> Result<TextDocument, String>
     let file = File::open(path).map_err(|e| e.to_string())?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
     // Mapping an empty file fails on some platforms; an empty file has nothing to map.
-    let mut map = if len == 0 { None } else { Some(crate::documents::map_file(&file, ctx).map_err(|e| e.to_string())?) };
+    let map = if len == 0 { None } else { Some(crate::documents::map_file(&file, ctx).map_err(|e| e.to_string())?) };
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    let syntax = Syntax::for_extension(&ext);
+    Ok(from_bytes(map, &ext))
+}
+
+/// Text already in memory (decompressed out of a .gz), coloured by the extension `ext`.
+pub fn from_bytes(mut map: Option<FileBytes>, ext: &str) -> TextDocument {
+    let syntax = Syntax::for_extension(ext);
     let (mut encoding, mut start) = Encoding::detect(map.as_deref().unwrap_or(&[]));
     if let Some(pretty) = map.as_deref().and_then(|m| pretty(syntax, encoding, &m[start..])) {
         map = Some(pretty);
@@ -119,7 +124,7 @@ pub fn open_text(path: &Path, ctx: &OpenContext) -> Result<TextDocument, String>
     }
     let lines = Lines { encoding, start, wrap: Wrap { width: 0, advance: 1 } };
     let len = map.as_deref().map_or(0, <[u8]>::len);
-    Ok(TextDocument { map, syntax, index: RowIndex::new(lines, start, len, MAX_ROWS) })
+    TextDocument { map, syntax, index: RowIndex::new(lines, start, len, MAX_ROWS) }
 }
 
 /// A minified JSON or XML file, small enough, reformatted into memory of its own.

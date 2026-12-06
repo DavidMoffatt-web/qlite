@@ -45,6 +45,7 @@ pub mod font;
 pub mod grid;
 pub mod icon;
 pub mod image;
+pub mod listing;
 pub mod mail;
 pub mod markdown;
 pub mod media;
@@ -222,11 +223,15 @@ pub struct OpenContext {
     /// Show a file of a type no format claims as text if its start looks like text (the
     /// `text` type's switch).
     pub sniff_text: bool,
+    /// How a document starts work it does off the UI thread (a listing's reading and
+    /// counting): [`listing::on_a_thread`], or [`listing::inline`] in tests, so every phase
+    /// has finished when the first view returns.
+    pub spawn: listing::Spawn,
 }
 
 impl Default for OpenContext {
     fn default() -> Self {
-        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, markdown: true, svg: true, copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, sniff_text: true }
+        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, markdown: true, svg: true, copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, sniff_text: true, spawn: listing::on_a_thread }
     }
 }
 

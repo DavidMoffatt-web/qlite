@@ -7,7 +7,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use super::{stream::Skip, Entry};
+use super::{listing, stream::Skip, End, Entry};
 
 const BLOCK: u64 = 512;
 /// Longest long-name or pax record read; a bigger one is skipped.
@@ -48,7 +48,8 @@ fn padded(size: u64) -> u64 {
 
 pub struct Entries<R: Skip> {
     r: R,
-    done: bool,
+    /// Set once the walk stops: how it ended.
+    end: Option<End>,
     /// Set by a GNU long-name record or a pax header, for the entry that follows.
     long_name: Option<String>,
     pax_size: Option<u64>,
@@ -57,7 +58,7 @@ pub struct Entries<R: Skip> {
 
 impl<R: Skip> Entries<R> {
     pub fn new(r: R) -> Entries<R> {
-        Entries { r, done: false, long_name: None, pax_size: None, pax_mtime: None }
+        Entries { r, end: None, long_name: None, pax_size: None, pax_mtime: None }
     }
 
     /// The data of a metadata record, or `None` (and skipped) if too big.
@@ -93,12 +94,24 @@ impl<R: Skip> Entries<R> {
         }
     }
 
-    fn step(&mut self) -> io::Result<Option<Entry>> {
+    /// The next file, or how the tar ended.
+    fn step(&mut self) -> Result<Entry, End> {
+        self.entry().unwrap_or(Err(End::Damaged))
+    }
+
+    fn entry(&mut self) -> io::Result<Result<Entry, End>> {
         loop {
             let mut h = [0u8; 512];
-            self.r.read_exact(&mut h)?;
+            let got = fill(&mut self.r, &mut h)?;
+            if got == 0 {
+                return Ok(Err(End::Complete)); // no end blocks, but nothing cut short either
+            }
+            if got < h.len() {
+                return Ok(Err(End::Damaged));
+            }
             if !is_header(&h) {
-                return Ok(None); // the end blocks, or damage: stop here
+                // Two zero blocks end a tar (one is enough here); anything else is damage.
+                return Ok(Err(if h.iter().all(|&c| c == 0) { End::Complete } else { End::Damaged }));
             }
             let size = octal(&h[124..136]).unwrap_or(0);
             let typ = h[156];
@@ -139,7 +152,7 @@ impl<R: Skip> Entries<R> {
                 continue; // folders show in their files' paths, like a zip's
             }
             let name = name.trim_start_matches("./").to_string();
-            return Ok(Some(Entry {
+            return Ok(Ok(Entry {
                 name,
                 is_dir: false,
                 size: has_data.then_some(size),
@@ -150,19 +163,39 @@ impl<R: Skip> Entries<R> {
     }
 }
 
+/// Reads as much of `buf` as there is, returning how much.
+fn fill(r: &mut impl io::Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut got = 0;
+    while got < buf.len() {
+        match r.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(got)
+}
+
 impl<R: Skip> Iterator for Entries<R> {
     type Item = Entry;
 
     fn next(&mut self) -> Option<Entry> {
-        if self.done {
+        if self.end.is_some() {
             return None;
         }
         match self.step() {
-            Ok(Some(e)) => Some(e),
-            _ => {
-                self.done = true;
+            Ok(e) => Some(e),
+            Err(end) => {
+                self.end = Some(end);
                 None
             }
         }
+    }
+}
+
+impl<R: Skip + Send> listing::Entries for Entries<R> {
+    fn end(&self) -> End {
+        self.end.unwrap_or(End::Complete)
     }
 }

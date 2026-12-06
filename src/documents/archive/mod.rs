@@ -21,7 +21,7 @@ use std::{fs::File, path::Path};
 use crate::documents::FileBytes;
 
 use super::{
-    folder::{self, Entry},
+    listing::{self, Cost, End, Entry, Whole},
     platform::{self, CivilTime},
     Document, Format, OpenContext,
 };
@@ -97,10 +97,10 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     // SAFETY: read-only map; a file truncated under us faults like any other read error would.
     let map = crate::documents::map_file(&file, ctx).map_err(|e| format!("This archive can't be read: {e}"))?;
     match kind_of(&map) {
-        Some(Kind::Zip) => Ok(folder::listing(Entries::new(map)?, "zip", "This zip file is empty")),
-        Some(Kind::SevenZ) => Ok(folder::listing(sevenz::entries(&map)?.into_iter(), "7z", EMPTY)),
-        Some(Kind::Rar) => Ok(folder::listing(rar::Entries::new(map)?, "rar", EMPTY)),
-        Some(Kind::Tar) => Ok(folder::listing(tar::Entries::new(stream::MapReader::new(map.into())), "tar", EMPTY)),
+        Some(Kind::Zip) => Ok(listing::new(Entries::new(map)?, Cost::Cheap, "zip", "This zip file is empty", ctx)),
+        Some(Kind::SevenZ) => Ok(listing::new(Whole(sevenz::entries(&map)?.into_iter()), Cost::Cheap, "7z", EMPTY, ctx)),
+        Some(Kind::Rar) => Ok(listing::new(rar::Entries::new(map)?, Cost::Cheap, "rar", EMPTY, ctx)),
+        Some(Kind::Tar) => Ok(listing::new(tar::Entries::new(stream::MapReader::new(map.into())), Cost::Cheap, "tar", EMPTY, ctx)),
         Some(k @ (Kind::Gzip | Kind::Xz | Kind::Bzip2)) => stream::open(map, k, path, ctx),
         None => Err("This isn't an archive qlite can list, or it is damaged".to_string()),
     }
@@ -198,6 +198,17 @@ fn zip64_size(extra: &[u8]) -> Option<u64> {
         i += 4 + len;
     }
     None
+}
+
+/// The directory ends where its size says; a record that breaks off before that is damage.
+impl listing::Entries for Entries {
+    fn end(&self) -> End {
+        if self.pos >= self.end {
+            End::Complete
+        } else {
+            End::Damaged
+        }
+    }
 }
 
 impl Iterator for Entries {
