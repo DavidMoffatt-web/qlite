@@ -621,8 +621,22 @@ impl Log for Win32 {
     }
 }
 
+/// An arrow the Helper was told about is down, and whether it then repeated (was held).
+static ARROW_HELD: AtomicBool = AtomicBool::new(false);
+static ARROW_REPEATED: AtomicBool = AtomicBool::new(false);
+
 extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
+        // A held arrow, let go: the Preview follows where it stopped. A tap sends nothing here.
+        if code >= 0 && matches!(wparam.0 as u32, WM_KEYUP | WM_SYSKEYUP) {
+            let k = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            if matches!(VIRTUAL_KEY(k.vkCode as u16), VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT)
+                && ARROW_HELD.swap(false, Ordering::Relaxed)
+                && ARROW_REPEATED.swap(false, Ordering::Relaxed)
+            {
+                post(Event::ArrowReleased);
+            }
+        }
         // Alt held turns a key press into WM_SYSKEYDOWN, so an Alt+ preview key comes as one.
         if code >= 0 && matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
             let k = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
@@ -656,7 +670,12 @@ extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESU
                         focus: Some(KeyFocus { check, foreground: &fg, focus: &focused, modifier: mods.any() }),
                     });
                     if check == HookCheck::Wanted {
-                        post(Event::Key(key));
+                        if key == Key::Arrow && ARROW_HELD.swap(true, Ordering::Relaxed) {
+                            ARROW_REPEATED.store(true, Ordering::Relaxed);
+                            post(Event::ArrowRepeat);
+                        } else {
+                            post(Event::Key(key));
+                        }
                         if keep_from_app(key, preview_key.is_plain_space(), SPACE_TO_APP.load(Ordering::Relaxed), focus) {
                             return LRESULT(1);
                         }

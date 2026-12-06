@@ -108,10 +108,10 @@ mod settings {
 
     #[test]
     fn arrowing_onto_a_switched_off_type_keeps_the_preview_on_the_last_file() {
-        use qlite::helper::{Key, SETTLE};
+        use qlite::helper::{Key, FIRST_SETTLE};
         let mut h = with("[types]\nsheet = false\n");
         let arrow = |h: &mut Helper, name: &str| {
-            assert_eq!(h.handle(Event::Key(Key::Arrow)), vec![Action::Wait(SETTLE)]);
+            assert_eq!(h.handle(Event::Key(Key::Arrow)), vec![Action::Wait(FIRST_SETTLE)]);
             assert_eq!(h.handle(Event::Settled), vec![Action::ReadSelection]);
             h.handle(Event::Selected(Selection::One(file(name))))
         };
@@ -361,7 +361,7 @@ fn an_unpinned_window_is_the_preview_again_and_keeps_its_file() {
     h.handle(Event::PreviewPinned);
     assert_eq!(h.handle(Event::PreviewUnpinned(file("a.pdf"))), vec![Action::Adopt]);
     // It follows the selection again, and Space on its own file closes it.
-    assert_eq!(h.handle(Event::Key(Key::Arrow)), vec![Action::Wait(qlite::helper::SETTLE)]);
+    assert_eq!(h.handle(Event::Key(Key::Arrow)), vec![Action::Wait(qlite::helper::FIRST_SETTLE)]);
     assert_eq!(space(&mut h, Selection::One(file("a.pdf"))), vec![Action::Close]);
 }
 

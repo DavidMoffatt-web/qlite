@@ -12,7 +12,7 @@ use qlite::handover::ViewerExit;
 use qlite::helper::runtime::{
     Apply, Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake, HANDOVER_GIVE_UP,
 };
-use qlite::helper::{Event, Key, PinCheck, Selection, SETTLE};
+use qlite::helper::{Event, Key, PinCheck, Selection, FIRST_SETTLE, SETTLE};
 
 fn file(name: &str) -> PathBuf {
     PathBuf::from(format!("C:\\Users\\u\\Documents\\{name}"))
@@ -31,6 +31,8 @@ enum Viewer {
 enum Step {
     Wake(Wake),
     Key(Key),
+    /// An arrow key repeating (held down).
+    Repeat,
     /// The shell's answer to the next selection read.
     Selection(Selection),
     /// The Viewer's state changes (a Viewer finishes starting, say).
@@ -103,6 +105,7 @@ impl Inbox for Fake {
                 Some(Step::Viewer(v)) => self.viewer = v,
                 Some(Step::Selection(s)) => self.selection = s,
                 Some(Step::Key(k)) => return Wake::Event(Event::Key(k)),
+                Some(Step::Repeat) => return Wake::Event(Event::ArrowRepeat),
                 Some(Step::Wake(Wake::Timeout)) => {
                     self.now = deadline.expect("a timeout with no deadline: the runtime would never wake");
                     return Wake::Timeout;
@@ -254,14 +257,15 @@ fn the_preview_follows_an_arrow_once_the_selection_settles() {
     let mut s = script([space_on("a.pdf")]);
     s.extend([
         Step::Key(Key::Arrow),
-        Step::Key(Key::Arrow), // held: the second restarts the pause
+        Step::Repeat, // held: the repeat restarts the pause, longer
         Step::Selection(Selection::One(file("c.pdf"))),
         Step::Wake(Wake::Timeout),
     ]);
     let f = run(Viewer::Open, s);
     assert_eq!(f.calls, vec![Call::HandOver(file("a.pdf")), Call::HandOver(file("c.pdf"))]);
-    let settle = WaitCall { deadline: Some(SETTLE), ready: false };
-    assert_eq!(f.waits, vec![IDLE, IDLE, settle, settle, IDLE]);
+    let first = WaitCall { deadline: Some(FIRST_SETTLE), ready: false };
+    let held = WaitCall { deadline: Some(SETTLE), ready: false };
+    assert_eq!(f.waits, vec![IDLE, IDLE, first, held, IDLE]);
 }
 
 #[test]
