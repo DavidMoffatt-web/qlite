@@ -1,0 +1,55 @@
+# Security and privacy
+
+## Files you don't trust
+
+A preview reads the file, so qlite is careful with what a file can ask of it.
+
+- It never fetches anything from the network, and never follows a link to another computer or
+  drive. A Markdown picture is shown only when its link is relative to the file.
+- It never deletes your files.
+- Each preview may use at most 1 GB of memory (1.5 GB for the separate process that decodes HEIC
+  photos). A file made to use more ends that preview, and the next Space says it couldn't be
+  previewed.
+
+## The preview sandbox
+
+Each preview runs in a sandbox it sets up before it opens the file. It can read your files but
+can't create, change or delete them, can't load add-in DLLs or run code from data, and can't read
+the clipboard. Windows enforces this, so it holds even if a file manages to take over the program
+reading it.
+
+What the sandbox does not stop is reading. PDFs are read by pdfium and pictures by Windows' own
+codecs, so keep Windows and `pdfium.dll` up to date.
+
+If previews stop working on a computer whose other software has to load into every program (some
+remote-desktop add-ins do), set `sandbox = false` under `[security]` in the
+[settings file](settings.md).
+
+## The update check
+
+When the settings window opens, qlite asks github.com for the newest release number: one plain
+request that sends nothing about you or your files. That is the only time qlite uses the network.
+Previews and the tray never go online.
+
+If there is a newer release, the About tab offers **Update now**. It downloads the release zip and
+its `SHA256SUMS.txt`, refuses the zip unless the checksum matches, and replaces only `qlite.exe`,
+`pdfium.dll` and the two text files. It needs a folder you can write to; otherwise the About tab
+links the release page.
+
+To switch the check off, untick **Check for updates when Settings opens** on the About tab, or set:
+
+```toml
+[updates]
+check = false
+```
+
+**Check now** on the About tab still works when it is off. On a shared host the administrator can
+turn it off for everyone and update the shared copy instead; see
+[Installing on a shared host](shared-host.md).
+
+## What qlite keeps on your computer
+
+- Settings in `%APPDATA%\qlite\settings.toml`, or next to `qlite.exe` when
+  [portable](settings.md#portable).
+- A small working folder for previews in `%LOCALAPPDATA%\qlite`.
+- A startup entry in the registry, only if you tick **Start with Windows**.
