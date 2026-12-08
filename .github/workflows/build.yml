@@ -48,9 +48,12 @@ jobs:
           [ "v$ver" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $ver"; exit 1; }
 
       - name: Install Rust and the MinGW cross toolchain
+        # A stuck Ubuntu mirror once hung this step on a release tag; fail fast instead.
+        timeout-minutes: 10
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+          apt_opts="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          sudo apt-get $apt_opts update
+          sudo apt-get $apt_opts install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
           rustup toolchain install "$RUST" --profile minimal --target "$TARGET"
 
       - name: Build
