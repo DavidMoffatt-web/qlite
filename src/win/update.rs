@@ -273,16 +273,32 @@ unsafe fn get(api: &Api, session: &Handle, url: &str, cap: usize, deadline: Inst
 }
 
 /// The newest published version: the tag in the redirect `releases/latest` answers with. One
-/// plain request; the redirect is not followed and no page or API is read.
+/// plain request; the redirect is not followed and no page or API is read. A newer release
+/// whose zip or `SHA256SUMS.txt` isn't attached yet counts as not there: the running version
+/// is the latest until it is (two more requests, again without following the redirects).
 pub fn latest_version() -> Result<Version, String> {
     let api = api()?;
     unsafe {
         let session = session(api)?;
-        let reply = get(api, &session, update::LATEST_URL, 0, Instant::now() + Duration::from_secs(30))?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let reply = get(api, &session, update::LATEST_URL, 0, deadline)?;
         if !(300..400).contains(&reply.status) {
             return Err(format!("GitHub answered {} where a redirect was expected", reply.status));
         }
-        reply.location.as_deref().and_then(update::tag_from_location).ok_or_else(|| "GitHub names no release yet".to_string())
+        let latest = reply.location.as_deref().and_then(update::tag_from_location).ok_or_else(|| "GitHub names no release yet".to_string())?;
+        if !update::is_newer(latest) {
+            return Ok(latest);
+        }
+        for name in update::needed_assets(latest) {
+            let url = latest.asset_url(&name);
+            let status = get(api, &session, &url, 0, deadline)?.status;
+            match update::asset_present(status) {
+                Some(true) => {}
+                Some(false) => return Version::current().ok_or_else(|| "the running version is unreadable".to_string()),
+                None => return Err(format!("GitHub answered {status} for {url}")),
+            }
+        }
+        Ok(latest)
     }
 }
 
