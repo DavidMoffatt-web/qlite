@@ -20,7 +20,7 @@ use windows::{
         Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS, HANDLE, HLOCAL},
         Security::{
             Authorization::{ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT},
-            GetTokenInformation, TokenElevation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_ELEVATION, TOKEN_QUERY,
+            GetTokenInformation, TokenElevation, TokenUser, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
         },
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     },
@@ -97,6 +97,27 @@ pub fn admin_folder() -> (Option<PathBuf>, FolderState) {
 /// update log is appended to only then.
 pub fn file_ok(path: &Path) -> bool {
     look(path).is_none_or(|(owner, reparse)| Seen { owner: owner.as_deref(), reparse }.trusted())
+}
+
+/// This process's user as a string SID (`S-1-5-21-...`).
+pub fn user_sid() -> Option<String> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        // TOKEN_USER and the SID it points to, which follows it: well under 256 bytes.
+        let mut buf = [0u64; 32];
+        let mut len = 0u32;
+        let got = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr().cast::<c_void>()), std::mem::size_of_val(&buf) as u32, &mut len);
+        let _ = CloseHandle(token);
+        got.ok()?;
+        let user = &*buf.as_ptr().cast::<TOKEN_USER>();
+        let mut text = PWSTR::null();
+        let sid = ConvertSidToStringSidW(user.User.Sid, &mut text).ok().and_then(|()| text.to_string().ok());
+        if !text.is_null() {
+            let _ = LocalFree(HLOCAL(text.0.cast()));
+        }
+        sid
+    }
 }
 
 /// Whether this process runs elevated (an administrator's token with its full rights).

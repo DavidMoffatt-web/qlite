@@ -98,7 +98,7 @@ Installing for many users on Citrix or RDS? Follow [Installing on a shared host]
 
 - [Settings](docs/settings.md): the settings window and file, preview key, theme, portable mode
 - [Installing on a shared host](docs/shared-host.md): Program Files copy, settings for everyone, admin updates and rollback
-- [Other file managers](docs/file-managers.md): Everything, File Pilot, One Commander, Total Commander and others
+- [Other file managers](docs/file-managers.md): Everything, File Pilot, One Commander, RustyFiles, Arke, Total Commander and others
 - [Security and privacy](docs/security-and-privacy.md): the sandbox, memory limits, the update check
 - [Privacy policy](PRIVACY.md): what qlite stores and sends (nothing about you)
 - [Building from source](docs/building.md): on GitHub or Linux/WSL, and measuring it yourself

@@ -26,11 +26,21 @@ pub enum FileManager {
     FilePilot,
     /// One Commander.
     OneCommander,
+    /// Apps that hand the file to QuickLook over its pipe themselves (RustyFiles, Arke): no
+    /// window to watch, the Helper answers on QuickLook's pipe ([`crate::quicklook_pipe`]).
+    QuickLookApps,
 }
 
 /// Every kind, in the order the settings window lists the opt-in ones.
-pub const ALL: &[FileManager] =
-    &[FileManager::Explorer, FileManager::Desktop, FileManager::FileDialog, FileManager::Everything, FileManager::FilePilot, FileManager::OneCommander];
+pub const ALL: &[FileManager] = &[
+    FileManager::Explorer,
+    FileManager::Desktop,
+    FileManager::FileDialog,
+    FileManager::Everything,
+    FileManager::FilePilot,
+    FileManager::OneCommander,
+    FileManager::QuickLookApps,
+];
 
 /// How the Helper finds out which file is selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +55,9 @@ pub enum Read {
     /// Press the app's copy-path keys (Ctrl+Shift+C) and read the clipboard, then put the
     /// user's clipboard back ([`parse_copied`]). Borrows the clipboard, so Space only.
     CopyPathKeys,
+    /// Nothing to read: the app sends the file to QuickLook's pipe itself, on its own Space
+    /// and as its selection moves. The keyboard hook never acts for it.
+    QuickLookPipe,
 }
 
 /// How [`focus_on`] tells the items view from the rest of the window.
@@ -149,6 +162,14 @@ pub const fn spec(m: FileManager) -> Spec {
             note: "The same way as File Pilot. Space only; the arrows don't follow.",
             exes: &["OneCommander.exe"],
             ..COPY_PATH_APP
+        },
+        FileManager::QuickLookApps => Spec {
+            setting: Some("quicklook_apps"),
+            name: "RustyFiles and Arke",
+            label: "RustyFiles, Arke (apps that send files to QuickLook)",
+            note: "qlite answers in QuickLook's place: turn on the app's QuickLook option, and quit QuickLook.",
+            read: Read::QuickLookPipe,
+            ..SHELL_VIEW
         },
     }
 }

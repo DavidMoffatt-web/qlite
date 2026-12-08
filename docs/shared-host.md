@@ -68,6 +68,7 @@ sandbox = true       # users can't turn the preview lock-down off
 everything = false   # experimental file manager support stays off
 filepilot = false
 onecommander = false
+quicklook_apps = false
 
 [media]
 autoplay = false     # video decodes on the shared CPU, so it waits for a click

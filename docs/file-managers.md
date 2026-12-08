@@ -3,7 +3,7 @@
 qlite works in Explorer, on the desktop and in Open/Save dialogs with nothing to set up. This page
 covers the other file managers it can work with, and how to set each one up.
 
-All of this is **experimental**. Everything, File Pilot and One Commander each stay off until you
+All of this is **experimental**. Everything, File Pilot, One Commander and the QuickLook apps each stay off until you
 turn them on in the settings file. Turning one on also turns on debug mode, so there's a log at
 `%LOCALAPPDATA%\qlite\qlite-debug.log` if something misbehaves. The log lists the names of the
 files you previewed, so check it before you share it. If something goes wrong, please
@@ -21,6 +21,7 @@ next to `qlite.exe` if you run it portable), where the file managers live under 
 everything = false
 filepilot = false
 onecommander = false
+quicklook_apps = false
 space_to_app = false
 ```
 
@@ -33,6 +34,7 @@ the tray menu and start qlite again.
 | Everything (voidtools) | `everything = true` | yes | yes | no |
 | File Pilot | `filepilot = true` | yes | no | briefly |
 | One Commander | `onecommander = true` | yes | no | briefly |
+| RustyFiles, Arke | `quicklook_apps = true`, plus a setting in the app | yes | yes | no |
 | Others with custom commands | a button or key you add | your key | no | no |
 
 ## Everything (voidtools)
@@ -69,6 +71,40 @@ clipboard back as it was. Things to know:
 
 This works the same way as File Pilot: One Commander's copy-path keys are also Ctrl+Shift+C, and
 the same notes apply. One Commander's own Space preview is held back while qlite uses Space.
+
+## RustyFiles and Arke (apps that send files to QuickLook)
+
+RustyFiles and Arke can hand the selected file to QuickLook themselves, over QuickLook's pipe.
+With this switch on, qlite listens on that pipe in QuickLook's place, so they reach qlite
+instead. The app reads its own selection, so qlite never touches the keyboard or the clipboard
+there, and the preview follows the arrow keys and clicks.
+
+1. Quit QuickLook if it runs (only one program can own the pipe), and keep it from starting
+   with Windows.
+2. Tick "RustyFiles, Arke" under Settings > File managers (or set `quicklook_apps = true` under
+   `[apps]` and restart qlite).
+3. Set up the app as below. Then press Space on a file to open the preview, and Space again to
+   close it.
+
+**RustyFiles:** turn on Settings > DirectLook > **Space opens QuickLook**. You can turn
+DirectLook itself off on the same page.
+
+**Arke:** open Settings > Integration > Programs and fill in two boxes. Replace the path with
+where your `qlite.exe` is.
+
+- **Preview program for Space:**
+  ```
+  pipe:\\.\pipe\QuickLook.App.Pipe.{sid} QuickLook.App.PipeMessages.Toggle|{file} || "C:\Tools\qlite\qlite.exe" --toggle {file}
+  ```
+- **Message on selection change:**
+  ```
+  QuickLook.App.PipeMessages.Switch|{file}
+  ```
+
+The part after `||` is used when qlite isn't listening on the pipe (the switch is off, or qlite
+isn't running): Arke then starts `qlite.exe --toggle` itself, which works too but doesn't follow
+the arrow keys. If you only want that, `"C:\Tools\qlite\qlite.exe" --toggle {file}` on its own
+works as the preview program, with no switch in qlite.
 
 ## Space in File Pilot and One Commander
 
