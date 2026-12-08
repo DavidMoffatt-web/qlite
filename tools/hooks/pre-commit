@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Runs the tests and the Windows type-check before every commit.
+# Turn it on once per clone: git config core.hooksPath tools/hooks
+# Skip it for one commit (docs only, say) with: git commit --no-verify
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+echo "pre-commit: cargo test" >&2
+cargo test -q >/dev/null
+
+target=x86_64-pc-windows-gnu
+if [ "$(uname -s)" = Linux ]; then
+  # Cross-checking from Linux: the target's std is small, and windres only matters for a build.
+  rustup target list --installed | grep -qx "$target" || rustup target add "$target" >&2
+  export WINDRES=/bin/true
+fi
+echo "pre-commit: cargo wincheck" >&2
+cargo wincheck -q
