@@ -81,6 +81,23 @@ pub fn is_newer(latest: Version) -> bool {
     Version::current().is_some_and(|now| latest > now)
 }
 
+/// The files a release must have before it is offered. The public build attaches them a few
+/// minutes after the release is published, and until then Update now would find nothing.
+pub fn needed_assets(v: Version) -> [String; 2] {
+    [v.zip_name(), "SHA256SUMS.txt".to_string()]
+}
+
+/// Whether a release file is there, from the status its download address answers with when the
+/// redirect isn't followed: GitHub sends a file it has on to its asset host and answers 404 for
+/// one it hasn't. None: any other answer, which says neither.
+pub fn asset_present(status: u32) -> Option<bool> {
+    match status {
+        301 | 302 | 303 | 307 | 308 => Some(true),
+        404 => Some(false),
+        _ => None,
+    }
+}
+
 /// "Updated from qlite 1.0.0 to 1.1.0."
 pub fn updated_text(from: Version) -> String {
     format!("Updated from qlite {from} to {CURRENT}.")

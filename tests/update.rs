@@ -4,7 +4,7 @@
 mod support;
 
 use qlite::update::{
-    append_log, digest_for, entry_is_safe, extract, extract_any, install, is_newer, log_line, open_local, pick_entries, resolve_location, rollback, sha256, split_https,
+    append_log, asset_present, needed_assets, digest_for, entry_is_safe, extract, extract_any, install, is_newer, log_line, open_local, pick_entries, resolve_location, rollback, sha256, split_https,
     tag_from_location, utc, verify, version_from_entries, FileId, InstallError, LogEntry, RollbackError, Version,
 };
 use qlite::update;
@@ -574,4 +574,15 @@ fn qlite_exe_counts_as_replaced_when_it_is_another_file_or_gone() {
     // Another file under the name, or none yet (renamed aside before the new one lands).
     assert!(started.replaced_by(Some(&FileId { index: 43, ..started })));
     assert!(started.replaced_by(None));
+}
+
+#[test]
+fn a_release_is_offered_only_once_its_zip_and_checksums_are_attached() {
+    assert_eq!(needed_assets(v(0, 1, 7)), ["qlite-0.1.7-win-x64.zip".to_string(), "SHA256SUMS.txt".to_string()]);
+    // GitHub redirects a release file it has to its asset host, and answers 404 for one that
+    // the publish job hasn't attached yet.
+    assert_eq!(asset_present(302), Some(true));
+    assert_eq!(asset_present(404), Some(false));
+    assert_eq!(asset_present(200), None);
+    assert_eq!(asset_present(503), None);
 }
