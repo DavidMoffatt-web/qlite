@@ -1,0 +1,231 @@
+//! The Win32 side of [`qlite::quicklook_pipe`]: with `[apps] quicklook_apps` on, the Helper
+//! answers on QuickLook's pipe, so apps that hand their selected file to QuickLook (RustyFiles,
+//! Arke) reach qlite instead.
+//!
+//! One thread, started only while the switch is on, waits in `ConnectNamedPipe`: nothing runs
+//! while no app writes. A listening instance is always there (the next is made before a
+//! connection is read), and each connection is read on its own short-lived thread, so a client
+//! that never finishes holds up nobody else. Its lines become [`Event::Pipe`]s for the Helper's
+//! worker. The pipe is created as the first instance of its name, so if QuickLook (or anything
+//! else) holds it already, qlite leaves it to them, logs why once, and tries again every few
+//! seconds, taking it once QuickLook quits. Remote clients are refused, and the pipe's default
+//! security lets only processes running as this user (and administrators) write to it.
+
+use std::{
+    fs::File,
+    io::Read,
+    os::windows::io::FromRawHandle,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        OnceLock,
+    },
+    time::Duration,
+};
+
+use qlite::debug::Event as DebugEvent;
+use qlite::helper::Event;
+use qlite::quicklook_pipe::{parse_all, pipe_name, MAX_BYTES};
+use windows::{
+    core::HSTRING,
+    Win32::{
+        Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE},
+        Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND},
+        System::Pipes::{
+            ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        },
+    },
+};
+
+use super::{debug, trust};
+
+/// Whether the switch is on now.
+static WANTED: AtomicBool = AtomicBool::new(false);
+/// Whether the listening thread is alive.
+static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Where the messages go (the Helper's inbox).
+static POST: OnceLock<fn(Event)> = OnceLock::new();
+
+/// Listens while `on`, else stops listening. Called at start and whenever the settings change.
+pub fn enable(on: bool, post: fn(Event)) {
+    let _ = POST.set(post);
+    WANTED.store(on, Ordering::SeqCst);
+    if on {
+        if !RUNNING.swap(true, Ordering::SeqCst) {
+            std::thread::spawn(listen);
+        }
+    } else if RUNNING.load(Ordering::SeqCst) {
+        // The thread waits for a client: be one, so it wakes, sees the switch off and ends.
+        std::thread::spawn(poke);
+    }
+}
+
+fn name() -> Option<&'static str> {
+    static NAME: OnceLock<Option<String>> = OnceLock::new();
+    NAME.get_or_init(|| trust::user_sid().map(|sid| pipe_name(&sid))).as_deref()
+}
+
+fn poke() {
+    let Some(name) = name() else { return };
+    // A listening instance is always there while the thread serves; a busy moment is retried.
+    for _ in 0..25 {
+        if !RUNNING.load(Ordering::SeqCst) || WANTED.load(Ordering::SeqCst) {
+            return;
+        }
+        if std::fs::OpenOptions::new().write(true).open(name).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Why [`serve`] stopped.
+enum Stop {
+    /// Switched off.
+    Off,
+    /// Someone else holds the pipe (QuickLook, or another qlite): try again later.
+    Taken(String),
+    /// It can never work (no SID to name the pipe after).
+    Never(String),
+}
+
+/// How long to wait before trying for a pipe someone else holds, so qlite takes it once
+/// QuickLook quits.
+const RETRY: Duration = Duration::from_secs(5);
+
+fn listen() {
+    let mut logged_taken = false;
+    loop {
+        match serve() {
+            Stop::Off => {}
+            Stop::Never(error) => {
+                debug::emit(|| DebugEvent::PipeFailed { error: &error });
+                RUNNING.store(false, Ordering::SeqCst);
+                return;
+            }
+            Stop::Taken(error) => {
+                // Logged once per stretch, then retried quietly while the switch stays on.
+                if !logged_taken {
+                    debug::emit(|| DebugEvent::PipeFailed { error: &error });
+                    logged_taken = true;
+                }
+                if wait_while_on(RETRY) {
+                    continue;
+                }
+            }
+        }
+        RUNNING.store(false, Ordering::SeqCst);
+        // Switched back on as this thread was leaving: carry on, unless another thread has.
+        if !WANTED.load(Ordering::SeqCst) || RUNNING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        logged_taken = false;
+    }
+}
+
+/// Sleeps up to `total`, in short steps; false as soon as the switch goes off.
+fn wait_while_on(total: Duration) -> bool {
+    let step = Duration::from_millis(250);
+    let mut waited = Duration::ZERO;
+    while waited < total {
+        if !WANTED.load(Ordering::SeqCst) {
+            return false;
+        }
+        std::thread::sleep(step);
+        waited += step;
+    }
+    WANTED.load(Ordering::SeqCst)
+}
+
+/// A new listening instance of the pipe. The first is created as the first instance of its
+/// name, so a pipe someone else made is left to them.
+fn instance(wide: &HSTRING, first: bool) -> Result<HANDLE, windows::core::Error> {
+    let mut mode = PIPE_ACCESS_INBOUND;
+    if first {
+        mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+    }
+    let pipe = unsafe {
+        CreateNamedPipeW(
+            wide,
+            mode,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_UNLIMITED_INSTANCES,
+            0,
+            4096,
+            0,
+            None,
+        )
+    };
+    if pipe.is_invalid() || pipe == INVALID_HANDLE_VALUE {
+        Err(windows::core::Error::from_win32())
+    } else {
+        Ok(pipe)
+    }
+}
+
+/// Connections being read now. Each has its own short-lived thread, so a client that connects
+/// and never finishes holds up only itself; past this many, new ones are closed unread.
+static READERS: AtomicUsize = AtomicUsize::new(0);
+const MAX_READERS: usize = 4;
+
+/// Serves connections while the switch is on. A listening instance is always there: the next
+/// one is made before the connected one is handed to its reader.
+fn serve() -> Stop {
+    let Some(name) = name() else { return Stop::Never("no user SID for the pipe's name".into()) };
+    let wide = HSTRING::from(name);
+    let mut next = match instance(&wide, true) {
+        Ok(pipe) => pipe,
+        Err(error) => return Stop::Taken(format!("{name} is taken (QuickLook running?): {error}")),
+    };
+    debug::emit(|| DebugEvent::PipeListening);
+    loop {
+        let connected = match unsafe { ConnectNamedPipe(next, None) } {
+            Ok(()) => true,
+            Err(e) => e.code() == ERROR_PIPE_CONNECTED.to_hresult(),
+        };
+        if !WANTED.load(Ordering::SeqCst) {
+            unsafe {
+                let _ = CloseHandle(next);
+            }
+            return Stop::Off;
+        }
+        let conn = next;
+        next = match instance(&wide, false) {
+            Ok(pipe) => pipe,
+            Err(error) => {
+                unsafe {
+                    let _ = CloseHandle(conn);
+                }
+                return Stop::Taken(format!("{name}: no new instance: {error}"));
+            }
+        };
+        if !connected || READERS.fetch_add(1, Ordering::SeqCst) >= MAX_READERS {
+            if connected {
+                READERS.fetch_sub(1, Ordering::SeqCst);
+            }
+            unsafe {
+                let _ = CloseHandle(conn);
+            }
+            continue;
+        }
+        let raw = conn.0 as isize;
+        std::thread::spawn(move || {
+            read(raw);
+            READERS.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+}
+
+/// Reads one connection to its end (the client closing it) and posts its messages.
+fn read(raw: isize) {
+    // Closing the File closes the pipe, which ends the connection.
+    let mut file = unsafe { File::from_raw_handle(raw as *mut std::ffi::c_void) };
+    let mut bytes = Vec::new();
+    // One byte past the limit tells a flood from a full-sized message.
+    let _ = (&mut file).take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes);
+    drop(file);
+    if let Some(post) = POST.get() {
+        for message in parse_all(&bytes) {
+            post(Event::Pipe(message));
+        }
+    }
+}

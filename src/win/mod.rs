@@ -17,6 +17,7 @@ mod paint;
 mod photo_child;
 mod placement;
 mod platform;
+mod quicklook_pipe;
 mod sandbox;
 mod self_watch;
 mod settings_save;

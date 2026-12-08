@@ -106,6 +106,11 @@ everything = false
 filepilot = false
 # One Commander, the same way (its copy-path keys are also Ctrl+Shift+C).
 onecommander = false
+# RustyFiles, Arke and other apps that send the selected file to QuickLook themselves: qlite
+# answers on QuickLook's pipe in its place. Turn on the app's QuickLook option (RustyFiles:
+# Settings > DirectLook > "Space opens QuickLook"); the preview follows the selection. Quit
+# QuickLook first, or it keeps the pipe.
+quicklook_apps = false
 # Whether Space also reaches File Pilot or One Commander after qlite opens or closes a
 # preview there. Off, so their own Space actions (File Pilot's side panel, One Commander's
 # preview) don't open alongside qlite's; turn on to keep them.

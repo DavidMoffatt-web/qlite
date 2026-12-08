@@ -15,6 +15,7 @@ use std::{
 use crate::documents::{theme::Choice, ViewMode};
 use crate::file_managers::{focus_on, spec, FileManager, FocusOn};
 use crate::hotkey::Hotkey;
+use crate::quicklook_pipe::Message as PipeMessage;
 use crate::settings::{Change, HookKeys, Loaded, Settings, VIEWS};
 
 pub mod runtime;
@@ -203,6 +204,9 @@ pub enum Event {
     /// A Viewer asked for this change in the settings file
     /// ([`crate::handover::SAVE_SETTING`]).
     SaveSetting(Change),
+    /// An app sent this on QuickLook's pipe ([`crate::quicklook_pipe`], `[apps] quicklook_apps`):
+    /// Toggle is that app's Space, Switch its selection moving.
+    Pipe(PipeMessage),
 }
 
 /// What [`Action::RaisePinned`] found among the pinned windows.
@@ -481,6 +485,7 @@ impl Helper {
                 }
                 _ => vec![Action::SaveSetting(change)],
             },
+            Event::Pipe(message) => self.piped(message),
             Event::PinnedChecked(check) => {
                 self.pins_open = check.any_open;
                 match self.pending_space.take() {
@@ -491,6 +496,26 @@ impl Helper {
                     }
                     None => vec![],
                 }
+            }
+        }
+    }
+
+    /// A message from QuickLook's pipe: the app read its own selection, so the file is taken as
+    /// the one selected, as Space and the arrows would have found it in Explorer.
+    fn piped(&mut self, message: PipeMessage) -> Vec<Action> {
+        self.settling = None;
+        // A selection the app read itself: any read still outstanding is stale now.
+        self.asked_by = None;
+        match message {
+            PipeMessage::Toggle(_) if self.paused => vec![],
+            PipeMessage::Toggle(path) => match self.failed.take() {
+                Some(failed) => self.space_after_crash(failed, Selection::One(path)),
+                None => self.space_on(Selection::One(path)),
+            },
+            PipeMessage::Switch(path) => self.browse_to(Selection::One(path)),
+            PipeMessage::Close => {
+                self.failed = None;
+                self.close()
             }
         }
     }

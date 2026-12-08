@@ -663,3 +663,60 @@ mod reload {
         );
     }
 }
+
+/// QuickLook's pipe (`[apps] quicklook_apps`): RustyFiles and Arke send their own selection.
+mod quicklook_pipe {
+    use super::*;
+    use qlite::quicklook_pipe::Message;
+    use qlite::helper::TrayCommand;
+
+    fn toggle(h: &mut Helper, name: &str) -> Vec<Action> {
+        h.handle(Event::Pipe(Message::Toggle(file(name))))
+    }
+
+    fn switch(h: &mut Helper, name: &str) -> Vec<Action> {
+        h.handle(Event::Pipe(Message::Switch(file(name))))
+    }
+
+    #[test]
+    fn toggle_opens_moves_and_closes_like_space() {
+        let mut h = Helper::new();
+        assert_eq!(toggle(&mut h, "a.pdf"), vec![Action::Show(file("a.pdf"))]);
+        assert_eq!(toggle(&mut h, "b.pdf"), vec![Action::Show(file("b.pdf"))]);
+        assert_eq!(toggle(&mut h, "b.pdf"), vec![Action::Close]);
+    }
+
+    #[test]
+    fn switch_follows_only_while_a_preview_is_open() {
+        let mut h = Helper::new();
+        assert_eq!(switch(&mut h, "a.pdf"), vec![]);
+        toggle(&mut h, "a.pdf");
+        assert_eq!(switch(&mut h, "a.pdf"), vec![]);
+        assert_eq!(switch(&mut h, "b.pdf"), vec![Action::Show(file("b.pdf"))]);
+        h.handle(Event::ViewerGone);
+        assert_eq!(switch(&mut h, "c.pdf"), vec![]);
+    }
+
+    #[test]
+    fn close_closes_an_open_preview() {
+        let mut h = Helper::new();
+        assert_eq!(h.handle(Event::Pipe(Message::Close)), vec![]);
+        toggle(&mut h, "a.pdf");
+        assert_eq!(h.handle(Event::Pipe(Message::Close)), vec![Action::Close]);
+    }
+
+    #[test]
+    fn paused_toggle_opens_nothing() {
+        let mut h = Helper::new();
+        h.handle(Event::Tray(TrayCommand::Pause));
+        assert_eq!(toggle(&mut h, "a.pdf"), vec![]);
+    }
+
+    #[test]
+    fn a_pipe_message_makes_an_outstanding_space_read_stale() {
+        let mut h = Helper::new();
+        assert_eq!(h.handle(Event::Key(Key::Space)), vec![Action::ReadSelection]);
+        toggle(&mut h, "a.pdf");
+        assert_eq!(h.handle(Event::Selected(Selection::One(file("b.pdf")))), vec![]);
+    }
+}

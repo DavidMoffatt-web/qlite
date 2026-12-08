@@ -32,7 +32,7 @@ use qlite::handover::{
     VIEWER_MUTEX,
 };
 use qlite::helper::runtime::{Apply, Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
-use qlite::file_managers::{spec, Read};
+use qlite::file_managers::{spec, FileManager, Read};
 use qlite::helper::{hook_check, keep_from_app, Event, HookCheck, Key, Modifiers, PinCheck, Selection, TrayCommand, HELPER_MUTEX};
 use qlite::hotkey::Hotkey;
 use windows::{
@@ -51,7 +51,7 @@ use windows::{
     },
 };
 
-use super::{copy_path, debug, file_managers, instance as win_instance, self_watch, tray};
+use super::{copy_path, debug, file_managers, instance as win_instance, quicklook_pipe, self_watch, tray};
 
 /// The inbox's sending end: the hook thread and the tray post here.
 static TX: OnceLock<mpsc::Sender<Event>> = OnceLock::new();
@@ -79,6 +79,7 @@ fn apply_hook_settings(k: &qlite::settings::HookKeys) {
     PREVIEW_KEY.store(k.preview_key.pack(), Ordering::Relaxed);
     SPACE_TO_APP.store(k.space_to_app, Ordering::Relaxed);
     file_managers::enable(k.apps);
+    quicklook_pipe::enable(k.apps.on(FileManager::QuickLookApps), post);
 }
 
 /// The settings window saved: read the file again, off the hook thread (a slow profile
@@ -810,6 +811,8 @@ fn selection() -> Selection {
                 let Some(&owner) = PIN_WINDOW.get() else { return Selection::Unknown };
                 copy_path::selection(HWND(owner as *mut _))
             }
+            // No window of these apps is ever found (they have no classes or exes).
+            Read::QuickLookPipe => Selection::Unknown,
         }
     }
 }

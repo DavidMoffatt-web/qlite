@@ -17,6 +17,7 @@ pub mod hotkey;
 pub mod photo_pipe;
 pub mod placement;
 pub mod preview;
+pub mod quicklook_pipe;
 pub mod settings;
 pub mod shown;
 pub mod update;

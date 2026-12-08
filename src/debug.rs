@@ -121,6 +121,10 @@ pub enum Event<'a> {
     /// The preview key the Helper's hook listens for, as the settings file writes it.
     PreviewKey { name: &'a str },
     HookFailed { error: &'a dyn Display },
+    /// The Helper answers on QuickLook's pipe (`[apps] quicklook_apps`).
+    PipeListening,
+    /// It couldn't, or stopped (QuickLook holds the pipe, say); the text says why.
+    PipeFailed { error: &'a dyn Display },
     /// The shell's answer to a selection lookup.
     Selection { selection: &'a Selection, lookup_ms: f64 },
     /// The Viewer the Helper watches has exited, the moment it did; `code` is `None` when
@@ -215,6 +219,8 @@ impl Event<'_> {
             Event::AdminSettingsIgnored { .. } => "admin_settings_ignored",
             Event::PreviewKey { .. } => "preview_key",
             Event::HookFailed { .. } => "hook_failed",
+            Event::PipeListening => "pipe_listening",
+            Event::PipeFailed { .. } => "pipe_failed",
             Event::Selection { .. } => "selection",
             Event::ViewerExit { .. } => "viewer_exit",
             Event::ViewerStuck { .. } => "viewer_stuck",
@@ -279,7 +285,7 @@ impl Event<'_> {
                     .int("monitors", monitors.into())
                     .str("exe", exe);
             }
-            Event::Heartbeat | Event::HookInstalled | Event::InboxEventFailed | Event::RestartGaveUp => {}
+            Event::Heartbeat | Event::HookInstalled | Event::PipeListening | Event::InboxEventFailed | Event::RestartGaveUp => {}
             Event::SelfRestart { child_pid } => {
                 w.int("child_pid", child_pid.into());
             }
@@ -361,7 +367,7 @@ impl Event<'_> {
             Event::Action { action } => {
                 w.debug("action", action);
             }
-            Event::HookFailed { error } | Event::ViewerSpawnError { error } => {
+            Event::HookFailed { error } | Event::PipeFailed { error } | Event::ViewerSpawnError { error } => {
                 w.display("error", error);
             }
             Event::Selection { selection, lookup_ms } => {

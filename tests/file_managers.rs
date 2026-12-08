@@ -63,9 +63,12 @@ fn switches_only_matter_for_opt_in_apps() {
 #[test]
 fn every_opt_in_app_has_a_settings_key_and_a_label() {
     let opt_in: Vec<_> = ALL.iter().filter(|m| spec(**m).setting.is_some()).collect();
-    assert_eq!(opt_in, [&FileManager::Everything, &FileManager::FilePilot, &FileManager::OneCommander]);
+    assert_eq!(
+        opt_in,
+        [&FileManager::Everything, &FileManager::FilePilot, &FileManager::OneCommander, &FileManager::QuickLookApps]
+    );
     let keys: Vec<_> = opt_in.iter().map(|m| spec(**m).setting.unwrap()).collect();
-    assert_eq!(keys, ["everything", "filepilot", "onecommander"], "the settings file's keys stay as they were");
+    assert_eq!(keys, ["everything", "filepilot", "onecommander", "quicklook_apps"], "the settings file's keys stay as they were");
     for m in opt_in {
         assert!(!spec(*m).label.is_empty() && !spec(*m).note.is_empty(), "{m:?}");
         assert_eq!(FileManager::from_setting(spec(*m).setting.unwrap()), Some(*m));
@@ -82,6 +85,19 @@ fn each_kind_reads_its_selection_its_own_way() {
     assert_eq!(spec(FileManager::Everything).read, Read::WindowText);
     assert_eq!(spec(FileManager::FilePilot).read, Read::CopyPathKeys);
     assert_eq!(spec(FileManager::OneCommander).read, Read::CopyPathKeys);
+    assert_eq!(spec(FileManager::QuickLookApps).read, Read::QuickLookPipe);
+}
+
+#[test]
+fn quicklook_apps_have_no_window_the_hook_could_act_in() {
+    let all = on(&[FileManager::QuickLookApps]);
+    for class in ["ArkeWindow", "", "CabinetWClass"] {
+        assert_ne!(by_class(class, all), Some(FileManager::QuickLookApps), "{class}");
+    }
+    for exe in ["arke.exe", "rustyfiles.exe", ""] {
+        assert_eq!(by_exe(exe, all), None, "{exe}");
+    }
+    assert!(!all.any_copy_path(), "no exe lookups on the hook for it");
 }
 
 #[test]
