@@ -42,6 +42,8 @@ use super::{debug, trust};
 static WANTED: AtomicBool = AtomicBool::new(false);
 /// Whether the listening thread is alive.
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Whether qlite holds the pipe now (not while it waits for QuickLook to let go of it).
+static HOLDING: AtomicBool = AtomicBool::new(false);
 /// Where the messages go (the Helper's inbox).
 static POST: OnceLock<fn(Event)> = OnceLock::new();
 
@@ -53,8 +55,10 @@ pub fn enable(on: bool, post: fn(Event)) {
         if !RUNNING.swap(true, Ordering::SeqCst) {
             std::thread::spawn(listen);
         }
-    } else if RUNNING.load(Ordering::SeqCst) {
+    } else if HOLDING.load(Ordering::SeqCst) {
         // The thread waits for a client: be one, so it wakes, sees the switch off and ends.
+        // While someone else holds the pipe, connecting would reach them instead; the
+        // thread's retry wait sees the switch go off by itself.
         std::thread::spawn(poke);
     }
 }
@@ -68,7 +72,7 @@ fn poke() {
     let Some(name) = name() else { return };
     // A listening instance is always there while the thread serves; a busy moment is retried.
     for _ in 0..25 {
-        if !RUNNING.load(Ordering::SeqCst) || WANTED.load(Ordering::SeqCst) {
+        if !HOLDING.load(Ordering::SeqCst) || WANTED.load(Ordering::SeqCst) {
             return;
         }
         if std::fs::OpenOptions::new().write(true).open(name).is_ok() {
@@ -95,7 +99,9 @@ const RETRY: Duration = Duration::from_secs(5);
 fn listen() {
     let mut logged_taken = false;
     loop {
-        match serve() {
+        let stop = serve();
+        HOLDING.store(false, Ordering::SeqCst);
+        match stop {
             Stop::Off => {}
             Stop::Never(error) => {
                 debug::emit(|| DebugEvent::PipeFailed { error: &error });
@@ -176,6 +182,15 @@ fn serve() -> Stop {
         Ok(pipe) => pipe,
         Err(error) => return Stop::Taken(format!("{name} is taken (QuickLook running?): {error}")),
     };
+    // Set before the switch is read again: switching off reads HOLDING after clearing
+    // WANTED, so either it pokes or this sees the switch off.
+    HOLDING.store(true, Ordering::SeqCst);
+    if !WANTED.load(Ordering::SeqCst) {
+        unsafe {
+            let _ = CloseHandle(next);
+        }
+        return Stop::Off;
+    }
     debug::emit(|| DebugEvent::PipeListening);
     loop {
         let connected = match unsafe { ConnectNamedPipe(next, None) } {

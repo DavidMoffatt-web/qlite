@@ -14,7 +14,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-use std::{borrow::Cow, path::Path};
+use std::path::Path;
 
 use qlite::{
     documents::{image::Source, Bitmap, Color, Size},
@@ -22,7 +22,7 @@ use qlite::{
 };
 
 use super::{
-    heif_mf::{self, HeifPhoto},
+    heif_mf::{self, HeifPhoto, PhotoBytes},
     wic,
 };
 
@@ -40,8 +40,8 @@ pub fn serve(input: &PhotoInput) {
             // HEVC straight through Media Foundation first (far less memory), WIC if that
             // can't open it or fails to decode it.
             let data = match photo {
-                Photo::File(path) => small_file(path).map(Cow::Owned),
-                Photo::Bytes(bytes) => Some(Cow::Borrowed(bytes)),
+                Photo::File(path) => mapped_file(path).map(PhotoBytes::Mapped),
+                Photo::Bytes(bytes) => Some(PhotoBytes::Borrowed(bytes)),
             };
             let wic = move || -> Result<wic::Image<'_>, String> {
                 match photo {
@@ -58,10 +58,17 @@ pub fn serve(input: &PhotoInput) {
     );
 }
 
-/// A file's bytes, if it is small enough to read whole (any real photo is).
-fn small_file(path: &Path) -> Option<Vec<u8>> {
+/// A file mapped, if it is no bigger than any real photo. Mapped rather than read, so the
+/// photo's bytes are Windows' file cache, not a second copy in this process's memory.
+fn mapped_file(path: &Path) -> Option<memmap2::Mmap> {
     const MAX: u64 = 256 * 1024 * 1024;
-    (std::fs::metadata(path).ok()?.len() <= MAX).then(|| std::fs::read(path).ok()).flatten()
+    let file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len == 0 || len > MAX {
+        return None;
+    }
+    // SAFETY: the file may change under the map; the parser treats the bytes as untrusted.
+    unsafe { memmap2::Mmap::map(&file) }.ok()
 }
 
 /// The direct HEVC decode, with WIC to fall back on if it fails.

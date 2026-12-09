@@ -105,8 +105,8 @@ pub fn open_source(path: &Path) -> Result<Box<dyn Source>, String> {
     if len > MAX_FILE {
         return Err("This icon file is too large to preview".to_string());
     }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let (bytes, size) = best_picture(&bytes).ok_or("This icon file has no pictures in it")?;
+    let best = super::with_file_bytes(path, best_picture).map_err(|e| e.to_string())?;
+    let (bytes, size) = best.ok_or("This icon file has no pictures in it")?;
     Ok(Box::new(Encoded { bytes, size }))
 }
 

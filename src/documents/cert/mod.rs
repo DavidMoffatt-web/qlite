@@ -184,7 +184,7 @@ fn pfx(c: &mut Cards, t: &Tlv, now: &CivilTime) -> usize {
     // Many stores are "protected" by an empty password: Windows opens those, certificates only.
     let mut open_blank = false;
     if locked > 0 {
-        if let Some(ders) = (super::platform::get().pfx_certificates)(t.raw) {
+        if let Some(ders) = blank_password_certificates(t.raw) {
             certs = ders.iter().filter_map(|d| read(d)).filter_map(|(x, _)| x509::parse(&x)).take(x509::MAX_CERTS).collect();
             (locked, open_blank) = (0, true);
         }
@@ -224,6 +224,30 @@ fn pfx(c: &mut Cards, t: &Tlv, now: &CivilTime) -> usize {
         cert_card(c, cert, Some((i, n)), now);
     }
     1 + n
+}
+
+/// The certificates Windows opens from a store with an empty password, remembered for the
+/// last few stores asked about: a theme change parses the file again on the UI thread, and
+/// the import (password stretching included) needn't run twice for the same bytes.
+fn blank_password_certificates(pfx: &[u8]) -> Option<Vec<Vec<u8>>> {
+    use std::hash::{Hash, Hasher};
+    type Remembered = Vec<((u64, usize), Option<Vec<Vec<u8>>>)>;
+    static LAST: std::sync::Mutex<Remembered> = std::sync::Mutex::new(Vec::new());
+    const KEEP: usize = 4;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    pfx.hash(&mut h);
+    let key = (h.finish(), pfx.len());
+    if let Some((_, ders)) = LAST.lock().ok().and_then(|last| last.iter().find(|(k, _)| *k == key).cloned()) {
+        return ders;
+    }
+    let ders = (super::platform::get().pfx_certificates)(pfx);
+    if let Ok(mut last) = LAST.lock() {
+        if last.len() == KEEP {
+            last.remove(0);
+        }
+        last.push((key, ders.clone()));
+    }
+    ders
 }
 
 /// A safe bag's friendly name attribute.

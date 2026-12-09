@@ -40,9 +40,8 @@ impl Svg {
         if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > MAX_BYTES {
             return Err("This drawing is too large to preview".to_string());
         }
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         let dir = path.parent().map(Path::to_path_buf);
-        Self::from_bytes(&bytes, dir)
+        super::with_file_bytes(path, |bytes| Self::from_bytes(bytes, dir)).map_err(|e| e.to_string())?
     }
 
     /// Parses a drawing; `dir` is where pictures it links by relative path are looked for.

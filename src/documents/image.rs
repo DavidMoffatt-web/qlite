@@ -448,9 +448,10 @@ pub fn vector_size(natural: Size) -> Size {
 /// Largest WMF or EMF file read for a preview.
 const MAX_METAFILE: u64 = 64 * 1024 * 1024;
 
-/// A WMF or EMF file, drawn by Windows (GDI+) at whatever size is shown.
+/// A WMF or EMF file, drawn by Windows (GDI+) at whatever size is shown. The file is mapped
+/// for each drawing rather than kept in memory (up to [`MAX_METAFILE`]) for the preview's life.
 pub struct MetafileSource {
-    bytes: Vec<u8>,
+    path: std::path::PathBuf,
     size: Size,
 }
 
@@ -459,9 +460,9 @@ impl MetafileSource {
         if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > MAX_METAFILE {
             return Err("This drawing is too large to preview".to_string());
         }
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        let natural = metafile_size(&bytes).ok_or("This is not a WMF or EMF drawing")?;
-        Ok(MetafileSource { size: vector_size(natural), bytes })
+        let natural = super::with_file_bytes(path, metafile_size).map_err(|e| e.to_string())?;
+        let natural = natural.ok_or("This is not a WMF or EMF drawing")?;
+        Ok(MetafileSource { size: vector_size(natural), path: path.to_path_buf() })
     }
 }
 
@@ -476,7 +477,8 @@ impl Source for MetafileSource {
     }
 
     fn render_page(&mut self, _index: usize, full: Size, src: Rect, bg: Color) -> Result<Bitmap, String> {
-        let b = (super::platform::get().draw_metafile)(&self.bytes, full, src)?;
+        let draw = |bytes: &[u8]| (super::platform::get().draw_metafile)(bytes, full, src);
+        let b = super::with_file_bytes(&self.path, draw).map_err(|e| e.to_string())??;
         Ok(composite(b.width, b.height, b.bgrx, bg))
     }
 }

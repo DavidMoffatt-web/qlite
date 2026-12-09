@@ -10,7 +10,6 @@
 //! are ever held. Anything this can't do (no HEVC decoder installed, a codec
 //! error, 4:4:4) falls back to WIC, which also gives the "install the extensions" message.
 
-use std::borrow::Cow;
 
 use windows::{
     core::Interface,
@@ -51,15 +50,31 @@ fn planned_commit(heif: &Heif) -> usize {
     48 * 1024 * 1024 + picture * 21 / 2
 }
 
+/// A photo's bytes: handed over (the Viewer piped them in), or the file mapped.
+pub enum PhotoBytes<'a> {
+    Borrowed(&'a [u8]),
+    Mapped(memmap2::Mmap),
+}
+
+impl std::ops::Deref for PhotoBytes<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            PhotoBytes::Borrowed(b) => b,
+            PhotoBytes::Mapped(m) => m,
+        }
+    }
+}
+
 /// A HEIC opened for decoding by [`HevcDecoder`]: the file's bytes and its parsed shape.
 pub struct HeifPhoto<'a> {
-    data: Cow<'a, [u8]>,
+    data: PhotoBytes<'a>,
     size: Size,
 }
 
 impl<'a> HeifPhoto<'a> {
     /// `None` if this isn't a HEIC this path can decode (WIC gets it instead).
-    pub fn open(data: Cow<'a, [u8]>) -> Option<Self> {
+    pub fn open(data: PhotoBytes<'a>) -> Option<Self> {
         let heif = Heif::parse(&data)?;
         if heif.chroma_format > 1 || heif.bit_depth > 10 || !HevcDecoder::installed() {
             return None;

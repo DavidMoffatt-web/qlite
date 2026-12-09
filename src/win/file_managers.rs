@@ -2,7 +2,7 @@
 //! where its focus is, and the selection read the ways that need no shell (Everything's
 //! hidden window, the copy-path keys). The shell and dialog reads live in `helper.rs`.
 
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 
 use qlite::file_managers::{by_class, by_exe, window_text_path, ExeCache, FileManager, Switches};
 use qlite::helper::{Focus, Selection};
@@ -22,7 +22,7 @@ use super::copy_path;
 
 /// The `[apps]` switches ([`Switches::bits`]), set when the Helper starts and whenever the
 /// settings change.
-static SWITCHES: AtomicU8 = AtomicU8::new(0);
+static SWITCHES: AtomicU16 = AtomicU16::new(0);
 /// The last process looked up by exe name ([`ExeCache::bits`]): the hook asks on every key
 /// it cares about, and the foreground app rarely changes between presses.
 static EXE_CACHE: AtomicU64 = AtomicU64::new(0);
