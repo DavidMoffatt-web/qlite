@@ -647,3 +647,52 @@ fn the_admin_file_is_honoured_only_when_its_folder_and_it_are_an_administrators(
     assert!(!admin_file_trusted(admin, seen(Some("S-1-5-32-544"), true)), "a file that is a link");
     assert!(!admin_file_trusted(seen(None, false), admin), "an owner that couldn't be read");
 }
+
+#[test]
+fn admin_lock_takes_whole_sections_from_the_admin_and_the_defaults() {
+    let user = "[types]\npdf = false\ncsv = false\n[apps]\neverything = true\nspace_to_app = true\n[sheet]\nmax_rows = 100\n";
+    let admin = "[admin]\nlock = [\"types\", \"Apps\", \"window\", \"nonsense\"]   # IT\n[types]\ncsv = false\n";
+    let (s, locked) = merged(user, admin);
+    let defaults = Settings::default();
+    assert!(s.type_enabled("pdf"), "the user's pdf = false gives way to the default");
+    assert!(!s.type_enabled("csv"), "the admin's own value still wins");
+    assert_eq!((s.apps, s.space_to_app), (defaults.apps, defaults.space_to_app), "[apps] back to the defaults");
+    assert_eq!(s.max_rows, 100, "a section that isn't locked stays the user's");
+    for t in qlite::settings::TYPES {
+        assert!(locked.contains(&("types", *t)), "{t}");
+    }
+    assert!(locked.contains(&("apps", "space_to_app")) && locked.contains(&("apps", "everything")));
+    assert!(!locked.iter().any(|(sec, _)| *sec == "sheet" || *sec == "window"));
+    assert_eq!(locked.iter().filter(|k| **k == ("types", "csv")).count(), 1, "listed once");
+    // One name without brackets works too; lock outside [admin] means nothing.
+    assert_eq!(qlite::settings::admin_locks("[admin]\nlock = \"sheet\"\n"), vec!["sheet"]);
+    assert!(qlite::settings::admin_locks("lock = [\"sheet\"]\n[types]\nlock = [\"sheet\"]\n").is_empty());
+    // Saving can't write a key of a locked section.
+    let mut after = s.clone();
+    after.disabled.insert("pdf".into());
+    assert!(qlite::settings::unlocked(edits(&s, &after), &locked).is_empty());
+}
+
+#[test]
+fn every_section_but_window_can_be_locked() {
+    let mut sections: Vec<&str> = known_keys().into_iter().map(|(s, _)| s).collect();
+    sections.dedup();
+    let mut want = qlite::settings::LOCKABLE.to_vec();
+    want.sort();
+    sections.sort();
+    sections.dedup();
+    assert_eq!(sections, want);
+}
+
+#[test]
+fn an_admin_lock_list_can_span_lines_and_unknown_names_are_reported() {
+    let admin = "[admin]\nlock = [\n  \"types\",  # file types\n  \"Apps\",\n  \"typs\",\n]\n[sheet]\nmax_rows = 5\n";
+    let (sections, unknown) = qlite::settings::admin_lock_names(admin);
+    assert_eq!(sections, vec!["types", "apps"]);
+    assert_eq!(unknown, vec!["typs".to_string()]);
+    // A list never closed stops at the end of the file, keeping what it named.
+    assert_eq!(qlite::settings::admin_locks("[admin]\nlock = [\"keys\",\n"), vec!["keys"]);
+    let mut s = qlite::settings::Settings::default();
+    let locked = qlite::settings::merge_admin(&mut s, admin);
+    assert!(locked.contains(&("apps", "everything")) && locked.contains(&("sheet", "max_rows")));
+}

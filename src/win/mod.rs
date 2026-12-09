@@ -79,7 +79,8 @@ pub fn run(role: Role) {
     // Read once per process: a Viewer keeps this copy (Fill/Fit and theme changes are sent
     // to it), so no hand-over reads the file again. Debug mode is `--debug`, or
     // `[debug] enabled = true` in the file.
-    let settings = load_settings().settings;
+    let loaded = load_settings();
+    let settings = loaded.settings;
     // `--toggle` comes from another file manager's custom command: experimental, so logged.
     let toggled = matches!(&role, Role::Viewer(args) if args.toggle);
     let debug_on = qlite::debug::enabled(
@@ -94,6 +95,10 @@ pub fn run(role: Role) {
         },
         debug_on,
     );
+    // Logged by `load_settings` too, but debug mode wasn't on yet for that first read.
+    for name in &loaded.unknown_locks {
+        debug::emit(|| Event::AdminLockUnknown { name });
+    }
     // Windowless exe + panic=abort would otherwise die silently: log panics (see `log_path`).
     std::panic::set_hook(Box::new(|info| {
         let _ = std::fs::write(log_path("qlite-error.log"), format!("{info}\n"));
@@ -147,6 +152,9 @@ pub fn load_settings() -> qlite::settings::Loaded {
     let loaded = qlite::settings::load(qlite::settings::default_path().as_deref(), trust::admin_settings().as_deref());
     if let Ok(mut locked) = LOCKED.lock() {
         *locked = loaded.locked.clone();
+    }
+    for name in &loaded.unknown_locks {
+        debug::emit(|| Event::AdminLockUnknown { name });
     }
     loaded
 }

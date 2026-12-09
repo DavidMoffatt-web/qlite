@@ -29,7 +29,7 @@ A new file lists every setting with a comment saying what it does. The main sect
 | `[updates]` | `check`: the update check when the settings window opens. |
 | `[window]` | Where the preview was last left. Delete these lines to have it open beside Explorer again. |
 
-On a shared host an administrator can set any of these for everyone; see
+On a shared host an administrator can set any of these for everyone, or lock whole sections; see
 [Installing on a shared host](shared-host.md#4-settings-for-everyone). Those controls show greyed out
 in the settings window.
 
