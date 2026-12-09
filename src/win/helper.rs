@@ -33,7 +33,7 @@ use qlite::handover::{
 };
 use qlite::helper::runtime::{Apply, Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
 use qlite::file_managers::{spec, FileManager, Read};
-use qlite::helper::{hook_check, keep_from_app, Event, HookCheck, Key, Modifiers, PinCheck, Selection, TrayCommand, HELPER_MUTEX};
+use qlite::helper::{hook_check, keep_from_app, Event, HookCheck, Key, Modifiers, PinCheck, SeenModifiers, Selection, TrayCommand, HELPER_MUTEX};
 use qlite::hotkey::Hotkey;
 use windows::{
     core::{Interface, GUID, VARIANT},
@@ -701,6 +701,15 @@ static ARROW_REPEATED: AtomicBool = AtomicBool::new(false);
 
 extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
+        if code >= 0 {
+            let k = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            SEEN.with(|s| {
+                let mut seen = s.get();
+                seen.key(k.vkCode as u16, down, k.time);
+                s.set(seen);
+            });
+        }
         // A held arrow, let go: the Preview follows where it stopped. A tap sends nothing here.
         if code >= 0 && matches!(wparam.0 as u32, WM_KEYUP | WM_SYSKEYUP) {
             let k = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
@@ -722,7 +731,7 @@ extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESU
             let vk = VIRTUAL_KEY(k.vkCode as u16);
             // The modifiers are read only for the keys the Helper cares about.
             let key = if vk.0 == preview_key.vk {
-                let held = modifiers();
+                let held = key_modifiers(k);
                 // The preview key's own modifiers are part of it, not "a modifier held".
                 preview_key.matches(vk.0, held).then_some((Key::Space, Modifiers::default()))
             } else {
@@ -732,7 +741,7 @@ extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESU
                     VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT => Some(Key::Arrow),
                     _ => None,
                 }
-                .map(|key| (key, modifiers()))
+                .map(|key| (key, key_modifiers(k)))
             };
             if let Some((key, mods)) = key {
                 if let Some((fg, focused)) = focus_hwnds() {
@@ -769,6 +778,12 @@ fn waited_ms(time: u32) -> u32 {
     unsafe { windows::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(time)
 }
 
+thread_local! {
+    /// The modifiers this hook saw go down (the hook runs on the thread that installed it).
+    static SEEN: std::cell::Cell<SeenModifiers> = std::cell::Cell::new(SeenModifiers::default());
+}
+
+/// The modifiers Windows says are held.
 unsafe fn modifiers() -> Modifiers {
     let down = |k: VIRTUAL_KEY| GetAsyncKeyState(k.0 as i32) as u16 & 0x8000 != 0;
     Modifiers {
@@ -777,6 +792,14 @@ unsafe fn modifiers() -> Modifiers {
         alt: down(VK_MENU),
         win: down(VK_LWIN) || down(VK_RWIN),
     }
+}
+
+/// The modifiers held as key `k` went down: Windows' key state, the hook's own Alt flag,
+/// and the modifiers the hook saw go down itself, any of which can say "held" when another
+/// app's hook swallowed the modifier ([`SeenModifiers`]).
+unsafe fn key_modifiers(k: &KBDLLHOOKSTRUCT) -> Modifiers {
+    let alt_flag = Modifiers { alt: k.flags.0 & LLKHF_ALTDOWN.0 != 0, ..Default::default() };
+    modifiers() | alt_flag | SEEN.with(|s| s.get().held(k.time))
 }
 
 /// The foreground window and the window with the keyboard focus inside it.

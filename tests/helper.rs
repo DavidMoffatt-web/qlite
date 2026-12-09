@@ -720,3 +720,61 @@ mod quicklook_pipe {
         assert_eq!(h.handle(Event::Selected(Selection::One(file("b.pdf")))), vec![]);
     }
 }
+
+use qlite::helper::{Modifiers, SeenModifiers};
+use qlite::hotkey::Hotkey;
+
+const LALT: u16 = 0xA4;
+const SPACE: u16 = 0x20;
+
+#[test]
+fn alt_seen_by_the_hook_keeps_alt_space_from_previewing() {
+    // Another app swallowed Alt, so Windows says nothing is held; the hook saw it go down.
+    let mut seen = SeenModifiers::default();
+    seen.key(LALT, true, 1_000);
+    seen.key(SPACE, true, 1_050);
+    let held = Modifiers::default() | seen.held(1_050);
+    assert!(held.alt);
+    assert!(!Hotkey::default().matches(SPACE, held));
+    // A user who chose Alt+Space still gets it.
+    assert!(Hotkey::parse("alt+space").unwrap().matches(SPACE, held));
+}
+
+#[test]
+fn a_modifier_let_go_is_no_longer_held() {
+    let mut seen = SeenModifiers::default();
+    seen.key(LALT, true, 1_000);
+    seen.key(LALT, false, 1_100);
+    assert_eq!(seen.held(1_200), Modifiers::default());
+    assert!(Hotkey::default().matches(SPACE, seen.held(1_200)));
+}
+
+#[test]
+fn a_lost_key_up_stops_counting_once_the_key_would_have_repeated() {
+    let mut seen = SeenModifiers::default();
+    seen.key(0xA2, true, 5_000); // Ctrl, then Ctrl+Alt+Del: the key-up never reaches the hook
+    assert!(seen.held(5_000 + SeenModifiers::FRESH_MS - 1).ctrl);
+    assert_eq!(seen.held(5_000 + SeenModifiers::FRESH_MS), Modifiers::default());
+    // Held keys repeat, which keeps them counted.
+    seen.key(0xA2, true, 5_000 + SeenModifiers::FRESH_MS);
+    assert!(seen.held(5_000 + SeenModifiers::FRESH_MS + 30).ctrl);
+}
+
+#[test]
+fn seen_modifiers_cover_left_right_and_generic_codes_and_the_tick_count_wrapping() {
+    for (vk, want) in [
+        (0x11, Modifiers { ctrl: true, ..Default::default() }),
+        (0xA3, Modifiers { ctrl: true, ..Default::default() }),
+        (0xA1, Modifiers { shift: true, ..Default::default() }),
+        (0x12, Modifiers { alt: true, ..Default::default() }),
+        (0xA5, Modifiers { alt: true, ..Default::default() }),
+        (0x5C, Modifiers { win: true, ..Default::default() }),
+    ] {
+        let mut seen = SeenModifiers::default();
+        seen.key(vk, true, u32::MAX - 10);
+        assert_eq!(seen.held(20), want, "vk {vk:#x}");
+    }
+    let mut seen = SeenModifiers::default();
+    seen.key(SPACE, true, 0);
+    assert_eq!(seen.held(0), Modifiers::default());
+}
