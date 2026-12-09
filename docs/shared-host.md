@@ -76,6 +76,38 @@ autoplay = false     # video decodes on the shared CPU, so it waits for a click
 
 With `check = false`, the About tab says "Updates are managed by your administrator."
 
+### Locking whole sections
+
+To take a whole section out of users' hands, list it under `[admin]`:
+
+```toml
+[admin]
+lock = ["types", "apps"]   # users can't change which types preview, or the file manager switches
+
+[types]
+video = false              # still set any key you want; the rest of [types] use qlite's defaults
+audio = false
+```
+
+In a locked section, a key your file sets uses your value, and every other key uses qlite's default.
+Users' own files are ignored for that section, and in the settings window every control in it is
+greyed out. A tab whose settings are all locked says "These settings are set by your administrator."
+
+| Section | What it holds | Settings tab |
+|---|---|---|
+| `types` | Which file types Space previews | File types |
+| `media` | Autoplay for audio and video | File types |
+| `apps` | Other file managers (Everything, FilePilot, One Commander, QuickLook apps) and Space in them | File managers |
+| `keys` | The preview key | General |
+| `view` | Theme, and Fill or Fit per kind of file | General |
+| `sheet` | Spreadsheet and CSV row and column limits | Advanced |
+| `security` | The preview sandbox | Advanced |
+| `debug` | Debug logging | Advanced |
+| `updates` | The update check | About |
+
+`lock` takes the names in brackets and quotes, on one line or spread over several. A name qlite doesn't know is skipped and, in debug mode, logged as `admin_lock_unknown`.
+`[window]` (where each user's preview opens) can't be locked.
+
 ### It must be owned by the local Administrators group
 
 Any user can create files in `C:\ProgramData`, so qlite only honours the file when **both** the

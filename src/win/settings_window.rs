@@ -147,6 +147,7 @@ fn opt_in_apps() -> impl Iterator<Item = FileManager> {
 }
 
 const ADMIN_NOTE: &str = "Some settings are set by your administrator.";
+const ALL_ADMIN_NOTE: &str = "These settings are set by your administrator.";
 const MANAGED: &str = "Updates are managed by your administrator.";
 
 const KEY_HINT: &str = "Click the box, then press a key such as Ctrl+Space or F3.";
@@ -638,6 +639,11 @@ fn unapplied() -> bool {
 
 /// The controls whose setting the administrator's file sets, with the page each is on.
 fn lock_ids(locked: &[(&str, &str)]) -> Vec<(i32, usize)> {
+    setting_controls().into_iter().filter(|(_, _, s, k)| locked.contains(&(*s, *k))).map(|(id, page, _, _)| (id, page)).collect()
+}
+
+/// Every control that shows a setting: its id, its page, and the setting's section and key.
+fn setting_controls() -> Vec<(i32, usize, &'static str, &'static str)> {
     let mut all: Vec<(i32, usize, &str, &str)> = vec![(ID_KEYBOX, 0, "keys", "preview"), (ID_KEYRESET, 0, "keys", "preview")];
     all.extend((0..3).map(|i| (ID_THEME + i, 0, "view", "theme")));
     all.extend(VIEW_LABELS.iter().enumerate().map(|(i, (k, _))| (ID_VIEW + i as i32, 0, "view", *k)));
@@ -652,7 +658,7 @@ fn lock_ids(locked: &[(&str, &str)]) -> Vec<(i32, usize)> {
         (ID_DEBUG, 3, "debug", "enabled"),
         (ID_UPDCHECK, 4, "updates", "check"),
     ]);
-    all.into_iter().filter(|(_, _, s, k)| locked.contains(&(*s, *k))).map(|(id, page, _, _)| (id, page)).collect()
+    all
 }
 
 /// Greys the controls the administrator's file sets, and says so on each tab that has one.
@@ -661,9 +667,19 @@ fn apply_locks() {
     for (id, _) in &ids {
         enable(*id, false);
     }
+    // Tick all and Untick all have nothing left to do when every type is the administrator's.
+    if (0..TYPE_LABELS.len() as i32).all(|i| ids.iter().any(|(id, _)| *id == ID_TYPE + i)) {
+        unsafe {
+            let _ = EnableWindow(item(ID_ALL), false);
+            let _ = EnableWindow(item(ID_NONE), false);
+        }
+    }
+    let all = setting_controls();
     for page in 0..4 {
-        if ids.iter().any(|(_, p)| *p == page) {
-            set_text(item(ID_ADMINNOTE + page as i32), ADMIN_NOTE);
+        let on_page = |p: &usize| *p == page;
+        let (mine, every) = (ids.iter().filter(|(_, p)| on_page(p)).count(), all.iter().filter(|(_, p, _, _)| on_page(p)).count());
+        if mine > 0 {
+            set_text(item(ID_ADMINNOTE + page as i32), if mine == every { ALL_ADMIN_NOTE } else { ADMIN_NOTE });
         }
     }
 }

@@ -221,6 +221,9 @@ pub struct Loaded {
     /// The `(section, key)` pairs the administrator's file sets (see [`admin_path`]); their
     /// values in `settings` are the administrator's. Empty without such a file.
     pub locked: Vec<(&'static str, &'static str)>,
+    /// Names in the administrator's `[admin] lock` that are no section qlite can lock (for the
+    /// debug log: a typo there locks nothing).
+    pub unknown_locks: Vec<String>,
 }
 
 impl Settings {
@@ -344,7 +347,7 @@ impl Settings {
                 s.window = Some(WindowRect { x, y, width, height });
             }
         }
-        Loaded { settings: s, problems, locked: Vec::new() }
+        Loaded { settings: s, problems, locked: Vec::new(), unknown_locks: Vec::new() }
     }
 }
 
@@ -564,6 +567,7 @@ pub fn load_or_create(path: &Path) -> Loaded {
             settings: Settings::default(),
             problems: vec![format!("can't read {}: {e}; using the defaults", path.display())],
             locked: Vec::new(),
+            unknown_locks: Vec::new(),
         },
     }
 }
@@ -622,11 +626,26 @@ pub fn admin_file_trusted(folder: Seen, file: Seen) -> bool {
 /// Puts what the administrator's file `admin` sets on top of `s`: only the keys it has, each
 /// read as the user's file reads it. A line that can't be read, or names no setting, is
 /// skipped (so a typo costs that one value, and a file that isn't settings at all changes
-/// nothing). The window placement is the user's own and isn't taken. Returns the keys set.
+/// nothing). The window placement is the user's own and isn't taken.
+///
+/// `lock = ["types", "apps"]` under `[admin]` locks whole sections: every key in them takes
+/// qlite's default unless the file sets it, whatever the user's file says. Returns the keys
+/// set, those sections' keys included.
 pub fn merge_admin(s: &mut Settings, admin: &str) -> Vec<(&'static str, &'static str)> {
+    let admin = admin.strip_prefix('\u{feff}').unwrap_or(admin);
     let mut locked: Vec<(&'static str, &'static str)> = Vec::new();
+    let defaults = Settings::default();
+    let sections = admin_locks(admin);
+    for f in FIELDS.iter().filter(|f| sections.contains(&f.section)) {
+        for key in f.keys.each() {
+            let _ = (f.read)(s, key, &(f.write)(&defaults, key));
+            if !locked.contains(&(f.section, key)) {
+                locked.push((f.section, key));
+            }
+        }
+    }
     let mut section = String::new();
-    for raw in admin.strip_prefix('\u{feff}').unwrap_or(admin).lines() {
+    for raw in admin.lines() {
         let line = strip_comment(raw).trim();
         if let Some(name) = header(line) {
             section = name.to_string();
@@ -648,6 +667,53 @@ pub fn merge_admin(s: &mut Settings, admin: &str) -> Vec<(&'static str, &'static
     locked
 }
 
+/// The sections that can be locked whole with `[admin] lock`: every section of the file but
+/// `[window]`, which is each user's own.
+pub const LOCKABLE: &[&str] = &["types", "sheet", "view", "media", "keys", "apps", "debug", "security", "updates"];
+
+/// The sections `lock` under `[admin]` names: a list (`["types", "apps"]`, on one line or
+/// several) or one name (`"apps"`). Names qlite doesn't know are skipped ([`admin_lock_names`]
+/// gives them).
+pub fn admin_locks(admin: &str) -> Vec<&'static str> {
+    admin_lock_names(admin).0
+}
+
+/// [`admin_locks`], and the names in `lock` that are no section qlite can lock.
+pub fn admin_lock_names(admin: &str) -> (Vec<&'static str>, Vec<String>) {
+    let mut section = "";
+    let (mut out, mut unknown) = (Vec::new(), Vec::new());
+    let mut lines = admin.lines();
+    while let Some(raw) = lines.next() {
+        let line = strip_comment(raw).trim();
+        if line.starts_with('[') {
+            section = header(line).unwrap_or("");
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        if section != "admin" || key.trim() != "lock" {
+            continue;
+        }
+        let mut value = value.trim().to_string();
+        // A list spread over several lines runs to its `]`.
+        if value.starts_with('[') {
+            while !value.contains(']') {
+                let Some(more) = lines.next() else { break };
+                value.push(' ');
+                value.push_str(strip_comment(more).trim());
+            }
+        }
+        let list = value.strip_prefix('[').map_or(value.as_str(), |v| v.split(']').next().unwrap_or(v));
+        for name in list.split(',').map(|n| n.trim().trim_matches('"').trim()).filter(|n| !n.is_empty()) {
+            match LOCKABLE.iter().find(|l| l.eq_ignore_ascii_case(name)) {
+                Some(known) if !out.contains(known) => out.push(*known),
+                Some(_) => {}
+                None => unknown.push(name.to_string()),
+            }
+        }
+    }
+    (out, unknown)
+}
+
 /// [`load_or_create`] for `path` (the defaults when None), with the administrator's file
 /// `admin` merged over it if it can be read. An unreadable one is ignored.
 pub fn load(path: Option<&Path>, admin: Option<&Path>) -> Loaded {
@@ -657,6 +723,7 @@ pub fn load(path: Option<&Path>, admin: Option<&Path>) -> Loaded {
     };
     if let Some(text) = admin.and_then(|a| std::fs::read_to_string(a).ok()) {
         loaded.locked = merge_admin(&mut loaded.settings, &text);
+        loaded.unknown_locks = admin_lock_names(text.strip_prefix('\u{feff}').unwrap_or(&text)).1;
     }
     loaded
 }

@@ -118,6 +118,8 @@ pub enum Event<'a> {
     /// `%ProgramData%\qlite\settings.toml` is there but wasn't made by an administrator (or it
     /// or its folder is a link), so it is ignored. Logged once per process.
     AdminSettingsIgnored { reason: &'a str },
+    /// A name in the administrator's `[admin] lock` that is no section qlite can lock.
+    AdminLockUnknown { name: &'a str },
     /// The preview key the Helper's hook listens for, as the settings file writes it.
     PreviewKey { name: &'a str },
     HookFailed { error: &'a dyn Display },
@@ -217,6 +219,7 @@ impl Event<'_> {
             Event::SelfRestartFailed { .. } => "self_restart_failed",
             Event::RestartGaveUp => "restart_gave_up",
             Event::AdminSettingsIgnored { .. } => "admin_settings_ignored",
+            Event::AdminLockUnknown { .. } => "admin_lock_unknown",
             Event::PreviewKey { .. } => "preview_key",
             Event::HookFailed { .. } => "hook_failed",
             Event::PipeListening => "pipe_listening",
@@ -294,6 +297,9 @@ impl Event<'_> {
             }
             Event::AdminSettingsIgnored { reason } => {
                 w.str("reason", reason);
+            }
+            Event::AdminLockUnknown { name } => {
+                w.str("name", name);
             }
             Event::PreviewKey { name } => {
                 w.str("key", name);
