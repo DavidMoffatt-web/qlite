@@ -138,6 +138,17 @@ fn everythings_result_list_is_found_by_its_hidden_window() {
 }
 
 #[test]
+fn everything_14s_result_list_has_no_hidden_window_and_is_found_by_class() {
+    // 1.4 keeps no hidden window: its results are a plain list view, read on Space only.
+    assert_eq!(focus_on(FileManager::Everything, "SysListView32", || false), FocusOn::ItemsSpaceOnly);
+    // 1.5's hidden window wins wherever it is.
+    assert_eq!(focus_on(FileManager::Everything, "SysListView32", || true), FocusOn::Items);
+    for class in ["Edit", "ComboBox", "msctls_statusbar32"] {
+        assert_ne!(focus_on(FileManager::Everything, class, || false), FocusOn::ItemsSpaceOnly, "{class}");
+    }
+}
+
+#[test]
 fn a_showing_caret_means_typing_in_copy_path_apps() {
     for m in [FileManager::FilePilot, FileManager::OneCommander] {
         assert_eq!(focus_on(m, "anything", || false), FocusOn::Items);

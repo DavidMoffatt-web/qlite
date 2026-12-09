@@ -31,7 +31,8 @@ the tray menu and start qlite again.
 | File manager | Setting | Space | Arrow keys and clicks follow | Uses the clipboard |
 | --- | --- | --- | --- | --- |
 | Explorer, desktop, Open/Save dialogs | none | yes | yes | no |
-| Everything (voidtools) | `everything = true` | yes | yes | no |
+| Everything 1.5 (voidtools) | `everything = true` | yes | yes | no |
+| Everything 1.4 (voidtools) | `everything = true` | yes | no | briefly |
 | File Pilot | `filepilot = true` | yes | no | briefly |
 | One Commander | `onecommander = true` | yes | no | briefly |
 | RustyFiles, Arke | `quicklook_apps = true`, plus a setting in the app | yes | yes | no |
@@ -41,11 +42,24 @@ the tray menu and start qlite again.
 
 1. Tick Everything under Settings > File managers (or set `everything = true` under `[apps]` and restart
    qlite).
-2. In Everything's results, press Space to preview the selected file. The arrow keys and clicks
-   move the preview along, as in Explorer. Space in the search box types a space as usual.
+2. In Everything's results, press Space to preview the selected file. Space in the search box
+   types a space as usual.
 
-qlite reads the selected result straight from Everything's window, so nothing touches your
-clipboard.
+In Everything 1.5, qlite reads the selected result straight from Everything's window, so nothing
+touches your clipboard, and the arrow keys and clicks move the preview along, as in Explorer.
+
+Everything 1.4 doesn't tell other programs which result is selected. There qlite asks Everything
+to copy the selected path (its **Copy Full Name to Clipboard** command), reads it, and puts your
+clipboard back, as QuickLook does. That happens on Space only, so the arrow keys and clicks don't
+move the preview in 1.4.
+
+**Run Everything normally, not as administrator.** Windows keeps programs that aren't elevated,
+qlite included, from reading or sending keys to an elevated window, so Space does nothing there.
+qlite shows a tray notice once when it sees Everything running as administrator. Everything only
+needs admin rights to index your drives, and its Everything Service does that for it: tick
+**Everything Service** under Tools > Options > General (or choose it when installing), then
+untick **Run as administrator** if it's on, and start Everything again. The same goes for File
+Pilot and One Commander: run them normally.
 
 ## File Pilot
 

@@ -301,6 +301,19 @@ mod tray {
     }
 
     #[test]
+    fn an_elevated_file_manager_is_noticed_once() {
+        use qlite::file_managers::FileManager;
+        let mut h = Helper::new();
+        let actions = h.handle(Event::ElevatedApp(FileManager::Everything));
+        let [Action::Notice(text)] = actions.as_slice() else { panic!("{actions:?}") };
+        assert!(text.contains("Everything is running as administrator") && text.contains("Everything Service"), "{text}");
+        assert_eq!(h.handle(Event::ElevatedApp(FileManager::Everything)), vec![], "once per Helper run");
+        let actions = h.handle(Event::ElevatedApp(FileManager::FilePilot));
+        let [Action::Notice(text)] = actions.as_slice() else { panic!("{actions:?}") };
+        assert!(text.starts_with("File Pilot is running as administrator"), "{text}");
+    }
+
+    #[test]
     fn quicklook_running_at_start_is_noticed_once() {
         let mut h = Helper::new();
         let actions = h.handle(Event::QuickLookRunning);
@@ -550,6 +563,20 @@ fn an_experimental_file_manager_says_so_once_with_where_to_report() {
     }
     assert!(h.handle(Event::SettingsLoaded(loaded)).is_empty(), "once per Helper run");
     assert!(Helper::default().handle(Event::SettingsLoaded(Settings::parse(""))).is_empty());
+}
+
+#[test]
+fn only_space_acts_in_a_list_read_through_the_clipboard() {
+    use qlite::file_managers::{FileManager, FocusOn};
+    use qlite::helper::{hook_check, Focus, HookCheck, Key, Modifiers};
+    let old = Focus { manager: Some(FileManager::Everything), on: FocusOn::ItemsSpaceOnly };
+    let none = Modifiers::default();
+    assert_eq!(hook_check(Key::Space, none, old), HookCheck::Wanted);
+    assert_eq!(hook_check(Key::Escape, none, old), HookCheck::Wanted);
+    assert_eq!(hook_check(Key::Arrow, none, old), HookCheck::NotItemsView, "an arrow would borrow the clipboard");
+    assert_eq!(hook_check(Key::Click, none, old), HookCheck::NotItemsView);
+    let new = Focus { manager: Some(FileManager::Everything), on: FocusOn::Items };
+    assert_eq!(hook_check(Key::Arrow, none, new), HookCheck::Wanted, "1.5 still follows the arrows");
 }
 
 #[test]
