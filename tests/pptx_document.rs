@@ -3,7 +3,7 @@
 
 mod support;
 
-use qlite::documents::{self, Brush, Color, Dash, FixedMeasure, Frame, Item, Nav, OpenContext, Pen, Rect, Seg, TextStyle, Vector, Viewport};
+use qlite::documents::{self, platform::{Platform, PORTABLE}, Bitmap, Host, Brush, Color, Dash, FixedMeasure, Frame, Item, Nav, OpenContext, Pen, Rect, Seg, TextStyle, Vector, Viewport};
 use support::{write_zip, TempDir};
 
 const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
@@ -134,7 +134,7 @@ impl Pptx {
 fn open(dir: &TempDir, pptx: &Pptx) -> Box<dyn documents::Document> {
     let p = dir.join("deck.pptx");
     pptx.write(&p);
-    documents::open(&p, &OpenContext::default())
+    documents::open(&p, &OpenContext { host: host(), ..OpenContext::default() })
 }
 
 /// A text box at (x, y) sized w x h, in 96-dpi pixels, holding `paras` (inner XML of `<p:txBody>` after the body properties).
@@ -440,7 +440,7 @@ fn every_powerpoint_package_type_is_claimed_and_legacy_ppt_gets_a_file_card() {
     let dir = TempDir::new("pptx");
     let p = dir.join("old.ppt");
     std::fs::write(&p, b"\xD0\xCF\x11\xE0 not a zip").unwrap();
-    assert_eq!(documents::open(&p, &OpenContext::default()).kind(), "file-card");
+    assert_eq!(documents::open(&p, &OpenContext { host: host(), ..OpenContext::default() }).kind(), "file-card");
     let broken = dir.join("broken.pptx");
     std::fs::write(&broken, b"not a zip").unwrap();
     assert_eq!(documents::open(&broken, &OpenContext::default()).kind(), "file-card");
@@ -460,18 +460,20 @@ fn an_impossible_slide_size_falls_back_to_the_default() {
 
 /// Pictures whose bytes start with `FAKEIMG` decode to a 1 x 1 bitmap; everything else fails,
 /// as it does off Windows.
-fn install_fake_decoder() {
-    use qlite::documents::{platform, Bitmap};
-    platform::install(platform::Platform {
-        decode_image: |bytes, _, _| {
-            if bytes.starts_with(b"FAKEIMG") {
-                Ok(Bitmap { alpha: false, width: 1, height: 1, bgrx: vec![0; 4] })
-            } else {
-                Err("not a fake image".into())
-            }
-        },
-        ..platform::PORTABLE
-    });
+static FAKE: Platform = Platform {
+    decode_image: |bytes, _, _| {
+        if bytes.starts_with(b"FAKEIMG") {
+            Ok(Bitmap { alpha: false, width: 1, height: 1, bgrx: vec![0; 4] })
+        } else {
+            Err("not a fake image".into())
+        }
+    },
+    ..PORTABLE
+};
+
+/// Documents opened with the fakes above; jobs run there and then.
+fn host() -> Host {
+    Host { platform: &FAKE, ..Host::INLINE }
 }
 
 /// The view once `n` pictures are decoded (on a background thread), or after a second.
@@ -499,7 +501,6 @@ fn bitmaps(f: &Frame) -> Vec<Rect> {
 
 #[test]
 fn a_picture_background_set_on_the_layout_covers_slides_that_set_none() {
-    install_fake_decoder();
     let dir = TempDir::new("pptx");
     let own = r#"<p:bgPr><a:solidFill><a:srgbClr val="112233"/></a:solidFill></p:bgPr>"#;
     let deck = Pptx {
@@ -549,7 +550,6 @@ fn shaded_theme_colours_and_gradients_get_their_real_colour() {
 
 #[test]
 fn embedded_objects_and_picture_filled_shapes_show_their_pictures() {
-    install_fake_decoder();
     let dir = TempDir::new("pptx");
     let ole = |pic: &str| {
         format!(
@@ -712,7 +712,6 @@ fn text_office_shrank_to_fit_keeps_its_shrunk_size() {
 
 #[test]
 fn one_picture_shown_at_two_sizes_settles_instead_of_decoding_forever() {
-    install_fake_decoder();
     let dir = TempDir::new("pptx");
     // PowerPoint stores a picture used twice once, so both shapes name the same part.
     let shapes = [picture("rIdImg", "", 10, 10, 40, 20), picture("rIdImg", "", 100, 100, 400, 200)].concat();

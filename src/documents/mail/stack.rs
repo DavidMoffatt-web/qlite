@@ -27,7 +27,7 @@ use crate::documents::{
     theme::Palette,
     image::fit_within,
     flow::RunStyle,
-    later::Background, page_stack, platform, rtf, sheet, theme, Align, Color, Document, Frame, Item, Measure, OpenContext, Rect, Size, TextStyle, Viewport,
+    platform::Host, page_stack, rtf, sheet, theme, Align, Color, Document, Frame, Item, Measure, OpenContext, Rect, Size, TextStyle, Viewport,
 };
 
 const BAR_BG: Color = Color::hex(0x3C3C3C);
@@ -94,7 +94,7 @@ struct Fields {
     from: String,
     to: String,
     cc: String,
-    date: Option<platform::CivilTime>,
+    date: Option<crate::documents::locale::CivilTime>,
     extra: Vec<(String, String)>,
 }
 
@@ -102,7 +102,7 @@ impl Fields {
     /// The header's flow in `pal`'s colours, on its panel.
     fn flow(&self, pal: &Palette) -> FlowView {
         // A header has no pictures, so nothing to wake the window for.
-        FlowView::new(header_blocks(self, pal), pal.on(pal.panel), MARGIN_X, MARGIN_Y, Background::INLINE)
+        FlowView::new(header_blocks(self, pal), pal.on(pal.panel), MARGIN_X, MARGIN_Y, Host::INLINE)
     }
 }
 
@@ -260,7 +260,7 @@ impl MailDocument {
         if !blocks.is_empty() {
             let pictures = Rc::new(pictures);
             // The body is the sender's page: white paper in both modes.
-            self.push(Kind::Body { flow: FlowView::new(blocks, Palette::LIGHT, MARGIN_X, MARGIN_Y, self.ctx.background), pictures }, label, None);
+            self.push(Kind::Body { flow: FlowView::new(blocks, Palette::LIGHT, MARGIN_X, MARGIN_Y, self.ctx.host), pictures }, label, None);
         }
 
         for ((a, id), lab) in pages.into_iter().zip(ids).zip(page_labels) {

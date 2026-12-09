@@ -22,6 +22,6 @@ fn a_webp_file_is_shown_fitted_and_zoomed() {
     assert_eq!((tile.width, tile.height), (10, 10));
     assert!(tile.bgrx.chunks_exact(4).all(|p| p[..3] == [255, 128, 0]));
 
-    let opened = qlite::documents::picture_decoding::open(&path).unwrap().decode(Size { width: 20, height: 20 }, Color::WHITE).unwrap();
+    let opened = qlite::documents::picture_decoding::open(&path, &qlite::documents::platform::PORTABLE).unwrap().decode(Size { width: 20, height: 20 }, Color::WHITE).unwrap();
     assert_eq!((opened.width, opened.height), (20, 10));
 }

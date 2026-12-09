@@ -54,7 +54,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     }
     let size = deck.size;
     let stack = PageStack::new(slides.iter().map(|_| (size.0 as f32, size.1 as f32)));
-    let inner = PptxSlides { pkg, slides, templates: HashMap::new(), pictures: crate::documents::pictures::Pictures::new(ctx.background) };
+    let inner = PptxSlides { pkg, slides, templates: HashMap::new(), pictures: crate::documents::pictures::Pictures::new(ctx.host) };
     Ok(Box::new(PagedDocument::new(stack, OdpSlides(inner))))
 }
 

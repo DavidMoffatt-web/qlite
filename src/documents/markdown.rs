@@ -47,7 +47,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let pal = theme::palette();
     let flowed = parse(&text, &dir, &pal);
-    Ok(FlowDocument::plain_boxed("markdown", flowed, pal, LocalPictures { path: path.to_path_buf() }, reparse, ctx.background))
+    Ok(FlowDocument::plain_boxed("markdown", flowed, pal, LocalPictures { path: path.to_path_buf() }, reparse, ctx.host))
 }
 
 /// Parses the file again in `pal`'s colours, when the theme changes.

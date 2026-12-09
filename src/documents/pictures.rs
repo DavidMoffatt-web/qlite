@@ -4,7 +4,7 @@
 //! A picture is decoded on a background thread the first time it is asked for, so a paint
 //! never waits for one (an inline HEIC photo takes a decoder process and a few hundred
 //! milliseconds): it shows as [`Picture::Loading`] until it is ready, and the thread wakes the
-//! window then (the document's [`Background`]). The thread starts with the first picture, decodes one at a
+//! window then (the document's [`Host`]). The thread starts with the first picture, decodes one at a
 //! time in the order they were asked for (a view asks top to bottom) and ends with the document.
 //!
 //! Each copy is kept for the size and background it was decoded at, so it is painted at its
@@ -21,7 +21,7 @@ use std::{
     },
 };
 
-use crate::documents::{picture_decoding, Background, Bitmap, Color, Size};
+use crate::documents::{picture_decoding, Host, Bitmap, Color, Size};
 
 /// Decoded pixels kept for pictures off screen. The same as a PDF's page cache.
 pub const BUDGET_BYTES: usize = 4 * 1024 * 1024;
@@ -58,8 +58,8 @@ pub struct Pictures {
     worker: Option<Worker>,
     /// Counts views ([`end_view`](Self::end_view)), to tell which copies the current one used.
     view: u64,
-    /// Repaints the window when a picture is ready.
-    wake: fn(),
+    /// Decodes pictures and repaints the window when one is ready.
+    host: Host,
 }
 
 struct Job {
@@ -75,7 +75,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(wake: fn()) -> Option<Worker> {
+    fn start(host: Host) -> Option<Worker> {
         let (jobs, rx) = mpsc::channel::<Job>();
         let (tx, done) = mpsc::channel::<Done>();
         std::thread::Builder::new()
@@ -83,12 +83,12 @@ impl Worker {
             .spawn(move || {
                 // Ends when the document (and with it the sender) is dropped.
                 while let Ok(Job { key, bytes }) = rx.recv() {
-                    let result = picture_decoding::decode_bytes(&bytes, Some(&key.name), key.size, key.bg);
+                    let result = picture_decoding::decode_bytes(&bytes, Some(&key.name), key.size, key.bg, host.platform);
                     drop(bytes);
                     if tx.send((key, result)).is_err() {
                         return;
                     }
-                    wake();
+                    (host.wake)();
                 }
             })
             .ok()?;
@@ -97,11 +97,11 @@ impl Worker {
 }
 
 impl Pictures {
-    /// No pictures yet; the window is woken through `bg` as each is decoded. The worker
-    /// thread is always a thread of its own (it lives as long as the document), whatever
-    /// `bg` does with one-off jobs.
-    pub fn new(bg: Background) -> Pictures {
-        Pictures { slots: HashMap::new(), failed: HashSet::new(), worker: None, view: 0, wake: bg.wake }
+    /// No pictures yet. `bg`'s decoders decode them and its window is woken as each is
+    /// ready. The worker thread is always a thread of its own (it lives as long as the
+    /// document), whatever `bg` does with one-off jobs.
+    pub fn new(bg: Host) -> Pictures {
+        Pictures { slots: HashMap::new(), failed: HashSet::new(), worker: None, view: 0, host: bg }
     }
 
     /// Picture `name` at `size`, see-through parts over `bg`, its encoded bytes fetched by
@@ -125,7 +125,7 @@ impl Pictures {
             return Picture::Failed;
         };
         if self.worker.is_none() {
-            self.worker = Worker::start(self.wake);
+            self.worker = Worker::start(self.host);
         }
         let job = Job { key, bytes };
         match &self.worker {
@@ -143,7 +143,7 @@ impl Pictures {
     }
 
     fn decode_here(&mut self, job: Job) -> Picture {
-        match picture_decoding::decode_bytes(&job.bytes, Some(&job.key.name), job.key.size, job.key.bg) {
+        match picture_decoding::decode_bytes(&job.bytes, Some(&job.key.name), job.key.size, job.key.bg, self.host.platform) {
             Ok(b) => {
                 let bitmap = Arc::new(b);
                 self.slots.insert(job.key, Slot::Ready { bitmap: bitmap.clone(), used: self.view });

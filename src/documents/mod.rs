@@ -25,7 +25,7 @@ pub use frame::{Align, Bitmap, Brush, Color, Dash, Family, FixedMeasure, Frame, 
 pub use tabs::{view_with_tabs, TabStrip};
 pub use select::Selectable;
 pub use view::{Nav, Size, Steps, ViewMode, Viewport, MAX_ZOOM, MIN_ZOOM, ZOOM_STEP};
-pub use later::Background;
+pub use platform::Host;
 
 use std::path::{Path, PathBuf};
 use std::cell::Cell;
@@ -52,6 +52,7 @@ pub mod icon;
 pub mod image;
 pub mod json;
 pub mod later;
+pub mod locale;
 pub mod listing;
 pub mod mail;
 pub mod notebook;
@@ -239,15 +240,15 @@ pub struct OpenContext {
     pub program_hash: bool,
     /// Offer "Look up on VirusTotal" next to that hash (`[program] virustotal`, off by default).
     pub virustotal: bool,
-    /// How a document starts work off the UI thread and wakes the window when it answers
-    /// (see [`later`]): threads in the Viewer, [`Background::INLINE`] in tests, so every job
-    /// has answered when `open` returns.
-    pub background: Background,
+    /// How a document reaches outside itself (see [`platform`]): threads, the window and
+    /// Windows in the Viewer; in tests [`Host::INLINE`] (every job has answered when `open`
+    /// returns) with fakes for Windows where a test needs them.
+    pub host: Host,
 }
 
 impl Default for OpenContext {
     fn default() -> Self {
-        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, types: crate::settings::TypeSet::default(), copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, program_hash: false, virustotal: false, background: Background::THREADS }
+        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, types: crate::settings::TypeSet::default(), copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, program_hash: false, virustotal: false, host: Host::THREADS }
     }
 }
 
@@ -436,7 +437,7 @@ pub fn open_embedded(path: &Path, ctx: &OpenContext) -> Result<Embedded, String>
     }
     if [image::FORMAT.name, raw::FORMAT.name, psd::FORMAT.name, svg::FORMAT.name].contains(&format.name) {
         // The header may pick another picture type's reader (a Photoshop file named .png).
-        let picture = picture_decoding::PictureFile::new(path);
+        let picture = picture_decoding::PictureFile::new(path, ctx.host.platform);
         let read_as = picture.reader().type_name();
         match ctx.types.shown(read_as) {
             Shown::Preview => {}

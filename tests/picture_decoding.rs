@@ -5,19 +5,17 @@
 use qlite::documents::{
     image::Orientation,
     picture_decoding::{self, install_hint, reader_for, InstallHint, Origin, Reader},
-    platform::{self, Platform, PORTABLE},
+    platform::{Platform, PORTABLE},
     Bitmap, Color, Size,
 };
 
-fn install() {
-    platform::install(Platform {
-        open_image: |_| Err("windows file".to_string()),
-        decode_image: |b, _, _| Err(format!("windows bytes {}", b.len())),
-        draw_metafile: |_, _, _| Err("metafile".to_string()),
-        spawn_photo_decoder: |_| Err(std::io::ErrorKind::NotFound.into()),
-        ..PORTABLE
-    });
-}
+static FAKE: Platform = Platform {
+    open_image: |_| Err("windows file".to_string()),
+    decode_image: |b, _, _| Err(format!("windows bytes {}", b.len())),
+    draw_metafile: |_, _, _| Err("metafile".to_string()),
+    spawn_photo_decoder: |_| Err(std::io::ErrorKind::NotFound.into()),
+    ..PORTABLE
+};
 
 const MAX: Size = Size { width: 64, height: 64 };
 const BG: Color = Color { r: 255, g: 255, b: 255 };
@@ -123,53 +121,48 @@ fn the_install_hint_follows_what_the_photo_is() {
 
 #[test]
 fn an_icon_inside_a_document_shows_its_largest_picture() {
-    install();
-    let err = picture_decoding::decode_bytes(&icon(), Some("image3.ico"), MAX, BG).unwrap_err();
+    let err = picture_decoding::decode_bytes(&icon(), Some("image3.ico"), MAX, BG, &FAKE).unwrap_err();
     // The 48 x 48 entry (140 bytes) wrapped as a one-picture icon (22 bytes of header).
     assert_eq!(err, "windows bytes 162");
-    let unnamed = picture_decoding::decode_bytes(&icon(), None, MAX, BG).unwrap_err();
+    let unnamed = picture_decoding::decode_bytes(&icon(), None, MAX, BG, &FAKE).unwrap_err();
     assert_eq!(unnamed, format!("windows bytes {}", icon().len()), "no name: WIC gets the file as it is");
 }
 
 #[test]
 fn an_svg_inside_a_document_is_drawn() {
-    install();
-    let b = picture_decoding::decode_bytes(SVG, Some("word/media/image1.svg"), Size { width: 8, height: 8 }, BG).unwrap();
+    let b = picture_decoding::decode_bytes(SVG, Some("word/media/image1.svg"), Size { width: 8, height: 8 }, BG, &FAKE).unwrap();
     let i = ((4 * b.width + 4) * 4) as usize;
     assert_eq!([b.bgrx[i + 2], b.bgrx[i + 1], b.bgrx[i]], [0, 255, 0]);
 }
 
 #[test]
 fn byte_pictures_keep_the_reader_caps() {
-    install();
     let mut big = SVG.to_vec();
     big.resize(picture_decoding::SVG_BYTES as usize + 1, b' ');
-    let err = picture_decoding::decode_bytes(&big, Some("huge.svg"), MAX, BG).unwrap_err();
+    let err = picture_decoding::decode_bytes(&big, Some("huge.svg"), MAX, BG, &FAKE).unwrap_err();
     assert!(err.contains("too large"), "{err}");
 }
 
 #[test]
 fn other_byte_pictures_reach_their_decoders() {
-    install();
-    assert_eq!(picture_decoding::decode_bytes(&emf(), None, MAX, BG).unwrap_err(), "metafile");
-    assert_eq!(picture_decoding::decode_bytes(JPEG, Some("a.jpg"), MAX, BG).unwrap_err(), format!("windows bytes {}", JPEG.len()));
-    assert_eq!(picture_decoding::decode_bytes(&heic(), None, MAX, BG).unwrap_err(), qlite::photo_pipe::FAILED);
+    assert_eq!(picture_decoding::decode_bytes(&emf(), None, MAX, BG, &FAKE).unwrap_err(), "metafile");
+    assert_eq!(picture_decoding::decode_bytes(JPEG, Some("a.jpg"), MAX, BG, &FAKE).unwrap_err(), format!("windows bytes {}", JPEG.len()));
+    assert_eq!(picture_decoding::decode_bytes(&heic(), None, MAX, BG, &FAKE).unwrap_err(), qlite::photo_pipe::FAILED);
 }
 
 #[test]
 fn a_file_opens_with_the_reader_its_header_picks() {
-    install();
     let dir = std::env::temp_dir().join(format!("qlite-picture-decoding-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let jpeg_named_heic = dir.join("photo.heic");
     std::fs::write(&jpeg_named_heic, JPEG).unwrap();
-    let file = picture_decoding::PictureFile::new(&jpeg_named_heic);
+    let file = picture_decoding::PictureFile::new(&jpeg_named_heic, &FAKE);
     assert_eq!(file.reader(), Reader::Windows);
     assert_eq!(file.open().err().unwrap(), "windows file");
     let svg = dir.join("d.svg");
     std::fs::write(&svg, SVG).unwrap();
-    assert_eq!(picture_decoding::PictureFile::new(&svg).reader(), Reader::Svg);
-    assert!(picture_decoding::open(&svg).is_ok());
+    assert_eq!(picture_decoding::PictureFile::new(&svg, &FAKE).reader(), Reader::Svg);
+    assert!(picture_decoding::open(&svg, &FAKE).is_ok());
     let _ = std::fs::remove_dir_all(dir);
 }
 

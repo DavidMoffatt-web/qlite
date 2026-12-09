@@ -18,6 +18,7 @@ use std::{
     path::Path,
 };
 
+use super::platform::Platform;
 use super::{
     image::{fit_within, Source},
     Bitmap, Color, Document, Format, OpenContext, Rect, Size,
@@ -30,15 +31,15 @@ pub const EXTENSIONS: &[&str] = &[
 
 pub const FORMAT: Format = Format { name: "raw", extensions: EXTENSIONS, folders: false, open };
 
-fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    super::image::open_picture(path, open_source(path)?)
+fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+    super::image::open_picture(path, open_source(path, ctx.host.platform)?)
 }
 
-/// The JPEG inside a RAW file, opened for decoding at any size.
-pub fn open_source(path: &Path) -> Result<Box<dyn Source>, String> {
+/// The JPEG inside a RAW file, opened for decoding at any size by `platform`.
+pub fn open_source(path: &Path, platform: &Platform) -> Result<Box<dyn Source>, String> {
     let mut f = File::open(path).map_err(|e| e.to_string())?;
     let found = find_preview(&mut f).ok_or("No preview picture was found inside this camera RAW file")?;
-    let inner = (super::platform::get().open_image_part)(path, found.offset, found.len, found.orientation)?;
+    let inner = (platform.open_image_part)(path, found.offset, found.len, found.orientation)?;
     Ok(scaled_to_sensor(inner, found.sensor))
 }
 

@@ -141,8 +141,8 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     // Before the document opens: a picture blends its see-through pixels onto the surround.
     documents::theme::set_dark(win_theme::resolve(settings.theme));
     let mut ctx = settings.open_context(args.pdfium.clone());
-    // Work a document finishes off the UI thread repaints this window.
-    ctx.background.wake = super::platform::wake;
+    // Threads, this window and Windows.
+    ctx.host = super::platform::host();
     let opening = Instant::now();
     // After a failed Viewer, a card says so rather than trying the file again.
     let shown = ShownFile::open(&args.file, ctx, args.failed);

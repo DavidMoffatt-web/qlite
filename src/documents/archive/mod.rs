@@ -25,7 +25,7 @@ use crate::documents::FileBytes;
 
 use super::{
     listing::{self, Cost, End, Entry, Whole},
-    platform::{self, CivilTime},
+    locale::{self, CivilTime},
     Document, Format, OpenContext,
 };
 
@@ -201,7 +201,7 @@ fn name(raw: &[u8], utf8: bool) -> String {
     if utf8 || raw.is_ascii() {
         return String::from_utf8_lossy(raw).into_owned();
     }
-    (platform::get().codepage_decode)(437, raw).unwrap_or_else(|| raw.iter().map(|&c| c as char).collect())
+    (locale::get().codepage_decode)(437, raw).unwrap_or_else(|| raw.iter().map(|&c| c as char).collect())
 }
 
 /// The real uncompressed size from a Zip64 extra field, when the header says 0xFFFFFFFF.

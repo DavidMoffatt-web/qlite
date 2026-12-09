@@ -15,7 +15,7 @@
 use std::collections::HashSet;
 
 use super::{listing, u16_at, u32_at, End, Entry, FileBytes};
-use crate::documents::platform::CivilTime;
+use crate::documents::locale::CivilTime;
 
 const SECTOR: usize = 2048;
 /// Directories deeper than this are not entered.

@@ -1,7 +1,7 @@
 //! Text in the character sets emails, vCards and RTF declare: UTF-8, UTF-16 and Latin-1/Windows-1252 here,
 //! anything else through the Windows code page of the same name.
 
-use crate::documents::platform;
+use crate::documents::locale;
 
 /// `bytes` decoded from `charset` (a MIME charset name or a Windows code page number written
 /// as text). Unknown charsets decode as UTF-8, falling back to Windows-1252.
@@ -13,7 +13,7 @@ pub fn decode(bytes: &[u8], charset: &str) -> String {
         "utf-16" | "utf-16le" | "unicode" => return utf16le(bytes),
         _ => {}
     }
-    match codepage(&cs).and_then(|cp| (platform::get().codepage_decode)(cp, bytes)) {
+    match codepage(&cs).and_then(|cp| (locale::get().codepage_decode)(cp, bytes)) {
         Some(s) => s,
         None => match std::str::from_utf8(bytes) {
             Ok(s) => s.to_string(),
@@ -24,7 +24,7 @@ pub fn decode(bytes: &[u8], charset: &str) -> String {
 
 /// Windows-1252 (a superset of Latin-1 and ASCII as emails use them).
 pub fn latin(bytes: &[u8]) -> String {
-    bytes.iter().map(|&b| platform::cp1252(b)).collect()
+    bytes.iter().map(|&b| locale::cp1252(b)).collect()
 }
 
 pub fn utf16le(bytes: &[u8]) -> String {
@@ -66,7 +66,7 @@ pub fn decode_codepage(bytes: &[u8], cp: u32) -> String {
         65001 => String::from_utf8_lossy(bytes).into_owned(),
         1252 | 28591 | 20127 => latin(bytes),
         1200 => utf16le(bytes),
-        0 => (platform::get().ansi_decode)(bytes),
-        _ => (platform::get().codepage_decode)(cp, bytes).unwrap_or_else(|| latin(bytes)),
+        0 => (locale::get().ansi_decode)(bytes),
+        _ => (locale::get().codepage_decode)(cp, bytes).unwrap_or_else(|| latin(bytes)),
     }
 }

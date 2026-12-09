@@ -5,7 +5,7 @@
 
 use std::{fs::File, ops::Deref, ops::Range, path::Path};
 
-use crate::documents::{Background, FileBytes};
+use crate::documents::{platform::Platform, FileBytes, Host};
 
 use super::{
     codec::transfer::Base64,
@@ -15,7 +15,7 @@ use super::{
 };
 
 /// Parses a file's bytes into cards in a palette's colours (calendar and contact files).
-pub type Parse = fn(&[u8], &Palette) -> Result<Cards, String>;
+pub type Parse = fn(&[u8], &Palette, &Platform) -> Result<Cards, String>;
 
 /// Label column and value column widths, in twips (scaled down to fit narrow windows).
 const GRID: [i32; 2] = [1700, 7300];
@@ -231,18 +231,18 @@ impl Cards {
     }
 
     /// The document showing these cards, as an authored page (a PowerPoint outline).
-    pub fn document(self, kind: &'static str, src: Source, bg: Background) -> Box<dyn Document> {
+    pub fn document(self, kind: &'static str, src: Source, bg: Host) -> Box<dyn Document> {
         let (flowed, photos) = self.finish();
-        FlowDocument::boxed(kind, flowed, Photos { photos, src, parse: None }, bg)
+        FlowDocument::boxed(kind, flowed, Photos { photos, src, parse: None, platform: bg.platform }, bg)
     }
 
     /// The document showing cards that `parse` made from `src` in this thread's palette, as
     /// plain content: when the theme changes, `src` is parsed again in the other colours.
-    pub fn plain_document(self, kind: &'static str, src: Source, parse: Parse, bg: Background) -> Box<dyn Document> {
+    pub fn plain_document(self, kind: &'static str, src: Source, parse: Parse, bg: Host) -> Box<dyn Document> {
         let pal = self.pal;
         let (flowed, photos) = self.finish();
-        let reparse = |p: &Photos, pal: &Palette| Some((p.parse?)(p.src.bytes(), pal).ok()?.finish().0);
-        FlowDocument::plain_boxed(kind, flowed, pal, Photos { photos, src, parse: Some(parse) }, reparse, bg)
+        let reparse = |p: &Photos, pal: &Palette| Some((p.parse?)(p.src.bytes(), pal, p.platform).ok()?.finish().0);
+        FlowDocument::plain_boxed(kind, flowed, pal, Photos { photos, src, parse: Some(parse), platform: bg.platform }, reparse, bg)
     }
 }
 
@@ -252,6 +252,7 @@ struct Photos {
     photos: Vec<Range<usize>>,
     src: Source,
     parse: Option<Parse>,
+    platform: &'static Platform,
 }
 
 impl PictureSource for Photos {

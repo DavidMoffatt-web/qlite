@@ -22,7 +22,7 @@ pub use document::{FlowDocument, NoPictures, PictureSource};
 pub use style::{family_for, hex_color, placeholder, RunStyle, DEFAULT_COLOR, DEFAULT_PT};
 
 use super::pictures::{Picture, Pictures};
-use super::Background;
+use super::Host;
 use super::rich::{self, Atom};
 use super::{theme::Palette, Align, Color, Frame, Item, Measure, Rect, Size, Steps, Viewport};
 
@@ -292,7 +292,7 @@ pub struct FlowView {
 
 impl FlowView {
     /// `bg` wakes the window as pictures finish decoding.
-    pub fn new(blocks: Vec<Block>, pal: Palette, margin_x: i32, margin_y: i32, bg: Background) -> Self {
+    pub fn new(blocks: Vec<Block>, pal: Palette, margin_x: i32, margin_y: i32, bg: Host) -> Self {
         FlowView { blocks, pal, margin_x, margin_y, pictures: Pictures::new(bg), layout: None, viewed: false }
     }
 

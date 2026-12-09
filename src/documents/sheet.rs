@@ -28,7 +28,7 @@ use calamine::{
 
 use super::grid::{self, Axis, CellStyle, CondLook, GridCell, GridSource, Merge, Run, VAlign};
 use super::later::{Answer, Later};
-use super::{theme, Align, Background, Color, Document, Format, Frame, Measure, OpenContext, Selectable, Viewport};
+use super::{theme, Align, Host, Color, Document, Format, Frame, Measure, OpenContext, Selectable, Viewport};
 use numfmt::NumFmt;
 use xlsx_formats::Xf;
 
@@ -47,7 +47,7 @@ pub struct SheetDocument {
     active: usize,
     cells: Cells,
     /// Starts the read of the rest of a sheet's rows (and wakes the window when it is in).
-    bg: Background,
+    bg: Host,
 }
 
 /// Rows read before the first paint: a few screens, so a big sheet shows straight away.
@@ -276,7 +276,7 @@ fn check_unpacked(path: &Path) -> Result<(), String> {
 }
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let (sheets, cells) = load_first(path, None, ctx.max_rows, ctx.max_cols, ctx.background)?;
+    let (sheets, cells) = load_first(path, None, ctx.max_rows, ctx.max_cols, ctx.host)?;
     Ok(Box::new(SheetDocument {
         path: path.to_path_buf(),
         max_rows: ctx.max_rows,
@@ -284,7 +284,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
         sheets,
         active: 0,
         cells,
-        bg: ctx.background,
+        bg: ctx.host,
     }))
 }
 
@@ -294,7 +294,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
 /// [`Cells::rest`].
 type FirstLoad = (Vec<String>, Cells);
 
-fn load_first(path: &Path, name: Option<&str>, max_rows: usize, max_cols: usize, bg: Background) -> Result<FirstLoad, String> {
+fn load_first(path: &Path, name: Option<&str>, max_rows: usize, max_cols: usize, bg: Host) -> Result<FirstLoad, String> {
     let go_on = AtomicBool::new(false);
     if max_rows <= FIRST_ROWS || matches!(kind(path), Kind::Whole) {
         return load(path, name, max_rows, max_cols, u64::MAX, &go_on);
@@ -475,7 +475,7 @@ pub struct Book {
     sheets: Vec<String>,
     /// xls/ods: the sheets read with the first, by index (the first is taken at open).
     read: Vec<Option<Cells>>,
-    bg: Background,
+    bg: Host,
 }
 
 /// Opens `path` as a [`Book`], with its first sheet's document.
@@ -486,7 +486,7 @@ pub fn open_book(path: &Path, ctx: &OpenContext) -> Result<(Book, Box<dyn Docume
         max_cols: ctx.max_cols,
         sheets: Vec::new(),
         read: Vec::new(),
-        bg: ctx.background,
+        bg: ctx.host,
     };
     let first = match kind(path) {
         Kind::Whole => {
@@ -498,7 +498,7 @@ pub fn open_book(path: &Path, ctx: &OpenContext) -> Result<(Book, Box<dyn Docume
             cells
         }
         _ => {
-            let (sheets, cells) = load_first(path, None, ctx.max_rows, ctx.max_cols, ctx.background)?;
+            let (sheets, cells) = load_first(path, None, ctx.max_rows, ctx.max_cols, ctx.host)?;
             book.sheets = sheets;
             cells
         }

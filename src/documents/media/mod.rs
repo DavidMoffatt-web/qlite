@@ -22,7 +22,7 @@ use std::{
 pub use transport::{Caps, Event, PlayState, Speed, Step, Transport, STEP_LIMIT};
 
 use super::{
-    theme, Bitmap, Brush, Color, Document, Format, Frame, Item, Measure, OpenContext, Rect, Selectable, Seg, Size,
+    platform::Platform, theme, Bitmap, Brush, Color, Document, Format, Frame, Item, Measure, OpenContext, Rect, Selectable, Seg, Size,
     Steps, TextStyle, Vector, Viewport,
 };
 
@@ -95,8 +95,8 @@ fn decoder_hint(path: &Path) -> Option<&'static str> {
 }
 
 /// Opens `path` with Windows' player, adding where to get a missing decoder to a failure.
-fn open_engine(path: &Path) -> Result<Box<dyn Engine>, String> {
-    (super::platform::get().open_media)(path).map_err(|reason| match decoder_hint(path) {
+fn open_engine(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Engine>, String> {
+    (ctx.host.platform.open_media)(path).map_err(|reason| match decoder_hint(path) {
         Some(hint) => format!("{reason}. {hint}."),
         None => reason,
     })
@@ -109,18 +109,18 @@ pub fn is_transport_stream(b: &[u8]) -> bool {
 }
 
 fn open_audio(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let engine = open_engine(path)?;
+    let engine = open_engine(path, ctx)?;
     // Tags hold the cover; they are at the start of an MP3 or FLAC and anywhere in an M4A.
     let cover = std::fs::File::open(path)
         .ok()
         .and_then(|f| super::map_file(&f, &OpenContext::default()).ok())
         .and_then(|bytes| cover_art(&bytes).map(|c| c.to_vec()));
-    Ok(document(engine, file_name(path), false, cover, ctx.autoplay))
+    Ok(document(engine, file_name(path), false, cover, ctx.autoplay, ctx.host.platform))
 }
 
 fn open_video(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let engine = open_engine(path)?;
-    Ok(document(engine, file_name(path), true, None, ctx.autoplay))
+    let engine = open_engine(path, ctx)?;
+    Ok(document(engine, file_name(path), true, None, ctx.autoplay, ctx.host.platform))
 }
 
 fn file_name(path: &Path) -> String {
@@ -128,11 +128,19 @@ fn file_name(path: &Path) -> String {
 }
 
 /// A preview of `engine`: a video's picture, or an audio file's name, tags and `cover` (an
-/// encoded picture), with the controls along the bottom. Playing at once if `autoplay`.
-pub fn document(engine: Box<dyn Engine>, name: String, video: bool, cover: Option<Vec<u8>>, autoplay: bool) -> Box<dyn Document> {
+/// encoded picture, decoded with `platform`'s decoders), with the controls along the bottom.
+/// Playing at once if `autoplay`.
+pub fn document(
+    engine: Box<dyn Engine>,
+    name: String,
+    video: bool,
+    cover: Option<Vec<u8>>,
+    autoplay: bool,
+    platform: &'static Platform,
+) -> Box<dyn Document> {
     let info = engine.info();
     let transport = Transport::new(engine.caps(), info.duration, autoplay);
-    let mut doc = MediaDoc { engine, transport, info, name, video, cover: cover.map(Cover::Encoded).unwrap_or(Cover::None) };
+    let mut doc = MediaDoc { engine, transport, info, name, video, cover: cover.map(Cover::Encoded).unwrap_or(Cover::None), platform };
     doc.sync();
     Box::new(doc)
 }
@@ -154,6 +162,7 @@ pub struct MediaDoc {
     name: String,
     video: bool,
     cover: Cover,
+    platform: &'static Platform,
 }
 
 /// Where everything goes in a viewport.
@@ -306,7 +315,7 @@ impl MediaDoc {
                 return None;
             }
         };
-        match super::picture_decoding::decode_bytes(&bytes, None, Size { width: side, height: side }, bg) {
+        match super::picture_decoding::decode_bytes(&bytes, None, Size { width: side, height: side }, bg, self.platform) {
             Ok(b) => {
                 let bitmap = Arc::new(b);
                 // A JPEG has no see-through parts: its bytes are never needed again.

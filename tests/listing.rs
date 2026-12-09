@@ -12,11 +12,11 @@ use std::{
 use qlite::documents::{
     later,
     listing::{self, Cost, End, Entry},
-    Background, Document, FixedMeasure, OpenContext, Viewport,
+    Host, Document, FixedMeasure, OpenContext, Viewport,
 };
 
 fn inline() -> OpenContext {
-    OpenContext { background: Background::INLINE, ..OpenContext::default() }
+    OpenContext { host: Host::INLINE, ..OpenContext::default() }
 }
 
 fn texts(doc: &mut Box<dyn Document>) -> Vec<String> {
@@ -140,5 +140,5 @@ fn counted() -> OpenContext {
     let wake = || {
         WAKES.fetch_add(1, Ordering::SeqCst);
     };
-    OpenContext { background: Background { spawn: later::on_a_thread, wake }, ..OpenContext::default() }
+    OpenContext { host: Host { spawn: later::on_a_thread, wake, ..Host::INLINE }, ..OpenContext::default() }
 }

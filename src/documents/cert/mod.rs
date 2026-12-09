@@ -20,7 +20,8 @@ use self::{
 use super::{
     cards::{Cards, Source},
     file_card::civil,
-    platform::CivilTime,
+    locale::CivilTime,
+    platform::Platform,
     theme::{self, Palette},
     Document, Format, OpenContext,
 };
@@ -31,8 +32,8 @@ pub const FORMAT: Format = Format { name: "certificate", extensions: EXTENSIONS,
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let src = Source::open(path, "certificate file", ctx)?;
-    let cards = parse(src.bytes(), &theme::palette())?;
-    Ok(cards.plain_document("certificate", src, parse, ctx.background))
+    let cards = parse(src.bytes(), &theme::palette(), ctx.host.platform)?;
+    Ok(cards.plain_document("certificate", src, parse, ctx.host))
 }
 
 const DAMAGED: &str = "This isn't a certificate file, or it is damaged";
@@ -49,12 +50,12 @@ fn now() -> CivilTime {
 }
 
 /// Builds the cards for a certificate file.
-pub fn parse(src: &[u8], pal: &Palette) -> Result<Cards, String> {
-    parse_at(src, pal, &now())
+pub fn parse(src: &[u8], pal: &Palette, platform: &Platform) -> Result<Cards, String> {
+    parse_at(src, pal, &now(), platform)
 }
 
 /// [`parse`], with `now` deciding which certificates have expired.
-pub fn parse_at(src: &[u8], pal: &Palette, now: &CivilTime) -> Result<Cards, String> {
+pub fn parse_at(src: &[u8], pal: &Palette, now: &CivilTime, platform: &Platform) -> Result<Cards, String> {
     let mut c = Cards::new(pal);
     let mut shown = 0usize;
     if memchr::memmem::find(&src[..src.len().min(64 * 1024)], b"-----BEGIN ").is_some() {
@@ -64,9 +65,9 @@ pub fn parse_at(src: &[u8], pal: &Palette, now: &CivilTime) -> Result<Cards, Str
                 break;
             }
             match label.as_str() {
-                "CERTIFICATE" | "X509 CERTIFICATE" | "TRUSTED CERTIFICATE" => shown += der_item(&mut c, &der_bytes, now),
-                "PKCS7" | "CMS" => shown += der_item(&mut c, &der_bytes, now),
-                "CERTIFICATE REQUEST" | "NEW CERTIFICATE REQUEST" => shown += der_item(&mut c, &der_bytes, now),
+                "CERTIFICATE" | "X509 CERTIFICATE" | "TRUSTED CERTIFICATE" => shown += der_item(&mut c, &der_bytes, now, platform),
+                "PKCS7" | "CMS" => shown += der_item(&mut c, &der_bytes, now, platform),
+                "CERTIFICATE REQUEST" | "NEW CERTIFICATE REQUEST" => shown += der_item(&mut c, &der_bytes, now, platform),
                 l if l.ends_with("PRIVATE KEY") => {
                     c.start(Some("Private key"), "A private key (not shown)");
                     c.row("Kind", l);
@@ -85,7 +86,7 @@ pub fn parse_at(src: &[u8], pal: &Palette, now: &CivilTime) -> Result<Cards, Str
             }
         }
     } else {
-        shown += der_item(&mut c, src, now);
+        shown += der_item(&mut c, src, now, platform);
     }
     if shown == 0 {
         return Err(DAMAGED.to_string());
@@ -95,7 +96,7 @@ pub fn parse_at(src: &[u8], pal: &Palette, now: &CivilTime) -> Result<Cards, Str
 
 /// Cards for one DER object: a certificate, a PKCS#7 bundle or signature, a PKCS#12 store or a
 /// certificate request. Returns how many cards it added.
-fn der_item(c: &mut Cards, b: &[u8], now: &CivilTime) -> usize {
+fn der_item(c: &mut Cards, b: &[u8], now: &CivilTime, platform: &Platform) -> usize {
     let Some((t, _)) = read(b) else { return 0 };
     if t.tag != der::SEQUENCE {
         return 0;
@@ -108,7 +109,7 @@ fn der_item(c: &mut Cards, b: &[u8], now: &CivilTime) -> usize {
         return signed(c, &t, now);
     }
     if t.at(0).and_then(|v| v.uint()) == Some(3) && t.at(1).and_then(|ci| ci.at(0)).and_then(|o| o.oid()).as_deref() == Some(DATA) {
-        return pfx(c, &t, now);
+        return pfx(c, &t, now, platform);
     }
     if let Some(n) = request(c, &t) {
         return n;
@@ -148,7 +149,7 @@ fn signed(c: &mut Cards, t: &Tlv, now: &CivilTime) -> usize {
 }
 
 /// A PKCS#12 key store: what can be read without its password, and what can't.
-fn pfx(c: &mut Cards, t: &Tlv, now: &CivilTime) -> usize {
+fn pfx(c: &mut Cards, t: &Tlv, now: &CivilTime, platform: &Platform) -> usize {
     let auth = t.at(1).and_then(|ci| ci.tagged(0)).and_then(|w| w.inner()).filter(|o| o.tag == der::OCTET_STRING).and_then(|o| read(o.body)).map(|x| x.0);
     let Some(auth) = auth else {
         c.start(Some("Key store (PFX)"), "Its contents can't be read");
@@ -184,7 +185,7 @@ fn pfx(c: &mut Cards, t: &Tlv, now: &CivilTime) -> usize {
     // Many stores are "protected" by an empty password: Windows opens those, certificates only.
     let mut open_blank = false;
     if locked > 0 {
-        if let Some(ders) = blank_password_certificates(t.raw) {
+        if let Some(ders) = blank_password_certificates(t.raw, platform) {
             certs = ders.iter().filter_map(|d| read(d)).filter_map(|(x, _)| x509::parse(&x)).take(x509::MAX_CERTS).collect();
             (locked, open_blank) = (0, true);
         }
@@ -229,7 +230,7 @@ fn pfx(c: &mut Cards, t: &Tlv, now: &CivilTime) -> usize {
 /// The certificates Windows opens from a store with an empty password, remembered for the
 /// last few stores asked about: a theme change parses the file again on the UI thread, and
 /// the import (password stretching included) needn't run twice for the same bytes.
-fn blank_password_certificates(pfx: &[u8]) -> Option<Vec<Vec<u8>>> {
+fn blank_password_certificates(pfx: &[u8], platform: &Platform) -> Option<Vec<Vec<u8>>> {
     use std::hash::{Hash, Hasher};
     type Remembered = Vec<((u64, usize), Option<Vec<Vec<u8>>>)>;
     static LAST: std::sync::Mutex<Remembered> = std::sync::Mutex::new(Vec::new());
@@ -240,7 +241,7 @@ fn blank_password_certificates(pfx: &[u8]) -> Option<Vec<Vec<u8>>> {
     if let Some((_, ders)) = LAST.lock().ok().and_then(|last| last.iter().find(|(k, _)| *k == key).cloned()) {
         return ders;
     }
-    let ders = (super::platform::get().pfx_certificates)(pfx);
+    let ders = (platform.pfx_certificates)(pfx);
     if let Ok(mut last) = LAST.lock() {
         if last.len() == KEEP {
             last.remove(0);

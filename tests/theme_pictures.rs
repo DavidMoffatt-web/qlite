@@ -1,6 +1,6 @@
 //! Light and dark with pictures and theme changes: pictures in plain content are blended on
-//! the theme's paper, and a document already open follows a change of theme. Its own test
-//! binary, because it installs a stand-in picture decoder for the whole process.
+//! the theme's paper, and a document already open follows a change of theme, with a stand-in
+//! picture decoder passed in.
 
 mod support;
 
@@ -9,7 +9,8 @@ use std::time::Duration;
 use qlite::documents::{
     self,
     image::Source,
-    platform::{self, Platform, PORTABLE},
+    platform::{Platform, PORTABLE},
+    Host,
     theme::{self, Palette},
     Bitmap, Color, Document, FixedMeasure, Frame, Item, OpenContext, Size, Viewport,
 };
@@ -35,15 +36,18 @@ impl Source for Clear {
     }
 }
 
-fn install() {
-    platform::install(Platform {
-        decode_image: |_, max, bg| {
-            std::thread::sleep(Duration::from_millis(30));
-            Ok(blank(max, bg))
-        },
-        open_image: |_| Ok(Box::new(Clear)),
-        ..PORTABLE
-    });
+static FAKE: Platform = Platform {
+    decode_image: |_, max, bg| {
+        std::thread::sleep(Duration::from_millis(30));
+        Ok(blank(max, bg))
+    },
+    open_image: |_| Ok(Box::new(Clear)),
+    ..PORTABLE
+};
+
+/// Documents opened with the fakes above; jobs run there and then.
+fn host() -> Host {
+    Host { platform: &FAKE, ..Host::INLINE }
 }
 
 fn png(w: u32, h: u32) -> Vec<u8> {
@@ -57,7 +61,7 @@ fn png(w: u32, h: u32) -> Vec<u8> {
 fn open(dir: &TempDir, name: &str, body: &[u8]) -> Box<dyn Document> {
     let p = dir.join(name);
     std::fs::write(&p, body).unwrap();
-    documents::open(&p, &OpenContext::default())
+    documents::open(&p, &OpenContext { host: host(), ..OpenContext::default() })
 }
 
 fn view(doc: &mut Box<dyn Document>) -> Frame {
@@ -91,7 +95,6 @@ fn text_colour(f: &Frame, needle: &str) -> Color {
 
 #[test]
 fn a_markdown_picture_sits_on_the_paper_and_follows_the_theme() {
-    install();
     let dir = TempDir::new("theme-md-picture");
     std::fs::write(dir.join("clear.png"), png(40, 20)).unwrap();
     theme::set_dark(true);
@@ -115,7 +118,6 @@ fn a_markdown_picture_sits_on_the_paper_and_follows_the_theme() {
 
 #[test]
 fn cards_follow_a_change_of_theme() {
-    install();
     let dir = TempDir::new("theme-cards");
     let vcf = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana Diaz\r\nTEL;TYPE=CELL:+44 1234\r\nEND:VCARD\r\n";
     theme::set_dark(false);
@@ -149,7 +151,6 @@ fn mail_frame(doc: &mut Box<dyn Document>) -> Frame {
 
 #[test]
 fn an_attached_picture_sits_on_the_email_paper_in_both_modes() {
-    install();
     let dir = TempDir::new("theme-mail-picture");
     // Any bytes do: the stand-in decoder opens every picture.
     let body = eml("iVBORw0KGgo=");
@@ -165,7 +166,6 @@ fn an_attached_picture_sits_on_the_email_paper_in_both_modes() {
 
 #[test]
 fn an_open_email_header_follows_a_change_of_theme() {
-    install();
     let dir = TempDir::new("theme-mail-switch");
     theme::set_dark(false);
     let mut doc = open(&dir, "m.eml", eml("iVBORw0KGgo=").as_bytes());
@@ -205,9 +205,8 @@ impl documents::media::Engine for Silent {
 
 #[test]
 fn an_audio_files_see_through_cover_follows_a_change_of_theme() {
-    install();
     theme::set_dark(false);
-    let mut doc = documents::media::document(Box::new(Silent), "song.mp3".into(), false, Some(png(40, 40)), false);
+    let mut doc = documents::media::document(Box::new(Silent), "song.mp3".into(), false, Some(png(40, 40)), false, &FAKE);
     let light = view(&mut doc);
     assert_eq!(picture_colour(&light), Some(theme::surround().bg));
     theme::set_dark(true);

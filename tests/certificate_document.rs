@@ -6,7 +6,9 @@ mod support;
 use qlite::documents::{
     self,
     cert::{self, hash},
-    platform::CivilTime,
+    locale::CivilTime,
+    platform::{Platform, PORTABLE},
+    Host,
     theme::Palette,
     FixedMeasure, OpenContext, Viewport,
 };
@@ -39,26 +41,27 @@ const NOW: CivilTime = CivilTime { year: 2026, month: 12, day: 6, hour: 12, minu
 
 /// Windows' PKCS#12 import, faked: a store whose MAC salt reads BLANKPWD has an empty
 /// password and holds the root certificate.
-fn install() {
-    use qlite::documents::platform::{self, Platform, PORTABLE};
-    platform::install(Platform {
-        pfx_certificates: |pfx| {
-            if pfx.windows(8).any(|w| w == b"COUNTED!") {
-                COUNTED_IMPORTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-            pfx.windows(8).any(|w| w == b"BLANKPWD").then(|| vec![root()])
-        },
-        ..PORTABLE
-    });
+static FAKE: Platform = Platform {
+    pfx_certificates: |pfx| {
+        if pfx.windows(8).any(|w| w == b"COUNTED!") {
+            COUNTED_IMPORTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        pfx.windows(8).any(|w| w == b"BLANKPWD").then(|| vec![root()])
+    },
+    ..PORTABLE
+};
+
+/// Documents opened with the fakes above; jobs run there and then.
+fn host() -> Host {
+    Host { platform: &FAKE, ..Host::INLINE }
 }
 
 /// How often the fake import ran for a store whose salt contains COUNTED!.
 static COUNTED_IMPORTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn text(bytes: &[u8]) -> String {
-    install();
-    let cards = cert::parse_at(bytes, &Palette::default(), &NOW).unwrap();
-    let mut doc = documents::flow::FlowDocument::boxed("certificate", cards.into_flowed(), documents::flow::NoPictures, documents::Background::INLINE);
+    let cards = cert::parse_at(bytes, &Palette::default(), &NOW, &FAKE).unwrap();
+    let mut doc = documents::flow::FlowDocument::boxed("certificate", cards.into_flowed(), documents::flow::NoPictures, documents::Host::INLINE);
     doc.view(&Viewport::new(1200, 100_000), &FixedMeasure).texts().join(" | ")
 }
 
@@ -179,11 +182,11 @@ fn opening_a_file_uses_the_certificate_card_and_junk_gets_a_file_card() {
     let dir = TempDir::new("cert");
     let p = dir.join("site.crt");
     std::fs::write(&p, pem("CERTIFICATE", &root())).unwrap();
-    let mut doc = documents::open(&p, &OpenContext::default());
+    let mut doc = documents::open(&p, &OpenContext { host: host(), ..OpenContext::default() });
     assert_eq!(doc.kind(), "certificate");
     let p = dir.join("junk.cer");
     std::fs::write(&p, b"\x30\x03\x02\x01").unwrap();
-    let mut junk = documents::open(&p, &OpenContext::default());
+    let mut junk = documents::open(&p, &OpenContext { host: host(), ..OpenContext::default() });
     assert_eq!(junk.kind(), "file-card");
     let t = junk.view(&Viewport::new(800, 600), &FixedMeasure).texts().join(" ");
     assert!(t.contains("isn't a certificate file"), "{t}");
@@ -194,12 +197,12 @@ fn opening_a_file_uses_the_certificate_card_and_junk_gets_a_file_card() {
 fn damaged_certificates_never_panic() {
     let good = der::signed_data(&[leaf("271231235900Z"), root()], Some((ROOT, &[0x00, 0x9A, 0x51])));
     for cut in 0..good.len() {
-        let _ = cert::parse_at(&good[..cut], &Palette::default(), &NOW);
+        let _ = cert::parse_at(&good[..cut], &Palette::default(), &NOW, &FAKE);
     }
     let mut flipped = good.clone();
     for i in (0..flipped.len()).step_by(3) {
         flipped[i] ^= 0x5A;
-        let _ = cert::parse_at(&flipped, &Palette::default(), &NOW);
+        let _ = cert::parse_at(&flipped, &Palette::default(), &NOW, &FAKE);
     }
 }
 

@@ -1,34 +1,34 @@
-//! What the document layer needs from the operating system: local time, the ANSI and other
-//! code pages, an image decoder, a media player, fonts and signature checks. (Waking the
-//! window from another thread comes with each document's context: see `later`.) The Windows
-//! side installs the real ones at start (`src/win/platform.rs`); until then (and off Windows, where only tests run) the stand-ins
-//! below apply: UTC, Windows-1252 and no image decoder.
+//! What documents need from outside themselves, passed in with each document's context
+//! ([`OpenContext::host`](super::OpenContext)): Windows' picture decoders, media player,
+//! fonts, signature checks, clipboard and browser ([`Platform`]), and how to run work off the
+//! UI thread and wake the window ([`Host`]). The Viewer passes the Windows ones
+//! (`src/win/platform.rs`); off Windows, where only tests run, [`PORTABLE`] stands in, and a
+//! test passes its own fakes in the same way. (Local time and code pages are in `locale`.)
 //!
 //! Keeping these behind function pointers keeps every module in this directory but `pdf`
 //! free of Windows code, so the whole document layer builds and is tested on Linux.
 
-use std::{io, path::Path, sync::OnceLock};
+use std::{fmt, io, path::Path};
 
-use super::{image::Source, media::Engine, program::Trust, Bitmap, Color, Rect, Size};
+use super::{image::Source, later, media::Engine, Bitmap, Color, Rect, Size};
 use crate::photo_pipe::{Pipes, PhotoInput};
 
-/// A wall-clock date and time to the minute.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CivilTime {
-    pub year: i64,
-    pub month: u32,
-    pub day: u32,
-    pub hour: u32,
-    pub minute: u32,
+/// What Windows says about a file's signature.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trust {
+    /// Signed, and the signature checks out to a root this PC trusts.
+    Valid,
+    /// No signature in the file, but Windows vouches for it through a catalog (system files).
+    Catalog,
+    NotSigned,
+    /// Signed, but the signature fails: why, in words.
+    Bad(String),
+    /// Windows couldn't be asked, or couldn't answer.
+    Unchecked(String),
 }
 
+/// The operating system's side of a document.
 pub struct Platform {
-    /// UTC to the user's local time.
-    pub local_time: fn(CivilTime) -> CivilTime,
-    /// Text in the system ANSI code page.
-    pub ansi_decode: fn(&[u8]) -> String,
-    /// Text in a Windows code page (1250, 932, 65001...), `None` if the OS has no such code page.
-    pub codepage_decode: fn(u32, &[u8]) -> Option<String>,
     /// An image file, opened by Windows Imaging Component for decoding at any size in this
     /// process. Only pictures `picture_decoding` gives to WIC reach it.
     pub open_image: fn(&Path) -> Result<Box<dyn Source>, String>,
@@ -74,9 +74,6 @@ const NO_DECODER: &str = "Images are decoded by Windows Imaging Component, which
 
 /// The stand-ins.
 pub const PORTABLE: Platform = Platform {
-    local_time: |utc| utc,
-    ansi_decode: |bytes| bytes.iter().map(|&b| cp1252(b)).collect(),
-    codepage_decode: |_, _| None,
     open_image: |_| Err(NO_DECODER.to_string()),
     decode_image: |_, _, _| Err(NO_DECODER.to_string()),
     open_image_part: |_, _, _, _| Err(NO_DECODER.to_string()),
@@ -97,27 +94,34 @@ const NO_FONTS: &str = "Fonts are loaded by Windows, which this isn't";
 
 const NO_PLAYER: &str = "Audio and video are played by Windows Media Foundation, which needs Windows";
 
-static INSTALLED: OnceLock<Platform> = OnceLock::new();
-
-/// Installs the real implementations, once, before the first document opens. Returns false
-/// if some were already installed (the first stay).
-pub fn install(p: Platform) -> bool {
-    INSTALLED.set(p).is_ok()
+impl fmt::Debug for Platform {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Platform")
+    }
 }
 
-pub(crate) fn get() -> &'static Platform {
-    INSTALLED.get().unwrap_or(&PORTABLE)
+/// How documents reach outside themselves: start work off the UI thread (see [`later`]), ask
+/// the window to paint again, and call the operating system.
+#[derive(Clone, Copy, Debug)]
+pub struct Host {
+    /// Starts `job` (named for the debugger): on a thread of its own, or there and then.
+    pub spawn: fn(&'static str, later::Job) -> io::Result<()>,
+    /// Asks the window to paint again. Called from any thread; never blocks.
+    pub wake: fn(),
+    pub platform: &'static Platform,
 }
 
-/// Windows-1252: Latin-1 plus printable characters in 0x80-0x9F.
-pub(crate) fn cp1252(b: u8) -> char {
-    const HIGH: [u16; 32] = [
-        0x20AC, 0xFFFD, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152,
-        0xFFFD, 0x017D, 0xFFFD, 0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122,
-        0x0161, 0x203A, 0x0153, 0xFFFD, 0x017E, 0x0178,
-    ];
-    match b {
-        0x80..=0x9F => char::from_u32(HIGH[(b - 0x80) as usize] as u32).unwrap_or(char::REPLACEMENT_CHARACTER),
-        _ => b as char,
+fn no_window() {}
+
+impl Host {
+    /// Threads, no window to wake, the stand-ins (the Viewer passes its own).
+    pub const THREADS: Host = Host { spawn: later::on_a_thread, wake: no_window, platform: &PORTABLE };
+    /// Runs every job before `start` returns; nothing to wake; the stand-ins.
+    pub const INLINE: Host = Host { spawn: later::inline, wake: no_window, platform: &PORTABLE };
+
+    /// The same, but running jobs there and then (inside an email nothing repaints a
+    /// document that fills in later).
+    pub fn inline(self) -> Host {
+        Host { spawn: later::inline, ..self }
     }
 }

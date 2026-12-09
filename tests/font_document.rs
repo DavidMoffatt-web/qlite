@@ -199,7 +199,7 @@ fn no_woff2(_: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn sample_items(font: &Font) -> Vec<(String, Family, i32, bool)> {
-    let mut doc = documents::flow::FlowDocument::plain_boxed("font", font.cards(&Default::default()), Default::default(), documents::flow::NoPictures, |_, _| None, documents::Background::INLINE);
+    let mut doc = documents::flow::FlowDocument::plain_boxed("font", font.cards(&Default::default()), Default::default(), documents::flow::NoPictures, |_, _| None, documents::Host::INLINE);
     let frame = doc.view(&Viewport::new(1400, 100_000), &FixedMeasure);
     frame
         .items

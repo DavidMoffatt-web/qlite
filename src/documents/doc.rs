@@ -38,7 +38,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let file = File::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
     let mut cf = CompoundFile::open(file).map_err(|_| "This isn't a Word 97-2003 document, or it is damaged".to_string())?;
     let parsed = parse_compound(&mut cf)?;
-    Ok(FlowDocument::boxed("doc", parsed.flowed, DataPictures { pictures: parsed.pictures, cf }, ctx.background))
+    Ok(FlowDocument::boxed("doc", parsed.flowed, DataPictures { pictures: parsed.pictures, cf }, ctx.host))
 }
 
 /// A picture in the Data stream: where its image bytes are, and what they are.
@@ -886,7 +886,7 @@ pub fn parse(
                 0x1E => b.text('\u{2011}', style),
                 0x00..=0x08 | 0x0E..=0x12 | 0x16..=0x1F => {}
                 // Compressed text is Windows-1252.
-                _ if piece.compressed => b.text(super::platform::cp1252(unit as u8), style),
+                _ if piece.compressed => b.text(super::locale::cp1252(unit as u8), style),
                 _ => b.text(char::from_u32(unit as u32).unwrap_or('\u{FFFD}'), style),
             }
         }

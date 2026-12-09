@@ -285,7 +285,7 @@ impl Encoding {
                 });
                 char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
             }
-            Encoding::Ansi => (super::platform::get().ansi_decode)(line),
+            Encoding::Ansi => (super::locale::get().ansi_decode)(line),
         };
         expand_tabs(text)
     }

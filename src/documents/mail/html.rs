@@ -271,7 +271,7 @@ pub fn decode_entities(s: &str) -> String {
             };
             v.map(|v| match v {
                 // Windows-1252 code points written as numbers.
-                0x80..=0x9F => crate::documents::platform::cp1252(v as u8),
+                0x80..=0x9F => crate::documents::locale::cp1252(v as u8),
                 _ => char::from_u32(v).unwrap_or('\u{FFFD}'),
             })
         } else {

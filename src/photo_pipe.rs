@@ -275,9 +275,8 @@ pub struct Timeouts {
 }
 
 impl Decoder {
-    /// The decoder the platform installed (none off Windows: starting one fails).
-    pub fn installed() -> Self {
-        let p = crate::documents::platform::get();
+    /// The decoder `p` starts (none off Windows: starting one fails).
+    pub fn of(p: &crate::documents::platform::Platform) -> Self {
         Decoder { spawn: Arc::new(p.spawn_photo_decoder), timeouts: Timeouts::default(), on_peak: p.photo_decoded }
     }
 }

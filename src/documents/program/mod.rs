@@ -26,9 +26,8 @@ use super::{
     file_card::{civil, date_text_civil},
     flow::{FlowDocument, Flowed, PictureSource},
     later::{Answer, Later},
-    platform,
     theme::{self, Palette},
-    Background, Document, Format, Frame, Item, Measure, OpenContext, Rect, Viewport,
+    Host, Document, Format, Frame, Item, Measure, OpenContext, Rect, Viewport,
 };
 use hash::{Check, Hash, Wait};
 
@@ -40,19 +39,8 @@ pub const MAX_CHECK: u64 = 256 * 1024 * 1024;
 
 pub const FORMAT: Format = Format { name: "program", extensions: EXTENSIONS, folders: false, open };
 
-/// What Windows says about a file's signature.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Trust {
-    /// Signed, and the signature checks out to a root this PC trusts.
-    Valid,
-    /// No signature in the file, but Windows vouches for it through a catalog (system files).
-    Catalog,
-    NotSigned,
-    /// Signed, but the signature fails: why, in words.
-    Bad(String),
-    /// Windows couldn't be asked, or couldn't answer.
-    Unchecked(String),
-}
+/// What Windows says about a file's signature (the platform's signature check answers it).
+pub use super::platform::Trust;
 
 impl Trust {
     pub fn text(&self) -> String {
@@ -102,7 +90,7 @@ struct ProgramDocument {
     pending: Option<Later<Trust>>,
     /// The hash, until it answers. Dropped with the document, which stops it.
     hashing: Option<Later<Hash>>,
-    bg: Background,
+    bg: Host,
     path: PathBuf,
     /// The links in the last frame, where they were drawn.
     links: Vec<(Rect, Link)>,
@@ -123,7 +111,7 @@ const COPIED: &str = "Copied";
 const LOOK_UP: &str = "Look up on VirusTotal";
 const START: &str = "Work it out";
 
-fn flow(p: Program, bg: Background) -> Box<dyn Document> {
+fn flow(p: Program, bg: Host) -> Box<dyn Document> {
     let pal = theme::palette();
     let flowed = p.cards(&pal);
     FlowDocument::plain_boxed("program", flowed, pal, p, |p, pal| Some(p.cards(pal)), bg)
@@ -213,11 +201,11 @@ impl Document for ProgramDocument {
         let link = self.links.iter().find(|(r, _)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom())?.1;
         match (link, &self.program.hash) {
             (Link::Copy, Hash::Done { hex, .. }) => {
-                (platform::get().copy_text)(hex);
+                (self.bg.platform.copy_text)(hex);
                 self.program.copied = true;
                 self.remake();
             }
-            (Link::LookUp, Hash::Done { hex, .. }) if self.program.virustotal => (platform::get().look_up_hash)(hex),
+            (Link::LookUp, Hash::Done { hex, .. }) if self.program.virustotal => (self.bg.platform.look_up_hash)(hex),
             (Link::Start, Hash::Waiting(_)) => {
                 self.start_hash();
                 if let Some(h) = answered(&mut self.hashing) {
@@ -248,13 +236,13 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
 }
 
 fn check_in_background(program: Program, path: PathBuf, ctx: &OpenContext) -> ProgramDocument {
-    let (hash_on, virustotal, bg) = (ctx.program_hash, ctx.virustotal, ctx.background);
+    let (hash_on, virustotal, bg) = (ctx.program_hash, ctx.virustotal, ctx.host);
     let len = std::fs::metadata(&path).map_or(0, |m| m.len());
     let big = len > MAX_CHECK;
     let pending = if big {
         None
     } else if program.has_signature || matches!(program.info, Info::Pe(_)) {
-        let check = platform::get().check_signature;
+        let check = bg.platform.check_signature;
         let path = path.clone();
         bg.start("signature", move |_| Some(check(&path))).ok()
     } else {
@@ -271,7 +259,7 @@ fn check_in_background(program: Program, path: PathBuf, ctx: &OpenContext) -> Pr
         None
     } else if len > hash::AUTO_MAX {
         Some(Wait::Big)
-    } else if (platform::get().on_network)(&path) {
+    } else if (bg.platform.on_network)(&path) {
         Some(Wait::Network)
     } else {
         None

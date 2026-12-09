@@ -9,7 +9,7 @@ use std::path::Path;
 
 use super::{
     cards::{Cards, Source},
-    platform::{self, CivilTime},
+    locale::{self, CivilTime},
     theme::{self, Palette},
     vtext::{Prop, Props},
     Document, Format, OpenContext,
@@ -25,7 +25,7 @@ pub const CAP: usize = 200;
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let src = Source::open(path, "calendar file", ctx)?;
     let cards = parse(src.bytes(), &theme::palette())?;
-    Ok(cards.plain_document("ics", src, parse, ctx.background))
+    Ok(cards.plain_document("ics", src, |s, pal, _| parse(s, pal), ctx.host))
 }
 
 #[derive(Default)]
@@ -204,7 +204,7 @@ impl When {
             at.hour = digits(&t[..2])?.min(23);
             at.minute = digits(&t[2..4])?.min(59);
             if v.ends_with('Z') || v.ends_with('z') {
-                at = (platform::get().local_time)(at);
+                at = (locale::get().local_time)(at);
             } else {
                 zone = p.param("TZID").map(|z| z.trim_matches('/').to_string()).filter(|z| !z.is_empty());
             }

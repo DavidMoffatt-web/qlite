@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use super::platform::Platform;
 use super::{
     codec::picture,
     image::Source,
@@ -96,18 +97,19 @@ pub fn best_picture(bytes: &[u8]) -> Option<(Vec<u8>, Size)> {
     Some((out, size))
 }
 
-/// An icon or cursor file, opened at its best picture.
-pub fn open_source(path: &Path) -> Result<Box<dyn Source>, String> {
+/// An icon or cursor file, opened at its best picture (decoded by `platform`).
+pub fn open_source(path: &Path, platform: &'static Platform) -> Result<Box<dyn Source>, String> {
     super::picture_decoding::checked_len(path, super::picture_decoding::ICON_BYTES, "This icon file is too large to preview")?;
     let best = super::with_file_bytes(path, best_picture).map_err(|e| e.to_string())?;
     let (bytes, size) = best.ok_or("This icon file has no pictures in it")?;
-    Ok(Box::new(Encoded { bytes, size }))
+    Ok(Box::new(Encoded { bytes, size, platform }))
 }
 
 /// A small encoded picture kept in memory and decoded again for each size asked.
 pub struct Encoded {
     pub bytes: Vec<u8>,
     pub size: Size,
+    pub platform: &'static Platform,
 }
 
 impl Source for Encoded {
@@ -116,6 +118,6 @@ impl Source for Encoded {
     }
 
     fn decode(&mut self, max: Size, bg: Color) -> Result<Bitmap, String> {
-        super::picture_decoding::decode_by_windows(&self.bytes, max, bg)
+        super::picture_decoding::decode_by_windows(&self.bytes, max, bg, self.platform)
     }
 }

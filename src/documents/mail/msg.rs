@@ -20,7 +20,7 @@ use cfb::CompoundFile;
 use super::{mime, rtf, Attachment, Body, Content, Copier, Message, MAX_DEPTH};
 use crate::documents::{
     codec::charset,
-    platform::{self, CivilTime},
+    locale::{self, CivilTime},
 };
 
 // Property ids.
@@ -406,7 +406,7 @@ fn person(name: &str, email: Option<&str>) -> String {
 }
 
 fn local(t: CivilTime) -> CivilTime {
-    (platform::get().local_time)(t)
+    (locale::get().local_time)(t)
 }
 
 fn date_only(t: CivilTime) -> String {

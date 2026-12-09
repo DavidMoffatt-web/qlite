@@ -1,6 +1,8 @@
-//! The real implementations of what the document layer asks of the OS
-//! (`qlite::documents::platform`): local time, the ANSI code page and the raw picture
-//! decoders (which picture goes to which is `qlite::documents::picture_decoding`'s job).
+//! The real implementations of what the document layer asks of the OS: local time and code
+//! pages (`qlite::documents::locale`, installed once), and the document hooks
+//! (`qlite::documents::platform`, passed with each document's context): the raw picture
+//! decoders (which picture goes to which is `qlite::documents::picture_decoding`'s job), the
+//! media player, fonts, signatures, clipboard and browser.
 
 use std::{
     path::Path,
@@ -9,7 +11,9 @@ use std::{
 
 use qlite::documents::{
     image::Source,
-    platform::{self, CivilTime, Platform},
+    later,
+    locale::{self, CivilTime, Locale},
+    platform::{Host, Platform},
     Bitmap, Color, Size,
 };
 use windows::Win32::{
@@ -21,27 +25,33 @@ use windows::Win32::{
 
 use super::wic;
 
-/// Hands the document layer the Windows implementations. Call before any document opens.
+/// Hands the document layer Windows' local time and code pages. Call before any document
+/// opens.
 pub fn install() {
-    platform::install(Platform {
-        local_time,
-        ansi_decode,
-        codepage_decode,
-        open_image,
-        decode_image,
-        open_image_part,
-        draw_metafile: super::gdiplus::draw_metafile,
-        spawn_photo_decoder: super::photo_child::spawn,
-        photo_decoded: super::photo_child::decoded,
-        open_media: super::media::open,
-        load_font: super::fonts::load,
-        unpack_woff2: super::fonts::unpack_woff2,
-        check_signature: super::signature::check,
-        pfx_certificates: super::signature::pfx_certificates,
-        copy_text,
-        look_up_hash,
-        on_network: |p| super::on_network(p.as_os_str()),
-    });
+    locale::install(Locale { local_time, ansi_decode, codepage_decode });
+}
+
+/// What documents get from Windows.
+pub static WINDOWS: Platform = Platform {
+    open_image,
+    decode_image,
+    open_image_part,
+    draw_metafile: super::gdiplus::draw_metafile,
+    spawn_photo_decoder: super::photo_child::spawn,
+    photo_decoded: super::photo_child::decoded,
+    open_media: super::media::open,
+    load_font: super::fonts::load,
+    unpack_woff2: super::fonts::unpack_woff2,
+    check_signature: super::signature::check,
+    pfx_certificates: super::signature::pfx_certificates,
+    copy_text,
+    look_up_hash,
+    on_network: |p| super::on_network(p.as_os_str()),
+};
+
+/// How the Viewer's documents reach outside themselves: threads, this window, Windows.
+pub fn host() -> Host {
+    Host { spawn: later::on_a_thread, wake, platform: &WINDOWS }
 }
 
 fn local_time(utc: CivilTime) -> CivilTime {
