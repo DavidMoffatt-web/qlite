@@ -13,6 +13,7 @@ mod icon;
 mod instance;
 mod media;
 mod mfplat;
+mod package;
 mod paint;
 mod photo_child;
 mod placement;

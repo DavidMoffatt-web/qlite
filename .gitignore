@@ -6,3 +6,4 @@ dist/*.csv
 *.zip
 *.exe.txt
 DM Samples/
+__pycache__/

@@ -15,6 +15,12 @@ param(
 
 $BudgetTtfpMs = 150; $BudgetPeakWsMB = 40; $BudgetHelperPrivateMB = 5
 
+# The Store (MSIX) build writes its log inside its package folder instead.
+if (-not $PSBoundParameters.ContainsKey('Log') -and -not (Test-Path -LiteralPath $Log) -and $env:LOCALAPPDATA) {
+  $packaged = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA "Packages\*\LocalCache\Local\qlite\qlite-debug.log") -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if ($packaged) { $Log = $packaged.FullName }
+}
 if (-not (Test-Path -LiteralPath $Log)) { Write-Warning "No debug log at $Log. Turn on debug mode first."; exit 1 }
 $rows = Get-Content -LiteralPath $Log | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } }
 if ($Last -gt 0) {
@@ -40,7 +46,7 @@ foreach ($g in ($rows | Where-Object role -eq 'viewer' | Group-Object pid)) {
           $ms = if ($r.event -eq 'first_paint') { $r.ttfp_ms } else { $r.swap_to_paint_ms }
           $previews += [pscustomobject]@{
             Time      = When $pending.t
-            File      = Split-Path -Leaf $pending.file
+            File      = if ($pending.file) { Split-Path -Leaf $pending.file } else { "" }
             Kind      = $pending.kind
             SizeKB    = if ($pending.size -ge 0) { [math]::Round($pending.size / 1KB) } else { "" }
             How       = $pending.event

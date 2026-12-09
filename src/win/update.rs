@@ -24,9 +24,8 @@ use qlite::update::{self, Files, Version};
 use windows::{
     core::{w, PCSTR, PCWSTR, PWSTR},
     Win32::{
-        Foundation::{CloseHandle, GetLastError, APPMODEL_ERROR_NO_PACKAGE, HANDLE, HMODULE, HWND, LPARAM, WPARAM},
+        Foundation::{CloseHandle, GetLastError, HANDLE, HMODULE, HWND, LPARAM, WPARAM},
         Networking::WinHttp::*,
-        Storage::Packaging::Appx::GetCurrentPackageFullName,
         System::{
             Com::{CoInitializeEx, COINIT_APARTMENTTHREADED},
             LibraryLoader::{GetProcAddress, LoadLibraryW},
@@ -78,8 +77,7 @@ pub enum Outcome {
 
 /// Whether this is a Microsoft Store (MSIX) copy, which the Store updates.
 pub fn packaged() -> bool {
-    let mut len = 0u32;
-    unsafe { GetCurrentPackageFullName(&mut len, PWSTR::null()) != APPMODEL_ERROR_NO_PACKAGE }
+    super::package::packaged()
 }
 
 /// Opens `url` in the user's browser.

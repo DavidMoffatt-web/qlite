@@ -214,13 +214,14 @@ pub fn set_startup(command: Option<&str>) {
     }
 }
 
-/// Opens the settings file in Notepad (the settings window's "Open settings file").
+/// Opens a file of qlite's in Notepad: the settings file (the settings window's "Open settings
+/// file") or the debug log.
 pub fn open_in_notepad(path: &Path) {
     // Full path: a bare name is looked up next to qlite.exe first, where a planted notepad.exe
     // would run instead.
     let windir = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
     let notepad = Path::new(&windir).join("System32").join("notepad.exe");
-    let _ = Command::new(notepad).arg(path).spawn();
+    let _ = Command::new(notepad).arg(super::package::real_path(path)).spawn();
 }
 
 /// Whether QuickLook is running in this session (other users' copies on a Shared host don't
@@ -260,7 +261,12 @@ unsafe fn show_menu(hwnd: HWND) {
     let Ok(menu) = CreatePopupMenu() else { return };
     let checked = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
     let _ = AppendMenuW(menu, MF_STRING | checked(PAUSED.load(Ordering::Relaxed)), CMD_PAUSE, w!("Pause"));
-    let _ = AppendMenuW(menu, MF_STRING | checked(startup_on()), CMD_STARTUP, w!("Start with Windows"));
+    if super::package::packaged() {
+        // The package's startup task is switched in Settings, which the item opens.
+        let _ = AppendMenuW(menu, MF_STRING, CMD_STARTUP, w!("Start with Windows..."));
+    } else {
+        let _ = AppendMenuW(menu, MF_STRING | checked(startup_on()), CMD_STARTUP, w!("Start with Windows"));
+    }
     if let Ok(themes) = CreatePopupMenu() {
         let current = THEME.load(Ordering::Relaxed);
         for (choice, label) in [(Choice::System, w!("Follow system")), (Choice::Light, w!("Light")), (Choice::Dark, w!("Dark"))] {
@@ -286,6 +292,7 @@ unsafe fn show_menu(hwnd: HWND) {
     let _ = DestroyMenu(menu);
     match cmd {
         CMD_PAUSE => send(Event::Tray(TrayCommand::Pause)),
+        CMD_STARTUP if super::package::packaged() => super::package::open_startup_settings(),
         CMD_STARTUP => {
             if let Ok(exe) = std::env::current_exe() {
                 send(Event::Tray(TrayCommand::StartWithWindows { on_now: startup_on(), exe }));

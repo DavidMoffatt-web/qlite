@@ -68,6 +68,11 @@ impl Out {
 /// Runs the update or rollback; the exit code (see `qlite::update::exit`).
 pub fn run(args: &AdminUpdate) -> i32 {
     let out = Out::open();
+    if super::package::packaged() {
+        // The Store owns the package's files and updates them; this copy never goes online.
+        out.line("This copy of qlite comes from the Microsoft Store, which updates it. Nothing was changed.");
+        return exit::NOT_WRITABLE;
+    }
     // The folder now: once qlite.exe is renamed aside this process's own path moves with it.
     let folder = this_copy();
     if args.rollback && args.zip.is_some() {

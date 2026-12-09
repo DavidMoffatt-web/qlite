@@ -3,6 +3,8 @@
 # - Every push to main, every pull request and every manual run ("Run workflow" on the Actions
 #   tab) uploads the zip as a run artifact, so anyone can build qlite from a fork without
 #   installing anything.
+# - The msix job packs the same files as an .msix for the Microsoft Store (see
+#   tools/make-msix.ps1), also uploaded as a run artifact.
 # - A version tag (v0.1.1, v0.2.0, ...) pushed to DavidMoffatt-web/qlite also attaches the zip
 #   and a SHA256SUMS.txt for it to its GitHub release, creating a draft release if there is none
 #   yet. The settings window's Update now checks the zip against that file.
@@ -94,6 +96,40 @@ jobs:
         with:
           name: ${{ steps.package.outputs.name }}
           path: ${{ steps.package.outputs.name }}.zip
+          if-no-files-found: error
+
+  # The same exe and pdfium.dll packed as an .msix for the Microsoft Store: the package to upload
+  # in Partner Center. The Store signs it itself, so no certificate is involved.
+  msix:
+    needs: build
+    runs-on: windows-2025
+    outputs:
+      name: ${{ steps.pack.outputs.name }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.build.outputs.name }}
+
+      - name: Pack
+        id: pack
+        shell: pwsh
+        env:
+          ZIP: ${{ needs.build.outputs.name }}.zip
+        run: |
+          Expand-Archive -Path $env:ZIP -DestinationPath unzipped
+          $dir = (Get-ChildItem unzipped -Directory | Select-Object -First 1).FullName
+          $name = $env:ZIP -replace '-win-x64\.zip$', '-x64'
+          .\tools\make-msix.ps1 -Exe "$dir\qlite.exe" -Pdfium "$dir\pdfium.dll" -Out "$name.msix"
+          "name=$name" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.pack.outputs.name }}.msix
+          path: ${{ steps.pack.outputs.name }}.msix
           if-no-files-found: error
 
   publish:

@@ -496,7 +496,12 @@ unsafe fn build(hinst: HINSTANCE) {
         }
     }
     note(general, -1, "F, or the Fill / Fit button in a Preview, also changes these.", (22, 322, 420, 20));
-    check(general, ID_STARTUP, "Start qlite with Windows", (10, 360, 300, 22));
+    if super::package::packaged() {
+        // A Store install starts through its startup task, switched in Windows' Settings.
+        button(general, ID_STARTUP, "Start with Windows...", (10, 358, 180, 28));
+    } else {
+        check(general, ID_STARTUP, "Start qlite with Windows", (10, 360, 300, 22));
+    }
 
     // File types. Rows of 22 px keep the buttons and the autoplay box on the page with 16 rows.
     const ROW: i32 = 22;
@@ -850,7 +855,7 @@ fn apply() -> bool {
             return false;
         }
     }
-    if startup != startup_was {
+    if startup != startup_was && !super::package::packaged() {
         let exe = std::env::current_exe().unwrap_or_default();
         tray::set_startup(startup.then(|| startup_command(&exe)).as_deref());
     }
@@ -1058,6 +1063,7 @@ fn command(hwnd: HWND, id: i32, code: u32) {
             }
             changed();
         }
+        ID_STARTUP if super::package::packaged() => super::package::open_startup_settings(),
         ID_DEBUG if code == BN_CLICKED => {
             with(|s| s.debug = !s.debug);
             changed();
