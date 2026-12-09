@@ -21,7 +21,7 @@ use std::{
     },
 };
 
-use crate::documents::{image, platform, Bitmap, Color, Size};
+use crate::documents::{picture_decoding, platform, Bitmap, Color, Size};
 
 /// Decoded pixels kept for pictures off screen. The same as a PDF's page cache.
 pub const BUDGET_BYTES: usize = 4 * 1024 * 1024;
@@ -82,7 +82,7 @@ impl Worker {
             .spawn(move || {
                 // Ends when the document (and with it the sender) is dropped.
                 while let Ok(Job { key, bytes }) = rx.recv() {
-                    let result = image::decode_bytes(&bytes, key.size, key.bg);
+                    let result = picture_decoding::decode_bytes(&bytes, Some(&key.name), key.size, key.bg);
                     drop(bytes);
                     if tx.send((key, result)).is_err() {
                         return;
@@ -135,7 +135,7 @@ impl Pictures {
     }
 
     fn decode_here(&mut self, job: Job) -> Picture {
-        match image::decode_bytes(&job.bytes, job.key.size, job.key.bg) {
+        match picture_decoding::decode_bytes(&job.bytes, Some(&job.key.name), job.key.size, job.key.bg) {
             Ok(b) => {
                 let bitmap = Arc::new(b);
                 self.slots.insert(job.key, Slot::Ready { bitmap: bitmap.clone(), used: self.view });

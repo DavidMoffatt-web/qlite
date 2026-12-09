@@ -19,6 +19,7 @@ use windows::{
 
 use qlite::documents::{
     image::{composite, fit_within, Orientation, Source},
+    picture_decoding::{self, InstallHint},
     Bitmap, Color, Rect, Size,
 };
 
@@ -55,6 +56,10 @@ fn unreadable(e: windows::core::Error) -> String {
     }
 }
 
+/// Rows pulled from the scaler at a time when a turned photo is placed upright: 64 rows of a
+/// 1920-pixel picture is 480 KB.
+const BAND_ROWS: u32 = 64;
+
 /// HEIC and HEIF photos need two free Microsoft Store extensions: HEIF Image Extensions for
 /// the container and HEVC Video Extensions for the pictures in it.
 const HEIC_HELP: &str =
@@ -72,19 +77,26 @@ const AVIF_HELP: &str =
 const AVIF_NO_MF: &str =
     "Windows can't open AVIF pictures here: they need Windows Media Foundation, which this edition of Windows doesn't have (install the Media Feature Pack)";
 
-fn codec_hint(path: &Path) -> Option<&'static str> {
-    let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+/// What to say when WIC can't open a picture starting with `header` (named `name`): which
+/// Store extensions it needs, by what it is rather than what it's called.
+fn codec_hint(header: &[u8], name: Option<&str>) -> Option<&'static str> {
     let mf = super::mfplat::available();
-    match ext.as_str() {
-        "heic" | "heif" => Some(if mf { HEIC_HELP } else { HEIC_NO_MF }),
-        "avif" => Some(if mf { AVIF_HELP } else { AVIF_NO_MF }),
-        _ => None,
-    }
+    Some(match picture_decoding::install_hint(header, name)? {
+        InstallHint::Heic if mf => HEIC_HELP,
+        InstallHint::Heic => HEIC_NO_MF,
+        InstallHint::Avif if mf => AVIF_HELP,
+        InstallHint::Avif => AVIF_NO_MF,
+    })
+}
+
+fn file_hint(path: &Path) -> Option<&'static str> {
+    let name = path.file_name().map(|n| n.to_string_lossy());
+    codec_hint(&picture_decoding::file_header(path), name.as_deref())
 }
 
 impl Image<'static> {
     pub fn from_file(path: &Path) -> Result<Self, String> {
-        let hint = codec_hint(path);
+        let hint = file_hint(path);
         let fail = |e: windows::core::Error| hint.map_or_else(|| unreadable(e.clone()), str::to_string);
         let factory = factory()?;
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -131,16 +143,18 @@ impl Image<'static> {
 
 impl<'a> Image<'a> {
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, String> {
+        let hint = codec_hint(&bytes[..bytes.len().min(picture_decoding::HEADER_BYTES)], None);
+        let fail = |e: windows::core::Error| hint.map_or_else(|| unreadable(e.clone()), str::to_string);
         let factory = factory()?;
         let frame = unsafe {
             let stream = factory.CreateStream().map_err(unreadable)?;
             stream.InitializeFromMemory(bytes).map_err(unreadable)?;
-            let decoder = factory
-                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
-                .map_err(unreadable)?;
-            decoder.GetFrame(0).map_err(unreadable)?
+            let decoder = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).map_err(fail)?;
+            decoder.GetFrame(0).map_err(fail)?
         };
-        Self::from_frame(factory, frame)
+        let mut image = Self::from_frame(factory, frame).map_err(|e| hint.map_or(e, str::to_string))?;
+        image.codec_hint = hint;
+        Ok(image)
     }
 
     fn from_frame(factory: IWICImagingFactory, frame: IWICBitmapFrameDecode) -> Result<Self, String> {
@@ -232,17 +246,34 @@ impl Source for Image<'_> {
         let target = self.orientation.displayed(fit_within(self.size(), max));
         let (w, h) = (target.width as u32, target.height as u32);
         let stride = w * 4;
+        // Upright, the scaled picture lands straight in the result. Turned, it is pulled a
+        // band of rows at a time and each band placed upright, so the stored copy is never
+        // held whole next to the upright one (a phone photo is usually turned).
         let mut pixels = vec![0u8; (stride * h) as usize];
+        let hint = self.codec_hint;
+        let failed = |e: windows::core::Error| hint.map_or_else(|| unreadable(e), str::to_string);
         unsafe {
             let scaler = self.factory.CreateBitmapScaler().map_err(unreadable)?;
             scaler.Initialize(&self.frame, w, h, WICBitmapInterpolationModeFant).map_err(unreadable)?;
             let conv = self.factory.CreateFormatConverter().map_err(unreadable)?;
             conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)
                 .map_err(unreadable)?;
-            let hint = self.codec_hint;
-            conv.CopyPixels(std::ptr::null(), stride, &mut pixels).map_err(|e| hint.map_or_else(|| unreadable(e), str::to_string))?;
+            if self.orientation == Orientation::UPRIGHT {
+                conv.CopyPixels(std::ptr::null(), stride, &mut pixels).map_err(failed)?;
+            } else {
+                let mut band = vec![0u8; (stride * BAND_ROWS.min(h)) as usize];
+                let mut y = 0;
+                while y < h {
+                    let rows = BAND_ROWS.min(h - y);
+                    let part = &mut band[..(stride * rows) as usize];
+                    let rect = WICRect { X: 0, Y: y as i32, Width: w as i32, Height: rows as i32 };
+                    conv.CopyPixels(&rect, stride, part).map_err(failed)?;
+                    self.orientation.place_rows(part, y as i32, w as i32, h as i32, &mut pixels);
+                    y += rows;
+                }
+            }
         }
-        let flat = composite(target.width, target.height, pixels, bg);
-        Ok(if self.orientation == Orientation::UPRIGHT { flat } else { self.orientation.apply(&flat) })
+        let upright = self.orientation.displayed(target);
+        Ok(composite(upright.width, upright.height, pixels, bg))
     }
 }

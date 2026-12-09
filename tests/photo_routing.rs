@@ -5,7 +5,7 @@
 use std::io;
 
 use qlite::documents::{
-    image::{decode_bytes, decode_file},
+    picture_decoding,
     platform::{self, Platform, PORTABLE},
     Color, Size,
 };
@@ -29,14 +29,18 @@ fn heic() -> Vec<u8> {
     b
 }
 
+fn decode_file(path: &std::path::Path, max: Size, bg: Color) -> Result<qlite::documents::Bitmap, String> {
+    picture_decoding::open(path)?.decode(max, bg)
+}
+
 const MAX: Size = Size { width: 100, height: 100 };
 const BG: Color = Color { r: 0, g: 0, b: 0 };
 
 #[test]
 fn heic_bytes_go_to_a_decoder_and_other_pictures_stay_in_process() {
     install();
-    assert_eq!(decode_bytes(&heic(), MAX, BG).err().unwrap(), FAILED);
-    assert_eq!(decode_bytes(b"\xFF\xD8\xFF\xE0\0\x10JFIF\0", MAX, BG).err().unwrap(), IN_PROCESS);
+    assert_eq!(picture_decoding::decode_bytes(&heic(), None, MAX, BG).err().unwrap(), FAILED);
+    assert_eq!(picture_decoding::decode_bytes(b"\xFF\xD8\xFF\xE0\0\x10JFIF\0", None, MAX, BG).err().unwrap(), IN_PROCESS);
 }
 
 #[test]

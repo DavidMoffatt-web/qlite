@@ -9,12 +9,9 @@ use std::path::Path;
 
 use super::{
     codec::picture,
-    image::{self, Source},
+    image::Source,
     Bitmap, Color, Size,
 };
-
-/// Largest icon file read: real ones are a few hundred KB at most.
-const MAX_FILE: u64 = 16 * 1024 * 1024;
 
 /// One picture listed in an icon's directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,10 +98,7 @@ pub fn best_picture(bytes: &[u8]) -> Option<(Vec<u8>, Size)> {
 
 /// An icon or cursor file, opened at its best picture.
 pub fn open_source(path: &Path) -> Result<Box<dyn Source>, String> {
-    let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if len > MAX_FILE {
-        return Err("This icon file is too large to preview".to_string());
-    }
+    super::picture_decoding::checked_len(path, super::picture_decoding::ICON_BYTES, "This icon file is too large to preview")?;
     let best = super::with_file_bytes(path, best_picture).map_err(|e| e.to_string())?;
     let (bytes, size) = best.ok_or("This icon file has no pictures in it")?;
     Ok(Box::new(Encoded { bytes, size }))
@@ -122,6 +116,6 @@ impl Source for Encoded {
     }
 
     fn decode(&mut self, max: Size, bg: Color) -> Result<Bitmap, String> {
-        image::decode_bytes(&self.bytes, max, bg)
+        super::picture_decoding::decode_by_windows(&self.bytes, max, bg)
     }
 }

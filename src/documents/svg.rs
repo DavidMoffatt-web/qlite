@@ -19,9 +19,6 @@ pub const EXTENSIONS: &[&str] = &["svg"];
 
 pub const FORMAT: Format = Format { name: "svg", extensions: EXTENSIONS, folders: false, open };
 
-/// Largest drawing read: real ones are rarely over a few MB.
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
-
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     if !ctx.svg {
         return super::text::open_text(path, ctx).map(|d| Box::new(d) as Box<dyn Document>);
@@ -37,9 +34,7 @@ pub struct Svg {
 
 impl Svg {
     pub fn open(path: &Path) -> Result<Self, String> {
-        if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > MAX_BYTES {
-            return Err("This drawing is too large to preview".to_string());
-        }
+        super::picture_decoding::checked_len(path, super::picture_decoding::SVG_BYTES, "This drawing is too large to preview")?;
         let dir = path.parent().map(Path::to_path_buf);
         super::with_file_bytes(path, |bytes| Self::from_bytes(bytes, dir)).map_err(|e| e.to_string())?
     }

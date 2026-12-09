@@ -57,6 +57,7 @@ pub mod ooxml;
 pub mod page_stack;
 #[cfg(windows)]
 pub mod pdf;
+pub mod picture_decoding;
 pub mod pictures;
 pub mod platform;
 pub mod ppt;
@@ -428,7 +429,7 @@ pub enum Embedded {
 pub fn open_embedded(path: &Path, ctx: &OpenContext) -> Result<Embedded, String> {
     let format = embeddable(path)?;
     if [image::FORMAT.name, raw::FORMAT.name, psd::FORMAT.name, svg::FORMAT.name].contains(&format.name) {
-        let src = image::open_source(path)?;
+        let src = picture_decoding::open(path)?;
         let size = src.size();
         return Ok(Embedded::Picture { doc: image::document_on_paper(src), size });
     }

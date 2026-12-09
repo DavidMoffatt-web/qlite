@@ -7,17 +7,17 @@
 //! plain Rust, tested on Linux through a [`Source`] stand-in. WebP is decoded in Rust
 //! ([`webp`](super::webp)), by its header, so it needs no Store extension.
 //!
-//! The decoder is reusable: docx and pptx pictures call [`decode_bytes`] (or [`decode_file`]).
+//! Which reader a picture goes to (this module's WIC, or WebP, icons, metafiles, Photoshop,
+//! RAW, SVG, a photo decoder process) is decided in [`picture_decoding`](super::picture_decoding),
+//! for files and for pictures inside other files alike.
 //!
 //! A multi-page TIFF (scans, faxes) is shown as a stack of pages like a PDF, with a page label.
 //! Only the tiles of pages on screen are decoded, under a 4 MB cache like PDF's.
 
 use std::{path::Path, sync::Arc};
 
-use crate::photo_pipe::{self, ChildPhoto, Decoder};
-
 use super::{
-    icon, theme, webp, page_stack::{self, PageSource, PageStack, PagedDocument, PlacedPage, TileCache},
+    theme, page_stack::{self, PageSource, PageStack, PagedDocument, PlacedPage, TileCache},
     Bitmap, Color, Document, Format, Selectable, Frame, Item, Measure, OpenContext, Rect, Size, Steps, TextStyle, ViewMode, Viewport,
 };
 
@@ -33,7 +33,7 @@ pub const FORMAT: Format = Format { name: "image", extensions: EXTENSIONS, folde
 const PAGE_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    open_picture(path, open_source(path)?)
+    open_picture(path, super::picture_decoding::open(path)?)
 }
 
 /// The document for picture file `path` opened as `src`: a stack of pages for a multi-page
@@ -45,64 +45,6 @@ pub fn open_picture(path: &Path, src: Box<dyn Source>) -> Result<Box<dyn Documen
     let mut doc = ImageDoc::new(src, surround_bg);
     doc.path = Some(path.to_path_buf());
     Ok(Box::new(doc))
-}
-
-/// An image file, opened for decoding at any size. A HEIC, HEIF or AVIF photo (by its
-/// header, not its name) goes to a decoder process; everything else is decoded here.
-/// Camera RAW, Photoshop and SVG files are pictures too, each read by its own module.
-pub fn open_source(path: &Path) -> Result<Box<dyn Source>, String> {
-    if photo_pipe::file_is_heavy(path) {
-        return Ok(Box::new(ChildPhoto::open(Decoder::installed(), path)?));
-    }
-    let header = file_header(path);
-    if webp::is_webp(&header) {
-        return Ok(Box::new(webp::Webp::open(path)?));
-    }
-    if metafile_kind(&header).is_some() {
-        return Ok(Box::new(MetafileSource::open(path)?));
-    }
-    let ext = super::extension(path);
-    if icon::is_icon(&header) && matches!(ext.as_str(), "ico" | "cur") {
-        return icon::open_source(path);
-    }
-    if super::psd::is_psd(&header) {
-        return Ok(Box::new(super::psd::Psd::open(path)?));
-    }
-    if super::raw::EXTENSIONS.contains(&ext.as_str()) {
-        return super::raw::open_source(path);
-    }
-    if super::svg::EXTENSIONS.contains(&ext.as_str()) {
-        return Ok(Box::new(super::svg::Svg::open(path)?));
-    }
-    (super::platform::get().open_image)(path)
-}
-
-/// The first bytes of a file (fewer if it is shorter, none if it can't be read).
-fn file_header(path: &Path) -> Vec<u8> {
-    use std::io::Read;
-    let mut header = Vec::with_capacity(64);
-    let _ = std::fs::File::open(path).and_then(|f| f.take(64).read_to_end(&mut header));
-    header
-}
-
-/// Decodes the first frame of an encoded image (PNG, JPG, GIF, BMP, TIFF, WebP/HEIC with codec)
-/// to fit inside `max` (see [`fit_within`]: aspect kept, never enlarged), upright, with
-/// transparency laid over `bg`. Draw it into any rect; the window scales it.
-/// `Err` = unreadable, or no codec (always, off Windows).
-/// A HEIC or HEIF picture is decoded by a decoder process, like a HEIC file.
-pub fn decode_bytes(bytes: &[u8], max: Size, bg: Color) -> Result<Bitmap, String> {
-    if photo_pipe::is_heavy(bytes) {
-        return ChildPhoto::from_bytes(Decoder::installed(), bytes)?.decode(max, bg);
-    }
-    if webp::is_webp(bytes) {
-        return webp::decode_bytes(bytes, max, bg);
-    }
-    (super::platform::get().decode_image)(bytes, max, bg)
-}
-
-/// [`decode_bytes`] for a file on disk; WIC reads only what it needs from the file.
-pub fn decode_file(path: &Path, max: Size, bg: Color) -> Result<Bitmap, String> {
-    open_source(path)?.decode(max, bg)
 }
 
 /// An image that can be decoded at any size: WIC on Windows, a stand-in in tests.
@@ -445,11 +387,9 @@ pub fn vector_size(natural: Size) -> Size {
     Size { width: ((w * scale).round() as i32).max(1), height: ((h * scale).round() as i32).max(1) }
 }
 
-/// Largest WMF or EMF file read for a preview.
-const MAX_METAFILE: u64 = 64 * 1024 * 1024;
-
 /// A WMF or EMF file, drawn by Windows (GDI+) at whatever size is shown. The file is mapped
-/// for each drawing rather than kept in memory (up to [`MAX_METAFILE`]) for the preview's life.
+/// for each drawing rather than kept in memory (up to `picture_decoding::METAFILE_BYTES`) for
+/// the preview's life.
 pub struct MetafileSource {
     path: std::path::PathBuf,
     size: Size,
@@ -457,9 +397,7 @@ pub struct MetafileSource {
 
 impl MetafileSource {
     pub fn open(path: &Path) -> Result<Self, String> {
-        if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > MAX_METAFILE {
-            return Err("This drawing is too large to preview".to_string());
-        }
+        super::picture_decoding::checked_len(path, super::picture_decoding::METAFILE_BYTES, "This drawing is too large to preview")?;
         let natural = super::with_file_bytes(path, metafile_size).map_err(|e| e.to_string())?;
         let natural = natural.ok_or("This is not a WMF or EMF drawing")?;
         Ok(MetafileSource { size: vector_size(natural), path: path.to_path_buf() })
@@ -481,6 +419,17 @@ impl Source for MetafileSource {
         let b = super::with_file_bytes(&self.path, draw).map_err(|e| e.to_string())??;
         Ok(composite(b.width, b.height, b.bgrx, bg))
     }
+}
+
+/// WMF or EMF `bytes` (a picture inside a document) drawn to fill `max`, keeping its shape:
+/// sharp at any size, so it is enlarged as well as shrunk. See-through where it draws
+/// nothing, so a slide's background shows under it.
+pub fn draw_metafile(bytes: &[u8], max: Size) -> Result<Bitmap, String> {
+    let natural = metafile_size(bytes).ok_or("This picture is a damaged WMF or EMF")?;
+    let big = Size { width: natural.width.max(1) * 64, height: natural.height.max(1) * 64 };
+    let full = fit_within(big, max);
+    let (w, h) = (full.width.max(1), full.height.max(1));
+    (super::platform::get().draw_metafile)(bytes, Size { width: w, height: h }, Rect::new(0, 0, w, h))
 }
 
 /// The size to decode an image of `native` size to so it fits inside `max`: same aspect ratio,
@@ -609,6 +558,37 @@ impl Orientation {
             7 => (w - 1 - dy, h - 1 - dx),
             8 => (w - 1 - dy, dx),
             _ => (dx, dy),
+        }
+    }
+
+    /// Where stored pixel (`sx`, `sy`) of an image stored `w` x `h` lands upright: the inverse
+    /// of [`stored_point`](Self::stored_point).
+    fn display_point(&self, sx: i32, sy: i32, w: i32, h: i32) -> (i32, i32) {
+        match self.0 {
+            2 => (w - 1 - sx, sy),
+            3 => (w - 1 - sx, h - 1 - sy),
+            4 => (sx, h - 1 - sy),
+            5 => (sy, sx),
+            6 => (h - 1 - sy, sx),
+            7 => (h - 1 - sy, w - 1 - sx),
+            8 => (sy, w - 1 - sx),
+            _ => (sx, sy),
+        }
+    }
+
+    /// Writes stored rows `y0..` (`rows`, 4 bytes a pixel, `w` wide) of an image stored `w` x
+    /// `h` into `upright`, the whole image turned the right way up. A decoder can then hand
+    /// over the stored image a band at a time, so it and its upright copy are never both held
+    /// in full.
+    pub fn place_rows(&self, rows: &[u8], y0: i32, w: i32, h: i32, upright: &mut [u8]) {
+        let out_w = self.displayed(Size { width: w, height: h }).width;
+        for (r, row) in rows.chunks_exact((w * 4) as usize).enumerate() {
+            let sy = y0 + r as i32;
+            for (sx, px) in row.chunks_exact(4).enumerate() {
+                let (dx, dy) = self.display_point(sx as i32, sy, w, h);
+                let i = ((dy * out_w + dx) * 4) as usize;
+                upright[i..i + 4].copy_from_slice(px);
+            }
         }
     }
 
