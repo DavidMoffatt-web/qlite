@@ -72,6 +72,50 @@ impl Modifiers {
     }
 }
 
+/// Modifier keys the keyboard hook saw go down itself, as a second opinion beside Windows'
+/// own key state. Another app's hook earlier in line can swallow a modifier (PowerToys
+/// does this with Alt for Alt+Space), so Windows never marks it held and Alt+Space would
+/// read as plain Space. The hook sees the key go down before the other app swallows it.
+///
+/// A modifier counts as held from its key-down until its key-up, but only for
+/// [`SeenModifiers::FRESH_MS`] after the last key-down: a held key repeats, and a key-up
+/// lost to a desktop switch (Win+L, Ctrl+Alt+Del) must not leave it held for good.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SeenModifiers {
+    /// The hook time stamp of the last key-down of Ctrl, Shift, Alt and Win, while still down.
+    down_at: [Option<u32>; 4],
+}
+
+impl SeenModifiers {
+    /// Longer than the slowest keyboard repeat delay Windows offers (1 s).
+    pub const FRESH_MS: u32 = 1500;
+
+    /// A key went down or up at hook time `time`. Keys that aren't modifiers are ignored.
+    pub fn key(&mut self, vk: u16, down: bool, time: u32) {
+        let slot = match vk {
+            0x11 | 0xA2 | 0xA3 => 0,
+            0x10 | 0xA0 | 0xA1 => 1,
+            0x12 | 0xA4 | 0xA5 => 2,
+            0x5B | 0x5C => 3,
+            _ => return,
+        };
+        self.down_at[slot] = down.then_some(time);
+    }
+
+    /// The modifiers seen down, and recently enough, at hook time `now`.
+    pub fn held(&self, now: u32) -> Modifiers {
+        let on = |i: usize| self.down_at[i].is_some_and(|t| now.wrapping_sub(t) < Self::FRESH_MS);
+        Modifiers { ctrl: on(0), shift: on(1), alt: on(2), win: on(3) }
+    }
+}
+
+impl std::ops::BitOr for Modifiers {
+    type Output = Modifiers;
+    fn bitor(self, o: Modifiers) -> Modifiers {
+        Modifiers { ctrl: self.ctrl || o.ctrl, shift: self.shift || o.shift, alt: self.alt || o.alt, win: self.win || o.win }
+    }
+}
+
 /// Where the keyboard focus is: the file manager in front (`None` for any other window),
 /// and where inside it the focus sits. The Win32 side works both out through
 /// [`crate::file_managers`].
