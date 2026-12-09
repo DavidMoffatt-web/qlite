@@ -125,6 +125,29 @@ impl Cards {
         self.rows.push(vec![cell(text(self.budget.text(label), dim)), cell(text(self.budget.text(value), RunStyle::default()))]);
     }
 
+    /// A labelled value followed by links: underlined words in the link colour, on a line of
+    /// their own under the value. The document that owns the card finds them in its frame
+    /// (underlined text) and handles their clicks. Left out if `value` and `links` are empty.
+    pub fn row_with_links(&mut self, label: &str, value: &str, links: &[&str]) {
+        let value = value.trim();
+        if value.is_empty() && links.is_empty() {
+            return;
+        }
+        let dim = RunStyle { size_pt: Some(10.0), color: Some(self.pal.soft), ..RunStyle::default() };
+        let link = RunStyle { underline: Some(true), color: Some(self.pal.link), ..RunStyle::default() };
+        let mut inlines = text(self.budget.text(value), RunStyle::default());
+        for (i, l) in links.iter().enumerate() {
+            if i > 0 {
+                inlines.push(Inline::Text("\u{2003}\u{2003}".to_string(), RunStyle::default()));
+            } else if !inlines.is_empty() {
+                inlines.push(Inline::Break);
+            }
+            inlines.push(Inline::Text((*l).to_string(), link));
+        }
+        let cell = |inlines| Cell { span: 1, shade: None, blocks: vec![Block::Para(para(inlines, 40))] };
+        self.rows.push(vec![cell(text(self.budget.text(label), dim)), cell(inlines)]);
+    }
+
     /// A bulleted line, `level` steps in (a slide's body text).
     pub fn bullet(&mut self, s: &str, level: u8) {
         self.flush();

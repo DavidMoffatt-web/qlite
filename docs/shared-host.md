@@ -104,6 +104,7 @@ greyed out. A tab whose settings are all locked says "These settings are set by 
 | `security` | The preview sandbox | Advanced |
 | `debug` | Debug logging | Advanced |
 | `updates` | The update check | About |
+| `program` | The SHA-256 and VirusTotal links on program previews | Advanced |
 
 `lock` takes the names in brackets and quotes, on one line or spread over several. A name qlite doesn't know is skipped and, in debug mode, logged as `admin_lock_unknown`.
 `[window]` (where each user's preview opens) can't be locked.

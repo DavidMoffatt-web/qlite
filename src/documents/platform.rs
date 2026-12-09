@@ -61,6 +61,14 @@ pub struct Platform {
     /// The certificates (DER) in a PKCS#12 store whose password is empty, opened by Windows in
     /// memory, certificates only (no keys, nothing persisted). `None` if it needs a password.
     pub pfx_certificates: fn(&[u8]) -> Option<Vec<Vec<u8>>>,
+    /// Puts text on the clipboard (a program card's "Copy" link next to its SHA-256).
+    pub copy_text: fn(&str),
+    /// Opens VirusTotal's page for a SHA-256 (64 hex digits) in the user's browser. Nothing
+    /// is uploaded or sent from qlite: the browser asks VirusTotal for the page.
+    pub look_up_hash: fn(&str),
+    /// True if the file is on a network drive or share (a program's hash then waits to be
+    /// asked for, rather than reading the whole file across the network).
+    pub on_network: fn(&std::path::Path) -> bool,
 }
 
 const NO_DECODER: &str = "Images are decoded by Windows Imaging Component, which needs Windows";
@@ -82,6 +90,9 @@ pub const PORTABLE: Platform = Platform {
     unpack_woff2: |_| Err(NO_FONTS.to_string()),
     check_signature: |_| Trust::Unchecked("signatures are checked by Windows, which this isn't".to_string()),
     pfx_certificates: |_| None,
+    copy_text: |_| {},
+    look_up_hash: |_| {},
+    on_network: |_| false,
 };
 
 const NO_FONTS: &str = "Fonts are loaded by Windows, which this isn't";

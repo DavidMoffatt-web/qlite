@@ -92,6 +92,15 @@ image = "fit"   # single pictures; fill scrolls a tall screenshot at window widt
 # frame and waits for a click on it.
 autoplay = true
 
+[program]
+# Programs and installers (exe, dll, msi...): work out the file's SHA-256 once the card has
+# opened, and compare it with a SHA256SUMS or <name>.sha256 file next to it. It reads the
+# whole file in the background, which keeps a core busy for a moment on a big installer.
+hash = false
+# A "Look up on VirusTotal" link next to that hash: it opens VirusTotal's page for the hash
+# in your browser. qlite itself sends nothing. Needs hash = true.
+virustotal = false
+
 [keys]
 # The key that opens and closes a Preview: "space", or modifiers and one key joined by +,
 # such as "ctrl+space", "alt+q" or "f3". Applies at once from the settings window, else when
@@ -173,6 +182,10 @@ pub struct Settings {
     pub sandbox: bool,
     /// Whether audio and video start playing as soon as they open.
     pub autoplay: bool,
+    /// Whether a program's card works out its SHA-256.
+    pub program_hash: bool,
+    /// Whether that hash gets a "Look up on VirusTotal" link.
+    pub virustotal: bool,
     /// The key that opens and closes a Preview.
     pub preview_key: Hotkey,
     /// The opt-in file managers switched on under `[apps]` (experimental, all off unless
@@ -196,6 +209,8 @@ impl Default for Settings {
             theme: Choice::System,
             sandbox: true,
             autoplay: true,
+            program_hash: false,
+            virustotal: false,
             preview_key: Hotkey::default(),
             apps: Switches::default(),
             space_to_app: false,
@@ -281,6 +296,8 @@ impl Settings {
             markdown: !self.disabled.contains("markdown"),
             svg: !self.disabled.contains("svg"),
             autoplay: self.autoplay,
+            program_hash: self.program_hash,
+            virustotal: self.virustotal,
             sniff_text: !self.disabled.contains("text"),
             ..OpenContext::default()
         }
@@ -476,6 +493,8 @@ const FIELDS: &[Field] = &[
         },
     },
     flag!("media", "autoplay", autoplay),
+    flag!("program", "hash", program_hash),
+    flag!("program", "virustotal", virustotal),
     Field {
         section: "keys",
         keys: Keys::One("preview"),
@@ -669,7 +688,7 @@ pub fn merge_admin(s: &mut Settings, admin: &str) -> Vec<(&'static str, &'static
 
 /// The sections that can be locked whole with `[admin] lock`: every section of the file but
 /// `[window]`, which is each user's own.
-pub const LOCKABLE: &[&str] = &["types", "sheet", "view", "media", "keys", "apps", "debug", "security", "updates"];
+pub const LOCKABLE: &[&str] = &["types", "sheet", "view", "media", "keys", "apps", "debug", "security", "updates", "program"];
 
 /// The sections `lock` under `[admin]` names: a list (`["types", "apps"]`, on one line or
 /// several) or one name (`"apps"`). Names qlite doesn't know are skipped ([`admin_lock_names`]

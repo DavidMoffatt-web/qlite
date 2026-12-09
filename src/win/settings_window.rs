@@ -71,6 +71,8 @@ const ID_SPACE: i32 = 245;
 const ID_ROWS: i32 = 250;
 const ID_COLS: i32 = 251;
 const ID_SANDBOX: i32 = 252;
+const ID_HASH: i32 = 256;
+const ID_VIRUSTOTAL: i32 = 257;
 const ID_DEBUG: i32 = 254;
 const ID_OPENLOG: i32 = 255;
 const ID_FORGET: i32 = 258;
@@ -88,6 +90,7 @@ const ID_DEBUGNOTE: i32 = 902;
 const ID_UPDSTATUS: i32 = 903;
 const ID_UPDNOTE: i32 = 904;
 const ID_NETNOTE: i32 = 905;
+const ID_WINDOWPOS: i32 = 906;
 /// One note per tab (General to Advanced): `+ page`.
 const ID_ADMINNOTE: i32 = 910;
 const ID_OK: i32 = 1; // IDOK: Enter
@@ -543,8 +546,12 @@ unsafe fn build(hinst: HINSTANCE) {
     check(advanced, ID_DEBUG, "Debug logging", (22, 196, 200, 22));
     button(advanced, ID_OPENLOG, "Open debug log", (318, 194, 128, 28));
     note(advanced, ID_DEBUGNOTE, "", (40, 222, 270, 30));
-    label(advanced, "", (22, 262, 290, 20)); // filled by refresh()
+    add(advanced, STATIC, "", 0, WINDOW_EX_STYLE(0), ID_WINDOWPOS, (22, 262, 290, 20), Ink::Normal); // filled by refresh()
     button(advanced, ID_FORGET, "Forget", (318, 258, 128, 28));
+    group(advanced, "Programs and installers", (8, 306, 452, 112));
+    check(advanced, ID_HASH, "Work out each program's SHA-256 (uses some CPU)", (22, 330, 430, 22));
+    check(advanced, ID_VIRUSTOTAL, "Add a link to look the hash up on VirusTotal", (40, 354, 410, 22));
+    note(advanced, -1, "The link opens VirusTotal's page in your browser. qlite sends nothing itself.", (58, 378, 392, 34));
 
     // About.
     group(about, "Updates", (8, 6, 452, 210));
@@ -579,12 +586,7 @@ unsafe fn build(hinst: HINSTANCE) {
 
 /// The "Preview window position" line: the last label added to the Advanced page.
 fn window_label() -> HWND {
-    with(|s| {
-        let page = s.pages[3];
-        s.placed.iter().rev().find(|p| unsafe { GetParent(p.hwnd).ok() == Some(page) } && ctrl_id(p.hwnd) == -1).map(|p| p.hwnd)
-    })
-    .flatten()
-    .unwrap_or_default()
+    item(ID_WINDOWPOS)
 }
 
 fn ctrl_id(hwnd: HWND) -> i32 {
@@ -655,6 +657,8 @@ fn setting_controls() -> Vec<(i32, usize, &'static str, &'static str)> {
         (ID_ROWS, 3, "sheet", "max_rows"),
         (ID_COLS, 3, "sheet", "max_cols"),
         (ID_SANDBOX, 3, "security", "sandbox"),
+        (ID_HASH, 3, "program", "hash"),
+        (ID_VIRUSTOTAL, 3, "program", "virustotal"),
         (ID_DEBUG, 3, "debug", "enabled"),
         (ID_UPDCHECK, 4, "updates", "check"),
     ]);
@@ -714,6 +718,8 @@ fn fill() {
     set_text(item(ID_ROWS), &saved.max_rows.to_string());
     set_text(item(ID_COLS), &saved.max_cols.to_string());
     set_check(ID_SANDBOX, saved.sandbox);
+    set_check(ID_HASH, saved.program_hash);
+    set_check(ID_VIRUSTOTAL, saved.virustotal);
     set_check(ID_DEBUG, debug);
     set_check(ID_UPDCHECK, saved.update_check);
     let _ = window;
@@ -736,6 +742,7 @@ fn refresh() {
         if any_app { "On while a file manager under File managers is on." } else { "Logs timings, memory and key presses to qlite-debug.log." },
     );
     enable(ID_SPACE, copy_path);
+    enable(ID_VIRUSTOTAL, checked(ID_HASH));
     let sandbox = checked(ID_SANDBOX);
     set_text(
         item(ID_SANDBOXNOTE),
@@ -816,6 +823,8 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
     s.space_to_app = checked(ID_SPACE);
     s.autoplay = checked(ID_AUTOPLAY);
     s.sandbox = checked(ID_SANDBOX);
+    s.program_hash = checked(ID_HASH);
+    s.virustotal = checked(ID_VIRUSTOTAL);
     s.update_check = checked(ID_UPDCHECK);
     Ok((s, checked(ID_STARTUP)))
 }

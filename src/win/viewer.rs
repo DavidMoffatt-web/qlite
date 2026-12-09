@@ -643,8 +643,12 @@ const MK_MBUTTON: usize = 0x0010;
 /// copy; nothing is kept in the Viewer afterwards.
 fn copy(hwnd: HWND) {
     let Some(text) = STATE.with(|s| s.borrow_mut().as_mut().and_then(|v| v.shown.preview_mut().copy(&v.gdi))) else { return };
+    put_on_clipboard(hwnd, &text);
+}
+
+/// Puts `text` on the clipboard, owned by `hwnd`.
+pub(super) fn put_on_clipboard(hwnd: HWND, text: &str) {
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-    drop(text);
     unsafe {
         use windows::Win32::{
             Foundation::{GlobalFree, HANDLE, HGLOBAL},

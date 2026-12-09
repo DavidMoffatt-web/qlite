@@ -133,6 +133,20 @@ pub const VIEW: usize = 0x716c_7677; // "qlvw"
 /// writes the user's edits itself; both hold the settings lock while they save.
 pub const SAVE_SETTING: usize = 0x716c_7373; // "qlss"
 
+/// Viewer -> Helper: open VirusTotal's page for a file's SHA-256 in the user's browser (the
+/// "Look up on VirusTotal" link on a program's card). The data is the 64 hex digits only: the
+/// Helper builds the address itself ([`virustotal_url`]), so a Viewer can open that one page
+/// and nothing else. A sandboxed Viewer may not be able to start a browser on its own.
+pub const LOOK_UP_HASH: usize = 0x716c_7674; // "qlvt"
+
+/// VirusTotal's page for a SHA-256 given as 64 hex digits, or `None` for anything else. Only
+/// opens a page in the browser: qlite itself never sends VirusTotal (or anyone) anything.
+pub fn virustotal_url(hex: &str) -> Option<String> {
+    let hex = hex.trim();
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| format!("https://www.virustotal.com/gui/file/{}", hex.to_ascii_lowercase()))
+}
+
 /// Settings window -> Helper: the settings file was saved; read it again (the preview key,
 /// file types, `[apps]` switches, theme and debug mode change at once). No payload: the
 /// Helper only ever re-reads its own settings file, so any sender can do no more than that.
