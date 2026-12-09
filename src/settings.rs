@@ -9,7 +9,6 @@
 //! comments included, stays as the user wrote it.
 
 use std::{
-    collections::BTreeSet,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
@@ -18,9 +17,145 @@ use crate::documents::{theme::Choice, OpenContext, ViewMode};
 use crate::file_managers::{self, spec, FileManager, Switches};
 use crate::hotkey::Hotkey;
 
-/// File types that can be switched off, by format name (see `documents::formats`), plus
+/// What Space does on a file whose type is switched off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhenOff {
+    /// Nothing: Explorer keeps the key, and a file handed to this type by its header gets a
+    /// File card saying the type is off.
+    Nothing,
+    /// The file shows as plain text, while `text` is on (Markdown source, SVG's XML).
+    AsText,
+}
+
+/// One `[types]` switch: everything about it that isn't the reader itself.
+pub struct TypeSwitch {
+    /// The key under `[types]`: a format's name (see `documents::formats`), or `other`.
+    pub name: &'static str,
+    /// Its checkbox in the settings window.
+    pub label: &'static str,
+    /// A word the README's "What it previews" table must contain; empty for none.
+    pub readme: &'static str,
+    pub off: WhenOff,
+}
+
+/// Every file type switch, in the order the settings file and window list them. A new switch
+/// is a row here and a commented line in [`DEFAULT_FILE`]'s `[types]` block.
+pub const SWITCHES: &[TypeSwitch] = &[
+    TypeSwitch { name: "pdf", label: "PDF", readme: "PDF", off: WhenOff::Nothing },
+    TypeSwitch { name: "sheet", label: "Spreadsheets (xlsx, xls, ods)", readme: "xlsx", off: WhenOff::Nothing },
+    TypeSwitch { name: "csv", label: "CSV and TSV", readme: "csv", off: WhenOff::Nothing },
+    TypeSwitch { name: "text", label: "Text, logs, code, JSON, XML", readme: "text", off: WhenOff::Nothing },
+    TypeSwitch { name: "markdown", label: "Markdown, formatted", readme: "Markdown", off: WhenOff::AsText },
+    TypeSwitch { name: "svg", label: "SVG drawings", readme: "SVG", off: WhenOff::AsText },
+    TypeSwitch { name: "image", label: "Pictures, incl. HEIC, AVIF, icons", readme: "png", off: WhenOff::Nothing },
+    TypeSwitch { name: "raw", label: "Camera RAW (cr2, nef, arw, dng)", readme: "RAW", off: WhenOff::Nothing },
+    TypeSwitch { name: "psd", label: "Photoshop (psd, psb)", readme: "psd", off: WhenOff::Nothing },
+    TypeSwitch { name: "docx", label: "Word (docx)", readme: "docx", off: WhenOff::Nothing },
+    TypeSwitch { name: "doc", label: "Word 97-2003 (doc)", readme: "doc", off: WhenOff::Nothing },
+    TypeSwitch { name: "rtf", label: "Rich text (rtf)", readme: "rtf", off: WhenOff::Nothing },
+    TypeSwitch { name: "odt", label: "OpenDocument text", readme: "odt", off: WhenOff::Nothing },
+    TypeSwitch { name: "epub", label: "E-books (epub)", readme: "epub", off: WhenOff::Nothing },
+    TypeSwitch { name: "ipynb", label: "Jupyter notebooks", readme: "ipynb", off: WhenOff::Nothing },
+    TypeSwitch { name: "pptx", label: "PowerPoint (pptx)", readme: "pptx", off: WhenOff::Nothing },
+    TypeSwitch { name: "odp", label: "OpenDocument slides", readme: "odp", off: WhenOff::Nothing },
+    TypeSwitch { name: "ppt", label: "PowerPoint 97-2003", readme: "ppt", off: WhenOff::Nothing },
+    TypeSwitch { name: "mail", label: "Emails (msg, eml)", readme: "msg", off: WhenOff::Nothing },
+    TypeSwitch { name: "zip", label: "Archives (zip, 7z, rar, tar, iso)", readme: "zip", off: WhenOff::Nothing },
+    TypeSwitch { name: "ics", label: "Calendar invites", readme: "calendar", off: WhenOff::Nothing },
+    TypeSwitch { name: "vcf", label: "Contact cards", readme: "contact", off: WhenOff::Nothing },
+    TypeSwitch { name: "sqlite", label: "SQLite databases", readme: "SQLite", off: WhenOff::Nothing },
+    TypeSwitch { name: "font", label: "Fonts (ttf, otf, woff)", readme: "fonts", off: WhenOff::Nothing },
+    TypeSwitch { name: "program", label: "Programs (exe, dll, msi)", readme: "exe", off: WhenOff::Nothing },
+    TypeSwitch { name: "certificate", label: "Certificates (cer, pem, pfx)", readme: "certificates", off: WhenOff::Nothing },
+    TypeSwitch { name: "torrent", label: "Torrents", readme: "torrents", off: WhenOff::Nothing },
+    TypeSwitch { name: "audio", label: "Audio (mp3, m4a, flac, wav)", readme: "mp3", off: WhenOff::Nothing },
+    TypeSwitch { name: "video", label: "Video (mp4, mov, mkv, wmv)", readme: "mp4", off: WhenOff::Nothing },
+    TypeSwitch { name: "folder", label: "Folders", readme: "folders", off: WhenOff::Nothing },
+    TypeSwitch { name: "other", label: "Anything else (File card)", readme: "", off: WhenOff::Nothing },
+];
+
+/// The names in [`SWITCHES`]: file types that can be switched off, by format name, plus
 /// `other` for everything that would get a File card.
-pub const TYPES: &[&str] = &["pdf", "sheet", "csv", "text", "markdown", "svg", "image", "raw", "psd", "docx", "doc", "rtf", "odt", "epub", "ipynb", "pptx", "odp", "ppt", "mail", "zip", "ics", "vcf", "sqlite", "font", "program", "certificate", "torrent", "audio", "video", "folder", "other"];
+pub const TYPES: &[&str] = &type_names::<{ SWITCHES.len() }>();
+
+const fn type_names<const N: usize>() -> [&'static str; N] {
+    let mut out = [""; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = SWITCHES[i].name;
+        i += 1;
+    }
+    out
+}
+
+const _: () = assert!(SWITCHES.len() <= 64, "TypeSet holds 64 switches");
+
+/// Which [`SWITCHES`] are off, one bit each (all on by default). The Helper asks it on every
+/// Space and arrow, and each opened document carries a copy in its [`OpenContext`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TypeSet {
+    off: u64,
+}
+
+/// What [`TypeSet::shown`] says a type gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// Its own preview.
+    Preview,
+    /// Plain text (its switch is off, [`WhenOff::AsText`], and `text` is on).
+    Text,
+    /// Nothing: switched off.
+    Off,
+}
+
+impl TypeSet {
+    fn bit(name: &str) -> Option<u64> {
+        SWITCHES.iter().position(|t| t.name == name).map(|i| 1 << i)
+    }
+
+    /// Whether switch `name` is on. A name that is no switch is never off.
+    pub fn is_on(&self, name: &str) -> bool {
+        Self::bit(name).is_none_or(|b| self.off & b == 0)
+    }
+
+    /// Switches `name` on or off; a name that is no switch is ignored.
+    pub fn set(&mut self, name: &str, on: bool) {
+        if let Some(b) = Self::bit(name) {
+            if on {
+                self.off &= !b;
+            } else {
+                self.off |= b;
+            }
+        }
+    }
+
+    /// This set with `name` switched off.
+    pub fn without(mut self, name: &str) -> Self {
+        self.set(name, false);
+        self
+    }
+
+    /// Every switch off.
+    pub fn none() -> Self {
+        TypeSet { off: u64::MAX >> (64 - SWITCHES.len()) }
+    }
+
+    /// What a file of type `name` gets, given what that switch's off means.
+    pub fn shown(&self, name: &str) -> Shown {
+        if self.is_on(name) {
+            return Shown::Preview;
+        }
+        match SWITCHES.iter().find(|t| t.name == name).map(|t| t.off) {
+            Some(WhenOff::AsText) if self.is_on("text") => Shown::Text,
+            _ => Shown::Off,
+        }
+    }
+}
+
+/// The switch named `name`, if there is one.
+pub fn switch(name: &str) -> Option<&'static TypeSwitch> {
+    SWITCHES.iter().find(|t| t.name == name)
+}
 
 /// Documents with a Fill/Fit toggle, by [view key](crate::documents::Document::view_key), and
 /// how each opens until the user picks.
@@ -166,8 +301,8 @@ pub struct WindowRect {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// Names from [`TYPES`] that are switched off.
-    pub disabled: BTreeSet<String>,
+    /// The file type switches.
+    pub types: TypeSet,
     pub max_rows: usize,
     pub max_cols: usize,
     /// Last placement of the Preview; `None` before the first Preview has closed.
@@ -200,7 +335,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            disabled: BTreeSet::new(),
+            types: TypeSet::default(),
             max_rows: 5_000,
             max_cols: 60,
             window: None,
@@ -245,10 +380,7 @@ impl Settings {
     /// Whether Space previews files of this type (a name from [`TYPES`]).
     pub fn type_enabled(&self, name: &str) -> bool {
         // Markdown and SVG switched off still preview, as plain text.
-        if matches!(name, "markdown" | "svg") && self.disabled.contains(name) {
-            return !self.disabled.contains("text");
-        }
-        !self.disabled.contains(name)
+        self.types.shown(name) != Shown::Off
     }
 
     /// How documents with view key `key` open (Fill for an unknown key).
@@ -293,12 +425,10 @@ impl Settings {
             max_rows: self.max_rows,
             max_cols: self.max_cols,
             pdfium,
-            markdown: !self.disabled.contains("markdown"),
-            svg: !self.disabled.contains("svg"),
+            types: self.types,
             autoplay: self.autoplay,
             program_hash: self.program_hash,
             virustotal: self.virustotal,
-            sniff_text: !self.disabled.contains("text"),
             ..OpenContext::default()
         }
     }
@@ -445,13 +575,9 @@ const FIELDS: &[Field] = &[
     Field {
         section: "types",
         keys: Keys::Types,
-        write: |s, k| (!s.disabled.contains(k)).to_string(),
+        write: |s, k| s.types.is_on(k).to_string(),
         read: |s, k, v| {
-            if want_bool(v)? {
-                s.disabled.remove(k);
-            } else {
-                s.disabled.insert(k.to_string());
-            }
+            s.types.set(k, want_bool(v)?);
             Ok(())
         },
     },
@@ -687,8 +813,16 @@ pub fn merge_admin(s: &mut Settings, admin: &str) -> Vec<(&'static str, &'static
 }
 
 /// The sections that can be locked whole with `[admin] lock`: every section of the file but
-/// `[window]`, which is each user's own.
-pub const LOCKABLE: &[&str] = &["types", "sheet", "view", "media", "keys", "apps", "debug", "security", "updates", "program"];
+/// `[window]`, which is each user's own (and isn't in [`FIELDS`]), in the file's order.
+pub fn lockable() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for f in FIELDS {
+        if !out.contains(&f.section) {
+            out.push(f.section);
+        }
+    }
+    out
+}
 
 /// The sections `lock` under `[admin]` names: a list (`["types", "apps"]`, on one line or
 /// several) or one name (`"apps"`). Names qlite doesn't know are skipped ([`admin_lock_names`]
@@ -701,6 +835,7 @@ pub fn admin_locks(admin: &str) -> Vec<&'static str> {
 pub fn admin_lock_names(admin: &str) -> (Vec<&'static str>, Vec<String>) {
     let mut section = "";
     let (mut out, mut unknown) = (Vec::new(), Vec::new());
+    let lockable = lockable();
     let mut lines = admin.lines();
     while let Some(raw) = lines.next() {
         let line = strip_comment(raw).trim();
@@ -723,7 +858,7 @@ pub fn admin_lock_names(admin: &str) -> (Vec<&'static str>, Vec<String>) {
         }
         let list = value.strip_prefix('[').map_or(value.as_str(), |v| v.split(']').next().unwrap_or(v));
         for name in list.split(',').map(|n| n.trim().trim_matches('"').trim()).filter(|n| !n.is_empty()) {
-            match LOCKABLE.iter().find(|l| l.eq_ignore_ascii_case(name)) {
+            match lockable.iter().find(|l| l.eq_ignore_ascii_case(name)) {
                 Some(known) if !out.contains(known) => out.push(*known),
                 Some(_) => {}
                 None => unknown.push(name.to_string()),

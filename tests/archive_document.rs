@@ -225,7 +225,7 @@ fn with_text_previews_off_a_gzipped_log_is_listed() {
     let mut e = flate2::write::GzEncoder::new(std::fs::File::create(&p).unwrap(), flate2::Compression::default());
     e.write_all(b"10:00 started\n").unwrap();
     e.finish().unwrap();
-    let doc = documents::open(&p, &OpenContext { spawn: listing::inline, sniff_text: false, ..OpenContext::default() });
+    let doc = documents::open(&p, &OpenContext { spawn: listing::inline, types: qlite::settings::TypeSet::default().without("text"), ..OpenContext::default() });
     assert_eq!(doc.kind(), "compressed");
 }
 

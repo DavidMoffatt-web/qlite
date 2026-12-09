@@ -38,7 +38,7 @@ const DEFAULT_BOX: (i32, i32) = (240, 140);
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if !ctx.markdown || len > MAX_BYTES {
+    if len > MAX_BYTES {
         return super::text::open_text(path, ctx).map(|d| Box::new(d) as Box<dyn Document>);
     }
     let bytes = std::fs::read(path).map_err(|e| format!("This file can't be read: {e}"))?;

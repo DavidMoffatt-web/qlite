@@ -118,7 +118,7 @@ pub fn open(map: FileBytes, kind: Kind, path: &Path, ctx: &OpenContext) -> Resul
         return Ok(listing::new(entries, Cost::Slow, "tar", EMPTY, ctx));
     }
     let entry = single(&map, kind, path);
-    if ctx.sniff_text && crate::documents::looks_like_text(&head) {
+    if ctx.types.is_on("text") && crate::documents::looks_like_text(&head) {
         let ext = Path::new(&entry.name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         return Ok(Box::new(text::from_bytes(Some(text_of(&packed)), &ext)));
     }

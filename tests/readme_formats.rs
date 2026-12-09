@@ -1,43 +1,9 @@
 //! The README's "What it previews" table names every file type qlite can preview.
 //!
-//! A new entry in `settings::TYPES` fails here until it gets a word below and a mention in
-//! that table, so the public format list keeps up with the code.
+//! Each switch in `settings::SWITCHES` carries a README word; this fails until that word is
+//! in the table, so the public format list keeps up with the code.
 
-use qlite::settings::TYPES;
-
-/// For each type, one word the README table must contain (whole word, any case).
-const README_WORD: &[(&str, &str)] = &[
-    ("pdf", "PDF"),
-    ("sheet", "xlsx"),
-    ("csv", "csv"),
-    ("text", "text"),
-    ("markdown", "Markdown"),
-    ("svg", "SVG"),
-    ("image", "png"),
-    ("raw", "RAW"),
-    ("psd", "psd"),
-    ("docx", "docx"),
-    ("doc", "doc"),
-    ("rtf", "rtf"),
-    ("odt", "odt"),
-    ("epub", "epub"),
-    ("ipynb", "ipynb"),
-    ("pptx", "pptx"),
-    ("ppt", "ppt"),
-    ("odp", "odp"),
-    ("mail", "msg"),
-    ("zip", "zip"),
-    ("ics", "calendar"),
-    ("vcf", "contact"),
-    ("sqlite", "SQLite"),
-    ("font", "fonts"),
-    ("program", "exe"),
-    ("certificate", "certificates"),
-    ("torrent", "torrents"),
-    ("audio", "mp3"),
-    ("video", "mp4"),
-    ("folder", "folders"),
-];
+use qlite::settings::SWITCHES;
 
 /// Types with no README row of their own.
 const NOT_LISTED: &[&str] = &["other"];
@@ -54,21 +20,12 @@ fn preview_table_words() -> Vec<String> {
 fn every_file_type_is_named_in_the_readme_table() {
     let words = preview_table_words();
     let mut missing = Vec::new();
-    for ty in TYPES.iter().filter(|t| !NOT_LISTED.contains(t)) {
-        match README_WORD.iter().find(|(t, _)| t == ty) {
-            None => missing.push(format!("{ty}: add it to README_WORD in this test and to the README table")),
-            Some((_, word)) if !words.contains(&word.to_lowercase()) => {
-                missing.push(format!("{ty}: the README table doesn't mention \"{word}\""))
-            }
-            Some(_) => {}
+    for t in SWITCHES.iter().filter(|t| !NOT_LISTED.contains(&t.name)) {
+        if t.readme.is_empty() {
+            missing.push(format!("{}: give it a README word in settings::SWITCHES and add it to the README table", t.name));
+        } else if !words.contains(&t.readme.to_lowercase()) {
+            missing.push(format!("{}: the README table doesn't mention \"{}\"", t.name, t.readme));
         }
     }
     assert!(missing.is_empty(), "README \"What it previews\" is behind:\n{}", missing.join("\n"));
-}
-
-#[test]
-fn the_word_list_names_only_real_types() {
-    for (ty, _) in README_WORD {
-        assert!(TYPES.contains(ty), "{ty} is not in settings::TYPES any more");
-    }
 }

@@ -32,8 +32,13 @@ pub const FORMAT: Format = Format { name: "image", extensions: EXTENSIONS, folde
 /// Rendered page tiles kept for scrolling back through a multi-page TIFF.
 const PAGE_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
-fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    open_picture(path, super::picture_decoding::open(path)?)
+fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+    let picture = super::picture_decoding::PictureFile::new(path);
+    // The header may pick another type's reader (a Photoshop file named .png): its switch holds.
+    if let Some(shown) = super::switched(picture.reader().type_name(), path, ctx) {
+        return shown;
+    }
+    open_picture(path, picture.open()?)
 }
 
 /// The document for picture file `path` opened as `src`: a stack of pages for a multi-page

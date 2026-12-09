@@ -157,7 +157,7 @@ fn raw_html_shows_its_text() {
 #[test]
 fn off_or_too_big_shows_plain_text() {
     let dir = TempDir::new("md");
-    let off = OpenContext { markdown: false, ..OpenContext::default() };
+    let off = OpenContext { types: qlite::settings::TypeSet::default().without("markdown"), ..OpenContext::default() };
     let mut doc = open_with(&dir, "# Title\n", &off);
     assert_eq!(doc.kind(), "text");
     assert_eq!(view(&mut doc).texts(), vec!["# Title"]);

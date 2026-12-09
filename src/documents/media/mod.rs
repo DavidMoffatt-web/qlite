@@ -28,7 +28,7 @@ use super::{
 
 pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "m4a", "aac", "wav", "wma", "flac", "ogg", "oga", "opus", "aiff", "aif", "aifc"];
 /// `.ts` is TypeScript to the text format, which hands a file that is really an MPEG
-/// transport stream on to [`open_transport_stream`].
+/// transport stream on to [`VIDEO`] through `documents::hand_off`, so the video switch holds.
 pub const VIDEO_EXTENSIONS: &[&str] =
     &["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm", "3gp", "ogv", "mpg", "mpeg", "m2ts", "mts", "m2t", "flv"];
 
@@ -106,11 +106,6 @@ fn open_engine(path: &Path) -> Result<Box<dyn Engine>, String> {
 /// (or every 192, for the timecoded packets of .m2ts).
 pub fn is_transport_stream(b: &[u8]) -> bool {
     [(188usize, 0usize), (192, 4)].iter().any(|&(step, at)| b.len() >= at + step * 4 && (0..4).all(|i| b[at + i * step] == 0x47))
-}
-
-/// A `.ts` file that [`is_transport_stream`] says is video, not TypeScript.
-pub fn open_transport_stream(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    open_video(path, ctx)
 }
 
 fn open_audio(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {

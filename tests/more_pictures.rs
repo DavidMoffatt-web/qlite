@@ -441,7 +441,7 @@ fn psd_and_svg_files_open_as_pictures_from_disk() {
     assert_eq!(rgb_at(&b, 4, 4), [0, 255, 0]);
     let doc = documents::open(&s, &documents::OpenContext::default());
     assert_eq!(doc.kind(), "image");
-    let text = documents::open(&s, &documents::OpenContext { svg: false, ..Default::default() });
+    let text = documents::open(&s, &documents::OpenContext { types: qlite::settings::TypeSet::default().without("svg"), ..Default::default() });
     assert_eq!(text.kind(), "text", "the svg switch off shows the XML");
     std::fs::remove_dir_all(&dir).ok();
 }
