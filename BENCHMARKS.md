@@ -1,29 +1,178 @@
 # qlite vs QuickLook and PowerToys Peek: preview speed and memory
 
-Measured on one Windows 11 PC on 2026-12-06 over 127 files of 37 types (generated small, medium and large files up to 300 MB, plus 28 public real-world samples). Each file was opened from File Explorer with the key a user would press (Space for qlite and QuickLook, Ctrl+Space for Peek), one previewer at a time. Every preview was checked by screenshot; error messages, file-info cards and files shown as source text are marked and not counted.
+All numbers come from one Windows 11 PC (Intel i7-12700, 64 GB, test files on a SATA hard disk). Each file was opened from File Explorer with the key a user would press, one previewer at a time, and every preview was checked by screenshot. Error messages, file-info cards and files shown as source text are marked and not counted. The [method](#how-it-was-measured) is further down.
 
-| | qlite 0.1.3+ | QuickLook 4.5 | PowerToys Peek 0.102 |
+The latest run, on 2026-12-09, measured qlite 0.1.8 on the files of the [full run of 2026-12-06](#full-run-2026-12-06), and all three apps on 27 file types that qlite has learned since. QuickLook 4.5.0 and PowerToys Peek 0.102 were the same versions on both days, so for the older files their numbers are the ones from that run.
+
+| | qlite 0.1.8 | qlite 0.1.3 | QuickLook 4.5 | PowerToys Peek 0.102 |
+|---|---:|---:|---:|---:|
+| Measured on | 2026-12-09 | 2026-12-06 | 2026-12-06 | 2026-12-06 |
+| Files with a real preview | 111 of 117 | 114 of 127 | 122 of 127 | 108 of 127 |
+| Median time from the key press to a finished preview | **38 ms** | 42 ms | 377 ms | 233 ms |
+| Median peak RAM while previewing (private) | **9 MB** | 9 MB | 354 MB | 1.25 GB |
+| Median CPU per preview | **16 ms** | 16 ms | 922 ms | 578 ms |
+| Resident before the first preview (private) | **2.3 MB** | 2.2 MB | 85 MB | 252 MB + 85 MB PowerToys runner |
+| Resident after all the previews (private) | **2.9 MB** | 2.2 MB | 313 MB | 2.07 GB + runner |
+
+The 0.1.8 run has 117 of the 127 files. The other ten were one-off copies with no recorded source, so they couldn't be rebuilt. Each median is over the files that app really previewed. For qlite 0.1.8 that leaves out three HTML pages and a large Markdown file (shown as source text), a VVC-coded HEIF that Windows has no decoder for, and a damaged xlsx.
+
+## What changed in 0.1.8
+
+Compared with qlite 0.1.3 on the same files:
+
+- qlite was faster on 90 of the 117 files, with a median of 37.5 ms against 42.4 ms. On the 30 [newer formats of 2026-12-06](#new-file-types-2026-12-06-one-file-each) the median went from 56 to 44 ms, and 23 of 29 files got faster.
+- All seven WebP samples preview now, at a median of 43 ms and about 9 MB. In the 12-06 run they all failed.
+- HEIC needs about a third less memory. `photo.heic` took 155 ms and 258 MB (was 210 ms and 369 MB). The 45-megapixel `dl-3B_HEIC_SDR.heic` took 650 ms and 1.44 GB (was 715 ms and 2.2 GB). QuickLook needed 1.3 GB for that photo, so it's still the one file where qlite uses more memory. Peek was faster than 0.1.3 on both HEIC photos; it isn't faster than 0.1.8 on any file.
+- Peak private RAM per file moved up or down by 1 to 4 MB. A back-to-back check of 0.1.7 and the 0.1.8 build on 15 of the files gave the same private bytes to within 0.5 MB, so the build isn't the cause. qlite reuses its Viewer between previews, and what the Viewer holds before a preview depends on what was opened before it; the rebuilt folder has different files in a different order. In the same check, the 0.1.8 build's peak working set was about 5 MB lower than 0.1.7's on every file.
+- Two real costs since 0.1.3 showed up when each release was measured on the same files. Since 0.1.4 every qlite process loads four more Windows DLLs at start (for program signatures, certificates and WOFF2 fonts), which costs about 0.15 MB private and 0.8 MB working set. A single-file `.gz` takes about 4 MB more, because qlite now unpacks it and shows the text instead of listing it.
+- `sales-small.xlsx` reads 59 ms against 33 ms. The sheet now repaints when the rest of its rows arrive, so the scroll bar is right without scrolling, and the bench counts that repaint as the end of the preview. The first rows appear as fast as before.
+
+## Newer file types (2026-12-09)
+
+27 files, one per type, in all three apps: code and config files, a Jupyter notebook, SQLite databases, an epub, OpenDocument slides, a PowerPoint deck, disc images, a torrent, `Thumbs.db`, and audio and video files. One warm-up and 3 measured previews each.
+
+| | qlite 0.1.8 | QuickLook 4.5 | PowerToys Peek 0.102 |
 |---|---:|---:|---:|
-| Files with a real preview (of 127) | 114 | 122 | 108 |
-| Median time from the key press to a finished preview | **42 ms** | 377 ms | 233 ms |
-| Median peak RAM while previewing (private) | **9 MB** | 354 MB | 1.25 GB |
-| Median CPU per preview | **16 ms** | 922 ms | 578 ms |
-| Resident before the first preview (private) | **2.2 MB** | 85 MB | 252 MB + 85 MB PowerToys runner |
-| Resident after all the previews (private) | **2.2 MB** | 313 MB | 2.07 GB + runner |
+| Files where the content was shown (of 27) | **20** | 18 | 12 |
+| Median time, files with content that aren't audio or video | **38 ms** (17 files) | 208 ms (10) | 204 ms (10) |
+| Median peak RAM over all 27 files (private) | **6.9 MB** | 312 MB | 742 MB |
+| Resident before → after (private) | **2.3 → 3.0 MB** | not recorded | 336 → 593 MB + 84 MB runner |
 
-Each median is over the files that app previewed.
+- Audio and video are where qlite is behind. It shows only a file card for flv, ogv, aiff, ogg and opus, because Windows can't play them without extra Media Foundation extensions and qlite brings no codecs of its own. QuickLook plays all five; Peek plays the ogg. qlite does play the MPEG-2 clips (m2ts, mpg, ts), at 60 to 115 MB, against 290 to 370 MB in QuickLook and about 530 MB in Peek.
+- Times for clips that play measure the clip, not the app: the window only stops changing when the 8-second clip ends.
+- `random-disk.img` (random bytes, no file system) and `Thumbs.db` (no pictures inside) have nothing to preview. qlite and Peek show a file card for both; QuickLook shows an info card or raw bytes.
+- QuickLook showed an info card for the epub, both SQLite files and both disc images, raw bytes for the torrent, the notebook as JSON source, and a blank page for the odp.
+- Peek showed an info card for the epub, the torrent, the disc images and five of the audio and video files, only the table names for the SQLite files, the notebook as JSON source, `clip.ts` as text, and a blank page for the odp.
 
-- **Against QuickLook:** qlite was faster on all 110 files both previewed (at least 1.6×, usually 5 to 15×) and used less memory on 109 of them. The exception is the 45-megapixel HDR HEIC sample, where qlite peaked at 2.2 GB and QuickLook at 1.3 GB (0.1.4 caps that decode at 1.5 GB; see [HEIC memory](#where-qlite-is-weaker)).
-- **Against Peek:** qlite was faster on 94 of the 96 files both previewed and used less memory on all 96. Peek was faster on two HEIC photos (147 vs 180 ms and 179 vs 210 ms).
-- **QuickLook against Peek:** Peek was faster on 70 of the 108 files both previewed (images, PowerPoint, Excel, Markdown, HTML, big CSV), QuickLook on 38 (plain text and code, PDF, Word). QuickLook used less memory on all 108. Peek's own process started at 252 MB, passed 1 GB within about 60 previews and still held 2.07 GB after the run.
+Time · peak private RAM per file (median of 3):
 
-**One thing that helps qlite here.** When a preview closes, qlite keeps its Viewer process hidden for 5 seconds and reuses it for the next key press. In this run each press came well inside those 5 seconds, so these are the numbers of someone flicking through files. The first preview after a pause starts a fresh Viewer, which another bench on the same PC put at about 20 ms more (Space to first pixel, 31.7 ms with a fresh Viewer, 11.1 ms when reused). Across the 381 qlite previews the Helper plus the hidden Viewer stayed between 5 and 11 MB before each preview, with no upward trend; the Helper alone was back at 2.2 MB afterwards.
+| File | Size | qlite | QuickLook 4.5 | PowerToys Peek |
+|---|---:|---|---|---|
+| analysis.ipynb | 17 KB | 35 ms · 7.4 MB | JSON source · 230 ms | JSON source · 204 ms |
+| book.epub | 24 KB | 44 ms · 8.1 MB | info card · 268 ms | info card · 111 ms |
+| clip.flv | 2.5 MB | file card · 36 ms | plays · 8.68 s · 355 MB | info card · 116 ms |
+| clip.m2ts | 2.7 MB | plays · 8.89 s · 112 MB | plays · 8.48 s · 339 MB | plays · 9.02 s · 529 MB |
+| clip.mpg | 4.3 MB | plays · 8.25 s · 62 MB | plays · 8.59 s · 293 MB | info card · 132 ms |
+| clip.ogv | 1.3 MB | file card · 35 ms | plays · 8.38 s · 259 MB | info card · 150 ms |
+| clip.ts | 2.6 MB | plays · 8.22 s · 115 MB | plays · 8.59 s · 369 MB | shown as text · 4.10 s |
+| Customers.sqlite | 76 KB | 32 ms · 5.2 MB | info card · 236 ms | table names only · 71 ms |
+| deck.odp | 26 KB | 40 ms · 9.7 MB | blank page | blank page |
+| people.db | 863 KB | 38 ms · 6.2 MB | info card · 275 ms | table names only · 72 ms |
+| Quarterly review.pptx | 29 KB | 34 ms · 6.5 MB | 473 ms · 347 MB | 198 ms · 798 MB |
+| random-disk.img | 64 KB | file card · 52 ms | info card · 244 ms | info card · 104 ms |
+| sample.cs | < 1 KB | 39 ms · 6.5 MB | 206 ms · 312 MB | 204 ms · 724 MB |
+| sample.diff | 32 KB | 50 ms · 6.4 MB | 241 ms · 317 MB | 227 ms · 734 MB |
+| sample.ps1 | < 1 KB | 44 ms · 6.4 MB | 200 ms · 308 MB | 204 ms · 743 MB |
+| sample.py | < 1 KB | 41 ms · 6.4 MB | 191 ms · 310 MB | 228 ms · 742 MB |
+| sample.rs | 18 KB | 43 ms · 6.4 MB | 187 ms · 319 MB | 216 ms · 763 MB |
+| sample.sql | < 1 KB | 37 ms · 6.4 MB | 195 ms · 316 MB | 199 ms · 769 MB |
+| sample.toml | 3 KB | 35 ms · 6.9 MB | 237 ms · 314 MB | 189 ms · 772 MB |
+| sample.ts | < 1 KB | 36 ms · 6.9 MB | 222 ms · 312 MB | 556 ms · 886 MB |
+| sample.yaml | < 1 KB | 37 ms · 6.9 MB | 210 ms · 314 MB | 202 ms · 820 MB |
+| silent.aiff | 1.3 MB | file card · 41 ms | plays · 332 ms · 358 MB | info card · 110 ms |
+| silent.ogg | 5 KB | file card · 39 ms | plays · 351 ms · 312 MB | plays · 8.27 s · 680 MB |
+| silent.opus | 2 KB | file card · 37 ms | plays · 1.31 s · 318 MB | info card · 111 ms |
+| Thumbs.db | 4 KB | file card · 61 ms | raw bytes · 196 ms | info card · 93 ms |
+| ubuntu-24.04.3-…iso.torrent | 246 KB | 38 ms · 7.4 MB | raw bytes · 334 ms | info card · 108 ms |
+| udf-small.iso | 562 KB | 34 ms · 7.4 MB | info card · 243 ms | info card · 108 ms |
 
-Where qlite is weaker is listed [below](#where-qlite-is-weaker): HEIC memory, WebP in this build (fixed in 0.1.4), HTML shown as source, and Office fidelity.
+## qlite by file type, 0.1.8 vs 0.1.3
+
+Median time · median peak private RAM over the files of each type, against qlite 0.1.3 in the 2026-12-06 runs. Types with one file come from the newer-formats set. For QuickLook and Peek on these files, see the [2026-12-06 tables](#results-by-file-type).
+
+| Type | Files | 0.1.8 | 0.1.3 |
+|---|---:|---|---|
+| 7z | 1 | 58 ms · 14.2 MB | 73 ms · 13.7 MB |
+| apk | 1 | 39 ms · 6.5 MB | 50 ms · 6.0 MB |
+| avif | 1 | 221 ms · 30 MB ¹ | – |
+| bmp | 3 | 46 ms · 10.7 MB | 63 ms · 8.7 MB |
+| bz2 | 1 | 71 ms · 13.2 MB | 217 ms · 12.8 MB |
+| cer | 1 | 39 ms · 9.0 MB | 50 ms · 9.2 MB |
+| csv | 3 | 35 ms · 6.3 MB | 42 ms · 10.1 MB |
+| dll | 1 | 69 ms · 10.4 MB | 60 ms · 9.5 MB |
+| dng | 1 | 35 ms · 7.0 MB | 34 ms · 6.8 MB |
+| doc | 6 | 34 ms · 8.6 MB | 49 ms · 8.7 MB |
+| docx | 5 | 40 ms · 9.4 MB | 50 ms · 8.7 MB |
+| emf | 1 | 41 ms · 12.6 MB | 45 ms · 9.7 MB |
+| eml | 3 | 52 ms · 6.3 MB | 43 ms · 10.5 MB |
+| exe | 1 | 37 ms · 9.9 MB | 56 ms · 8.8 MB |
+| gif | 3 | 56 ms · 11.2 MB | 60 ms · 8.7 MB |
+| gz | 2 | 42 ms · 11.8 MB | 55 ms · 9.5 MB |
+| heic | 2 | 403 ms · 850 MB | 462 ms · 1.28 GB |
+| heif | 1 | info card (VVC) | info card (VVC) |
+| html | 3 | source text | source text |
+| ico | 1 | 40 ms · 7.6 MB | 51 ms · 7.2 MB |
+| ics | 3 | 35 ms · 6.4 MB | 36 ms · 8.4 MB |
+| ini | 3 | 50 ms · 10.0 MB | 37 ms · 7.8 MB |
+| jar | 1 | 39 ms · 9.8 MB | 64 ms · 8.5 MB |
+| jpg | 3 | 46 ms · 10.7 MB | 48 ms · 8.7 MB |
+| json | 3 | 35 ms · 6.6 MB | 40 ms · 7.7 MB |
+| jxr | 1 | 146 ms · 18.4 MB | 233 ms · 19.6 MB |
+| log | 3 | 52 ms · 10.0 MB | 39 ms · 7.9 MB |
+| md | 3 | 36 ms · 7.9 MB | 39 ms · 6.0 MB |
+| msg | 3 | 53 ms · 10.3 MB | 59 ms · 10.6 MB |
+| msi | 1 | 40 ms · 7.8 MB | 54 ms · 7.5 MB |
+| ods | 2 | 54 ms · 12.6 MB | 61 ms · 12.7 MB |
+| odt | 2 | 39 ms · 8.9 MB | 46 ms · 7.4 MB |
+| otf | 1 | 49 ms · 8.6 MB | 66 ms · 8.1 MB |
+| p7b | 1 | 41 ms · 9.0 MB | 62 ms · 9.2 MB |
+| pdf | 3 | 35 ms · 10.7 MB | 41 ms · 10.4 MB |
+| pem | 1 | 40 ms · 9.0 MB | 49 ms · 9.2 MB |
+| pfx | 1 | 35 ms · 9.0 MB | 35 ms · 6.9 MB |
+| png | 3 | 53 ms · 11.2 MB | 65 ms · 9.0 MB |
+| ppt | 5 | 32 ms · 6.2 MB | 38 ms · 7.9 MB |
+| pptx | 5 | 55 ms · 8.4 MB | 75 ms · 9.4 MB |
+| psd | 1 | 81 ms · 10.9 MB | 72 ms · 7.9 MB |
+| py | 3 | 34 ms · 10.0 MB | 36 ms · 7.8 MB |
+| rar | 1 | 43 ms · 8.4 MB | 54 ms · 7.5 MB |
+| rs | 3 | 36 ms · 6.2 MB | 41 ms · 10.2 MB |
+| rtf | 3 | 51 ms · 8.4 MB | 41 ms · 7.5 MB |
+| svg | 1 | 66 ms · 8.9 MB | 106 ms · 9.0 MB |
+| tar | 1 | 41 ms · 9.3 MB | 62 ms · 9.4 MB |
+| tif | 3 | 124 ms · 14.1 MB | 124 ms · 12.8 MB |
+| tsv | 3 | 35 ms · 6.3 MB | 42 ms · 10.1 MB |
+| ttc | 1 | 55 ms · 6.2 MB | 55 ms · 5.9 MB |
+| ttf | 1 | 55 ms · 5.8 MB | 56 ms · 5.5 MB |
+| txt | 3 | 34 ms · 6.1 MB | 38 ms · 10.5 MB |
+| unknownext | 1 | file card | file card |
+| vcf | 3 | 36 ms · 6.9 MB | 41 ms · 8.1 MB |
+| webp | 7 | 43 ms · 9.2 MB | error |
+| woff | 1 | 49 ms · 6.2 MB | 62 ms · 6.0 MB |
+| woff2 | 1 | 46 ms · 8.8 MB | 40 ms · 5.9 MB |
+| xls | 4 | 50 ms · 9.0 MB | 54 ms · 10.7 MB |
+| xlsb | 2 | 37 ms · 11.7 MB | 38 ms · 10.9 MB |
+| xlsx | 5 | 44 ms · 9.1 MB | 50 ms · 9.6 MB |
+| xml | 3 | 37 ms · 6.2 MB | 36 ms · 7.7 MB |
+| xz | 1 | 40 ms · 17.4 MB | 60 ms · 17.5 MB |
+| yaml | 3 | 34 ms · 6.4 MB | 39 ms · 7.7 MB |
+| zip | 2 | 42 ms · 5.3 MB | 37 ms · 5.2 MB |
+| (no extension) | 1 | 46 ms · 10.0 MB | 57 ms · 8.8 MB |
+
+¹ The 12-06 AVIF sample has no public copy, so this run used Skia's `example_3_10bit.avif` instead.
+
+## Where qlite is weaker
+
+**HEIC memory.** qlite decodes HEIC in a short-lived helper process with Windows' HEVC decoder. The 45-megapixel sample still peaks at 1.44 GB, more than QuickLook's 1.3 GB; the 12-megapixel `photo.heic` takes 258 MB. The helper is capped at 1.5 GB (a photo that would need more shows its embedded thumbnail) and its memory is freed as soon as the decode ends.
+
+**Audio and video.** qlite uses the codecs Windows has. Without the extra extensions from the Microsoft Store, flv, ogv, aiff, ogg and opus files get a file card. A playing video takes 60 to 115 MB.
+
+**Source instead of a rendered page.** HTML files and large Markdown files (`readme-large.md`, 661 KB) are shown as text.
+
+**Office fidelity.** qlite draws Office files itself, so some things are missing that QuickLook and Peek (which use Office's preview handlers) show: slide graphics in `.ppt`, some pictures in Word and Excel. The [earlier run](#where-qlite-is-weaker-2) lists them file by file.
+
+**HEIF with VVC.** `dl-bricks.heif` is VVC-coded, and Windows has no decoder for it.
+
+## Files (2026-12-09)
+
+- [`bench/2026-12-09/summary.csv`](bench/2026-12-09/summary.csv): medians per file for all three sets, with the 0.1.3 numbers beside qlite's.
+- [`bench/2026-12-09/runs.csv`](bench/2026-12-09/runs.csv): every measured preview.
+- `bench/2026-12-09/idle-*.csv`: resident memory before and after each run.
+- [`bench/2026-12-09/SOURCES.txt`](bench/2026-12-09/SOURCES.txt): where each downloaded sample came from.
+- [`bench/2026-12-09/system.txt`](bench/2026-12-09/system.txt): the PC, the builds and the settings.
 
 ## How it was measured
 
-[`dist/compare-quicklook.ps1`](dist/compare-quicklook.ps1) with `-Invoke Space -Runs 3 -StableMs 1000 -PauseMs 150 -Peek`:
+Both runs used [`dist/compare-quicklook.ps1`](dist/compare-quicklook.ps1) with `-Invoke Space -Runs 3 -StableMs 1000 -PauseMs 150` (plus `-Peek` for Peek):
 
 - An Explorer window is opened on the test folder. For each file the script selects it, presses the app's key, waits until the preview has settled, then closes it (the same key for qlite and QuickLook, Esc for Peek). Each app's own keyboard hook, Explorer lookup and resident process are in the time.
 - Only one app runs at a time; the others are stopped. PowerToys 0.102.3290 was installed with its default settings for the Peek part and removed afterwards; Peek's process was started fresh for the run.
@@ -42,12 +191,36 @@ Where qlite is weaker is listed [below](#where-qlite-is-weaker): HEIC memory, We
 | CPU | Intel Core i7-12700 (12 cores, 20 threads) |
 | RAM | 64 GB |
 | Disk holding the files | 1 TB SATA HDD (7200 rpm) |
-| qlite | 0.1.3 plus the arrow-key and hidden-Viewer changes that ship in 0.1.4 (exe sha256 3584ED9E1836…) |
+| qlite | 2026-12-09: a test build of the 0.1.8 changes (exe sha256 9C486F8EEB87…). 2026-12-06: 0.1.3 plus the arrow-key and hidden-Viewer changes that ship in 0.1.4 (exe sha256 3584ED9E1836…) |
 | QuickLook | 4.5.0, no plugins |
 | PowerToys | 0.102.3290, per-user install, default settings (Peek on Ctrl+Space) |
 | Microsoft Office | Microsoft 365 (QuickLook's and Peek's Office previews use it) |
 
-## Results by file type
+<a id="full-run-2026-12-06"></a>
+## Full run of 2026-12-06
+
+Measured on one Windows 11 PC on 2026-12-06 over 127 files of 37 types (generated small, medium and large files up to 300 MB, plus 28 public real-world samples). Each file was opened from File Explorer with the key a user would press (Space for qlite and QuickLook, Ctrl+Space for Peek), one previewer at a time. Every preview was checked by screenshot; error messages, file-info cards and files shown as source text are marked and not counted.
+
+| | qlite 0.1.3+ | QuickLook 4.5 | PowerToys Peek 0.102 |
+|---|---:|---:|---:|
+| Files with a real preview (of 127) | 114 | 122 | 108 |
+| Median time from the key press to a finished preview | **42 ms** | 377 ms | 233 ms |
+| Median peak RAM while previewing (private) | **9 MB** | 354 MB | 1.25 GB |
+| Median CPU per preview | **16 ms** | 922 ms | 578 ms |
+| Resident before the first preview (private) | **2.2 MB** | 85 MB | 252 MB + 85 MB PowerToys runner |
+| Resident after all the previews (private) | **2.2 MB** | 313 MB | 2.07 GB + runner |
+
+Each median is over the files that app previewed.
+
+- **Against QuickLook:** qlite was faster on all 110 files both previewed (at least 1.6×, usually 5 to 15×) and used less memory on 109 of them. The exception is the 45-megapixel HDR HEIC sample, where qlite peaked at 2.2 GB and QuickLook at 1.3 GB (0.1.4 caps that decode at 1.5 GB; see [HEIC memory](#where-qlite-is-weaker-1)).
+- **Against Peek:** qlite was faster on 94 of the 96 files both previewed and used less memory on all 96. Peek was faster on two HEIC photos (147 vs 180 ms and 179 vs 210 ms).
+- **QuickLook against Peek:** Peek was faster on 70 of the 108 files both previewed (images, PowerPoint, Excel, Markdown, HTML, big CSV), QuickLook on 38 (plain text and code, PDF, Word). QuickLook used less memory on all 108. Peek's own process started at 252 MB, passed 1 GB within about 60 previews and still held 2.07 GB after the run.
+
+**One thing that helps qlite here.** When a preview closes, qlite keeps its Viewer process hidden for 5 seconds and reuses it for the next key press. In this run each press came well inside those 5 seconds, so these are the numbers of someone flicking through files. The first preview after a pause starts a fresh Viewer, which another bench on the same PC put at about 20 ms more (Space to first pixel, 31.7 ms with a fresh Viewer, 11.1 ms when reused). Across the 381 qlite previews the Helper plus the hidden Viewer stayed between 5 and 11 MB before each preview, with no upward trend; the Helper alone was back at 2.2 MB afterwards.
+
+Where qlite was weaker in that run is listed [below](#where-qlite-is-weaker-1): HEIC memory, WebP in this build (fixed in 0.1.4), HTML shown as source, and Office fidelity.
+
+### Results by file type
 
 Median time to a finished preview · median peak private RAM, over the files of each type that the app really previewed. Where an app previewed only some files of a type, the count is shown; where it previewed none, what it showed instead. Peek's RAM includes its own process, which grew from 252 MB to about 2 GB during the run, so files previewed later in the run look heavier for Peek.
 
@@ -90,7 +263,7 @@ Median time to a finished preview · median peak private RAM, over the files of 
 | yaml | 3 | 39 ms · 8 MB | 190 ms · 227 MB | 246 ms · 736 MB |
 | zip | 2 | 37 ms · 5 MB | 223 ms · 185 MB | 153 ms · 295 MB |
 
-## New file types (2026-12-06, one file each)
+### New file types (2026-12-06, one file each)
 
 A shorter run over the formats added after 0.1.3: archives, text with an unknown or no extension, more picture formats, fonts, programs and certificates. 30 files, one per type, with 1 discarded warm-up and 1 measured preview per app; same script, PC and settings as above (`-Runs 1`). qlite build: main plus the picture-format and font, program and certificate changes.
 
@@ -141,7 +314,7 @@ Time · peak private RAM per file (one measured preview):
 | test.pfx | 2 KB | 35 ms · 7 MB ³ | 439 ms · 229 MB | info card · 182 ms |
 ³ The first run found five qlite bugs: a blank PSD composite with no fallback to the layers, a WOFF2 font Windows refused, a PFX with an empty password called locked, a single-file `.gz` listed instead of shown as text, and a DNG shown at its small embedded size. After the fixes, those five files were rerun in qlite alone on the same PC (main 2e6ad4d); their rows show the rerun. QuickLook and Peek were not rerun. The only file qlite still shows no content for is a 4 KB block of binary data with an unknown extension, where it shows a file card on purpose. Files: [`bench/2026-12-06-newformats/`](bench/2026-12-06-newformats/) (`report.md`, CSVs, `SOURCES.md` with where each file came from, screenshots) and [`bench/2026-12-06-newformats-rerun/`](bench/2026-12-06-newformats-rerun/) (the rerun).
 
-## Every file
+### Every file
 
 Median time · median peak private RAM of 3 previews.
 
@@ -275,7 +448,7 @@ Median time · median peak private RAM of 3 previews.
 | settings-small.ini | 0 KB | 53 ms · 8 MB | 201 ms · 363 MB | 383 ms · 2.20 GB |
 | SOURCES.txt | 4 KB | 37 ms · 8 MB | 204 ms · 368 MB | 1.52 s · 2.09 GB |
 
-## Where qlite is weaker
+### Where qlite is weaker
 
 **HEIC memory.** qlite decodes HEIC in a short-lived helper process using Windows' HEVC decoder. Photos from phones, which are stored as tiles, take about 60 MB; single-image HEICs take far more: 369 MB for the 12-megapixel `photo.heic` (also inside `IMG_renamed.jpg` and `inline.eml`) and 2.2 GB for the 45-megapixel `dl-3B_HEIC_SDR.heic`, more than QuickLook's 1.3 GB. The memory is freed as soon as the decode ends. Since 0.1.4 single-image HEICs are decoded with two threads instead of one per processor, and the decoder process is capped at 1.5 GB (a photo that would need more shows its embedded thumbnail). In a separate test, decoding to a 1920×1080 window, that brought the 45-megapixel sample from 2.2 to 1.4 GB committed and the 12-megapixel photo from 359 to 252 MB, at about the same speed. This 127-file run has not been repeated with 0.1.4.
 
@@ -283,11 +456,11 @@ Median time · median peak private RAM of 3 previews.
 
 **Source instead of a rendered page.** HTML files and large Markdown files (`readme-large.md`, 661 KB) are shown as text.
 
-**Office fidelity.** qlite draws Office files itself, so some things are missing that QuickLook and Peek (which use Office's preview handlers) show: slide graphics in `.ppt`, some pictures in Word and Excel. The [earlier run](#where-qlite-is-weaker-1) lists them file by file.
+**Office fidelity.** qlite draws Office files itself, so some things are missing that QuickLook and Peek (which use Office's preview handlers) show: slide graphics in `.ppt`, some pictures in Word and Excel. The [earlier run](#where-qlite-is-weaker-2) lists them file by file.
 
 **What the others did not preview:** QuickLook showed file-info cards for the two `.msg` files with RTF bodies, a blank window for the `.heif`, an error for the damaged `dl-deep-data.xlsx` (qlite also errors on it) and a broken picture inside `inline.eml`. Peek showed file-info cards for all five `.msg` files, the `.heif`, the damaged xlsx, and seven large text, JSON, XML, CSV and log files (it has size limits), and showed every `.eml` as message source.
 
-## Files
+### Files
 
 - [`bench/2026-12-06/runs.csv`](bench/2026-12-06/runs.csv): every measured preview.
 - [`bench/2026-12-06/summary.csv`](bench/2026-12-06/summary.csv) and [`summary.md`](bench/2026-12-06/summary.md): the medians per file.
@@ -322,7 +495,7 @@ Measured on one Windows 11 PC on 2026-12-01 over 127 files of 37 types (generate
 | Median peak RAM while previewing (private) | **5 MB** | 392 MB |
 | Resident when idle (private) | **2.1 MB** (Helper) | 84 MB after start, 314 MB after the run |
 
-Where qlite is weaker is listed in [its own section](#where-qlite-is-weaker-1): HEIC memory, and missing graphics in some Office files.
+Where qlite is weaker is listed in [its own section](#where-qlite-is-weaker-2): HEIC memory, and missing graphics in some Office files.
 
 This run asked each app for a preview directly (`-Invoke Pipe`: a fresh qlite Viewer per file, and QuickLook's own named pipe) instead of pressing Space in Explorer, so there is no Explorer lookup and no reuse of a hidden qlite Viewer in it. Its times are not comparable with the run above.
 

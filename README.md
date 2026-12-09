@@ -25,7 +25,7 @@ Built with AI assistance, reviewed and tested by me.
 
 ## Highlights
 
-- **Fast.** A median of 42 ms from key press to finished preview in [our benchmark](BENCHMARKS.md).
+- **Fast.** A median of 38 ms from key press to finished preview in [our benchmark](BENCHMARKS.md).
 - **Light.** A few MB in the background and 9 MB median while previewing. No GPU needed.
 - **No Office required.** Word, Excel, PowerPoint, Outlook and PDF files are drawn by qlite itself.
 - **Careful with files.** Previews run in a sandbox, never go online and never change or delete
@@ -39,16 +39,24 @@ Built with AI assistance, reviewed and tested by me.
 
 127 test files of 37 types, opened from File Explorer on one Windows 11 PC:
 
-| | qlite | QuickLook 4.5 | PowerToys Peek |
+| | qlite 0.1.8 | QuickLook 4.5 | PowerToys Peek |
 |---|---:|---:|---:|
-| Key press to finished preview (median) | **42 ms** | 377 ms | 233 ms |
+| Key press to finished preview (median) | **38 ms** | 377 ms | 233 ms |
 | Peak RAM while previewing (median) | **9 MB** | 354 MB | 1.25 GB |
 | CPU per preview (median) | **16 ms** | 922 ms | 578 ms |
-| Resident after all the previews | **2.2 MB** | 313 MB | 2.07 GB |
+| Resident after all the previews | **2.9 MB** | 313 MB | 2.07 GB |
 
-qlite was faster than QuickLook on every file both previewed, and faster than Peek on all but two
-HEIC photos. Large HEIC photos are qlite's weak spot for memory. [BENCHMARKS.md](BENCHMARKS.md) has
-the method, every file, and [where qlite is weaker](BENCHMARKS.md#where-qlite-is-weaker).
+qlite's numbers are from 0.1.8 on 2026-12-09 (117 of the 127 files could be rebuilt). QuickLook 4.5.0 and
+Peek 0.102 were measured on 2026-12-06 and are the same versions today. qlite was faster than QuickLook on
+every file both previewed. Against Peek it is now faster on every file too, including the two HEIC
+photos where Peek was ahead of 0.1.3.
+
+On 27 newer types (code, notebooks, SQLite, epub, disc images, torrents, audio and video), qlite
+took a median of 38 ms and 7 MB, against 208 ms and 312 MB for QuickLook and 204 ms and 742 MB for
+Peek. It showed the content of 20 of those files, QuickLook 18 and Peek 12. Most of qlite's misses
+are audio and video formats that Windows can't play without extra codecs, which QuickLook plays.
+Large HEIC photos are qlite's other weak spot, for memory. [BENCHMARKS.md](BENCHMARKS.md) has the
+method, every file, and [where qlite is weaker](BENCHMARKS.md#where-qlite-is-weaker).
 
 ## What it previews
 

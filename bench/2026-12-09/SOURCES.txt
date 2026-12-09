@@ -1,0 +1,31 @@
+# Public samples downloaded 2026-12-09 for this benchmark. name bytes url
+1.webp 30320 https://www.gstatic.com/webp/gallery/1.webp
+2.webp 60600 https://www.gstatic.com/webp/gallery/2.webp
+3.webp 203138 https://www.gstatic.com/webp/gallery/3.webp
+4.webp 176972 https://www.gstatic.com/webp/gallery/4.webp
+5.webp 82698 https://www.gstatic.com/webp/gallery/5.webp
+gallery3-1_webp_a.webp 18134 https://www.gstatic.com/webp/gallery3/1_webp_a.webp
+gallery3-1_webp_ll.webp 81836 https://www.gstatic.com/webp/gallery3/1_webp_ll.webp
+GaiaTest.doc 135680 https://raw.githubusercontent.com/apache/poi/trunk/test-data/document/GaiaTest.doc
+o_kurs.doc 202240 https://raw.githubusercontent.com/apache/poi/trunk/test-data/document/o_kurs.doc
+picture.doc 1448448 https://raw.githubusercontent.com/apache/poi/trunk/test-data/document/picture.doc
+drawing.docx 95247 https://raw.githubusercontent.com/apache/poi/trunk/test-data/document/drawing.docx
+saut_page.docx 2959626 https://raw.githubusercontent.com/apache/poi/trunk/test-data/document/saut_page.docx
+VariousPictures.docx 103677 https://raw.githubusercontent.com/apache/poi/trunk/test-data/document/VariousPictures.docx
+KEY02.pptx 2282394 https://raw.githubusercontent.com/apache/poi/trunk/test-data/slideshow/KEY02.pptx
+alterman_security.ppt 833024 https://raw.githubusercontent.com/apache/poi/trunk/test-data/slideshow/alterman_security.ppt
+alterman_security.pptx 955496 https://raw.githubusercontent.com/apache/poi/trunk/test-data/slideshow/alterman_security.pptx
+aptia.pptx 398175 https://raw.githubusercontent.com/apache/poi/trunk/test-data/slideshow/aptia.pptx
+iisd_report.ppt 2207744 https://raw.githubusercontent.com/apache/poi/trunk/test-data/slideshow/iisd_report.ppt
+Basic_Expense_Template_2011.xls 2638848 https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/Basic_Expense_Template_2011.xls
+ConditionalFormattingSamples.xls 1402368 https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/ConditionalFormattingSamples.xls
+ConditionalFormattingSamples.xlsx 654688 https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/ConditionalFormattingSamples.xlsx
+deep-data.xlsx 964835 https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/deep-data.xlsx
+picture.xlsx 428616 https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/picture.xlsx
+attachment_msg_pdf.msg 71680 https://raw.githubusercontent.com/apache/poi/trunk/test-data/hsmf/attachment_msg_pdf.msg
+example_received_unicode.msg 56832 https://raw.githubusercontent.com/apache/poi/trunk/test-data/hsmf/example_received_unicode.msg
+lots-of-recipients.msg 2105856 https://raw.githubusercontent.com/apache/poi/trunk/test-data/hsmf/lots-of-recipients.msg
+3B_HEIC_SDR.heic 4479456 https://github.com/aaron-rust/hdr-sample-images/raw/main/different_file_formats_in_sdr_and_hdr/3B_HEIC_SDR.heic
+bricks.heif 676265 https://raw.githubusercontent.com/nokiatech/heif/gh-pages/content/unsplash/bricks.heif
+skia-sample_1mp.dng 87116 https://raw.githubusercontent.com/google/skia/main/resources/images/sample_1mp.dng
+skia-example_3_10bit.avif (SUBSTITUTE for article-image.avif) 67877 https://raw.githubusercontent.com/google/skia/main/resources/images/example_3_10bit.avif
