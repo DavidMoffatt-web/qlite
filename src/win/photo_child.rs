@@ -61,7 +61,7 @@ pub fn serve(input: &PhotoInput) {
 /// A file mapped, if it is no bigger than any real photo. Mapped rather than read, so the
 /// photo's bytes are Windows' file cache, not a second copy in this process's memory.
 fn mapped_file(path: &Path) -> Option<memmap2::Mmap> {
-    const MAX: u64 = 256 * 1024 * 1024;
+    const MAX: u64 = qlite::documents::picture_decoding::PHOTO_FILE_BYTES;
     let file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     if len == 0 || len > MAX {

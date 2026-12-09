@@ -29,9 +29,9 @@ use qlite::documents::{
     Bitmap, Color, Size,
 };
 
-/// Most memory the photo decoder process may commit (see `photo_child`). A photo whose decode
-/// is planned to need more is shown from its embedded thumbnail instead.
-pub const DECODER_MEMORY_CAP: usize = 3 << 29; // 1.5 GB
+/// Most memory the photo decoder process may commit (see `photo_child`); set with the other
+/// picture caps in `picture_decoding`.
+pub const DECODER_MEMORY_CAP: usize = qlite::documents::picture_decoding::PHOTO_DECODER_MEMORY;
 
 /// Decoder threads for a photo that is one big picture. Windows' HEVC decoder reserves memory
 /// for each thread, one per logical processor by default, so on a big shared host it would
@@ -70,6 +70,8 @@ impl std::ops::Deref for PhotoBytes<'_> {
 pub struct HeifPhoto<'a> {
     data: PhotoBytes<'a>,
     size: Size,
+    /// Decoding it would need more memory than the decoder may use, worked out when it opened.
+    too_big: bool,
 }
 
 impl<'a> HeifPhoto<'a> {
@@ -79,8 +81,8 @@ impl<'a> HeifPhoto<'a> {
         if heif.chroma_format > 1 || heif.bit_depth > 10 || !HevcDecoder::installed() {
             return None;
         }
-        let size = heif.size();
-        Some(HeifPhoto { data, size })
+        let (size, too_big) = (heif.size(), planned_commit(&heif) > DECODER_MEMORY_CAP);
+        Some(HeifPhoto { data, size, too_big })
     }
 }
 
@@ -90,18 +92,17 @@ impl Source for HeifPhoto<'_> {
     }
 
     fn decode(&mut self, max: Size, _bg: Color) -> Result<Bitmap, String> {
-        let heif = Heif::parse(&self.data).ok_or("Cannot read this photo")?;
-        if planned_commit(&heif) > DECODER_MEMORY_CAP {
+        if self.too_big {
             return self.thumbnail(max);
         }
-        decode(&heif, max)
+        decode(&Heif::parse(&self.data).ok_or("Cannot read this photo")?, max)
     }
 }
 
 impl HeifPhoto<'_> {
     /// Whether decoding the photo would need more memory than the decoder may use.
     pub fn too_big(&self) -> bool {
-        Heif::parse(&self.data).is_some_and(|h| planned_commit(&h) > DECODER_MEMORY_CAP)
+        self.too_big
     }
 
     /// The photo's embedded thumbnail, enlarged to fill the box the photo would have been shown

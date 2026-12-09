@@ -22,7 +22,7 @@ use std::{
 pub use transport::{Caps, Event, PlayState, Speed, Step, Transport, STEP_LIMIT};
 
 use super::{
-    image, theme, Bitmap, Brush, Color, Document, Format, Frame, Item, Measure, OpenContext, Rect, Selectable, Seg, Size,
+    theme, Bitmap, Brush, Color, Document, Format, Frame, Item, Measure, OpenContext, Rect, Selectable, Seg, Size,
     Steps, TextStyle, Vector, Viewport,
 };
 
@@ -311,7 +311,7 @@ impl MediaDoc {
                 return None;
             }
         };
-        match image::decode_bytes(&bytes, Size { width: side, height: side }, bg) {
+        match super::picture_decoding::decode_bytes(&bytes, None, Size { width: side, height: side }, bg) {
             Ok(b) => {
                 let bitmap = Arc::new(b);
                 // A JPEG has no see-through parts: its bytes are never needed again.

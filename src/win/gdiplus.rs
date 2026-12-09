@@ -4,7 +4,7 @@
 
 use std::{ffi::c_void, sync::OnceLock};
 
-use qlite::documents::{image::fit_within, Bitmap, Brush, Color, Dash, Pen, Rect, Seg, Size, Vector};
+use qlite::documents::{Bitmap, Brush, Color, Dash, Pen, Rect, Seg, Size, Vector};
 use windows::{
     core::{s, w},
     Win32::{
@@ -263,14 +263,6 @@ unsafe fn draw_line(a: &Api, g: G, path: G, p: &Pen) {
     (a.DeletePen)(pen);
 }
 
-/// A WMF or EMF picture drawn to fit `max`, keeping its shape, see-through where it draws nothing.
-pub fn render_metafile(bytes: &[u8], max: Size) -> Result<Bitmap, String> {
-    let natural = qlite::documents::image::metafile_size(bytes).ok_or("This picture is a damaged WMF or EMF")?;
-    let size = fit_any(natural, max);
-    let (w, h) = (size.width.max(1), size.height.max(1));
-    draw_metafile(bytes, Size { width: w, height: h }, Rect::new(0, 0, w, h))
-}
-
 /// The part `src` of a WMF or EMF picture drawn at `full` size: premultiplied BGRA, starting
 /// fully see-through, so a drawing shows what is under it (a slide's background picture)
 /// where it draws nothing.
@@ -304,12 +296,6 @@ pub fn draw_metafile(bytes: &[u8], full: Size, src: Rect) -> Result<Bitmap, Stri
         }
         Ok(Bitmap { alpha: true, width: w, height: h, bgrx: px })
     }
-}
-
-/// `natural` scaled to fit `max`, larger or smaller: a metafile is drawn sharp at any size.
-fn fit_any(natural: Size, max: Size) -> Size {
-    let big = Size { width: natural.width.max(1) * 64, height: natural.height.max(1) * 64 };
-    fit_within(big, max)
 }
 
 /// An enhanced metafile handle for WMF or EMF `bytes`.

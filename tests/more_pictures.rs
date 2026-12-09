@@ -5,7 +5,7 @@
 
 use std::{io::Cursor, path::Path};
 
-use qlite::documents::{self, icon, image, psd, raw, svg::Svg, Color, Rect, Size};
+use qlite::documents::{self, icon, image, picture_decoding, psd, raw, svg::Svg, Color, Rect, Size};
 
 fn sz(width: i32, height: i32) -> Size {
     Size { width, height }
@@ -433,11 +433,11 @@ fn psd_and_svg_files_open_as_pictures_from_disk() {
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("art.psd");
     std::fs::write(&p, psd_file(3, 2, 1, 8, 3, &[], 0, &[10, 20, 30, 40, 50, 60])).unwrap();
-    let b = image::decode_file(&p, sz(10, 10), Color::WHITE).unwrap();
+    let b = picture_decoding::open(&p).unwrap().decode(sz(10, 10), Color::WHITE).unwrap();
     assert_eq!(rgb_at(&b, 0, 0), [10, 30, 50]);
     let s = dir.join("d.svg");
     std::fs::write(&s, br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="lime"/></svg>"#).unwrap();
-    let b = image::decode_file(&s, sz(8, 8), Color::WHITE).unwrap();
+    let b = picture_decoding::open(&s).unwrap().decode(sz(8, 8), Color::WHITE).unwrap();
     assert_eq!(rgb_at(&b, 4, 4), [0, 255, 0]);
     let doc = documents::open(&s, &documents::OpenContext::default());
     assert_eq!(doc.kind(), "image");

@@ -39,7 +39,7 @@ pub const MAX_SIDE: i32 = 16_384;
 /// Longest error message accepted.
 const MAX_MESSAGE: u32 = 4096;
 /// Largest encoded photo sent over stdin (an email attachment is at most 50 MB).
-pub const MAX_PHOTO_BYTES: u32 = 64 * 1024 * 1024;
+pub const MAX_PHOTO_BYTES: u32 = crate::documents::picture_decoding::PHOTO_PIPE_BYTES;
 
 #[derive(Debug, PartialEq)]
 pub enum Reply {

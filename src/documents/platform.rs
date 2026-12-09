@@ -28,10 +28,11 @@ pub struct Platform {
     pub ansi_decode: fn(&[u8]) -> String,
     /// Text in a Windows code page (1250, 932, 65001...), `None` if the OS has no such code page.
     pub codepage_decode: fn(u32, &[u8]) -> Option<String>,
-    /// An image file, opened for decoding at any size in this process. Heavy photos never
-    /// reach it: `image` sends those to a decoder process (see `crate::photo_pipe`).
+    /// An image file, opened by Windows Imaging Component for decoding at any size in this
+    /// process. Only pictures `picture_decoding` gives to WIC reach it.
     pub open_image: fn(&Path) -> Result<Box<dyn Source>, String>,
-    /// An encoded image in memory, decoded to fit `max` (see `image::decode_bytes`).
+    /// An encoded image in memory, decoded by WIC to fit `max` (see
+    /// `picture_decoding::decode_bytes`, which picks the reader first).
     pub decode_image: fn(&[u8], Size, Color) -> Result<Bitmap, String>,
     /// An image stored inside another file (a camera RAW's JPEG preview): `len` bytes from
     /// `offset`, read from the file as decoding needs them. `orientation` (EXIF 1-8), when

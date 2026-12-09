@@ -1,5 +1,6 @@
 //! The real implementations of what the document layer asks of the OS
-//! (`qlite::documents::platform`): local time, the ANSI code page and WIC image decoding.
+//! (`qlite::documents::platform`): local time, the ANSI code page and the raw picture
+//! decoders (which picture goes to which is `qlite::documents::picture_decoding`'s job).
 
 use std::{
     path::Path,
@@ -93,9 +94,6 @@ fn open_image_part(path: &Path, offset: u64, len: u64, orientation: Option<u16>)
 }
 
 fn decode_image(bytes: &[u8], max: Size, bg: Color) -> Result<Bitmap, String> {
-    if qlite::documents::image::metafile_kind(bytes).is_some() {
-        return super::gdiplus::render_metafile(bytes, max);
-    }
     wic::Image::from_bytes(bytes)?.decode(max, bg)
 }
 
