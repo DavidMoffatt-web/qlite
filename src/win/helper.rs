@@ -28,7 +28,7 @@ use qlite::debug::{Event as DebugEvent, KeyFocus};
 use qlite::documents::theme::Choice;
 use qlite::handover::SHOW_PATH;
 use qlite::handover::{
-    ViewerExit, HELPER_WINDOW_CLASS, PINNED, PIN_REFUSED, PREVIEW_KEY_CHANGED, RAISE_IF_SHOWING, RELOAD_SETTINGS, RETIRED, SAVE_SETTING, THEME, UNPINNED, VIEW,
+    ViewerExit, HELPER_WINDOW_CLASS, LOOK_UP_HASH, PINNED, PIN_REFUSED, PREVIEW_KEY_CHANGED, RAISE_IF_SHOWING, RELOAD_SETTINGS, RETIRED, SAVE_SETTING, THEME, UNPINNED, VIEW,
     VIEWER_MUTEX,
 };
 use qlite::helper::runtime::{Apply, Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
@@ -310,6 +310,13 @@ extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         // The settings window saved the file (it writes it itself: see `settings_window`).
         if let Some((RELOAD_SETTINGS, _)) = received {
             reload_settings();
+            return LRESULT(1);
+        }
+        // A program card's "Look up on VirusTotal": only ever VirusTotal's page for a hash,
+        // opened off this (the keyboard hook's) thread, since starting a browser can be slow.
+        if let Some((LOOK_UP_HASH, Some(data))) = &received {
+            let Some(url) = qlite::handover::virustotal_url(&data.to_string_lossy()) else { return LRESULT(0) };
+            let _ = std::thread::Builder::new().name("look-up".into()).spawn(move || super::update::open_url(&url));
             return LRESULT(1);
         }
         let event = match received {

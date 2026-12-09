@@ -212,3 +212,27 @@ pub(crate) fn cap_memory(limit: usize) -> Option<windows::Win32::Foundation::HAN
         Some(job)
     }
 }
+
+/// True if `path` is on a network share (`\\server\share`, `\\?\UNC\...`) or a mapped network
+/// drive.
+pub fn on_network(path: &std::ffi::OsStr) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{core::PCWSTR, Win32::Storage::FileSystem::GetDriveTypeW};
+    const DRIVE_REMOTE: u32 = 4;
+    let w: Vec<u16> = path.encode_wide().collect();
+    let s = |t: &str| t.encode_utf16().collect::<Vec<u16>>();
+    let rest = if w.starts_with(&s(r"\\?\UNC\")) {
+        return true;
+    } else if w.starts_with(&s(r"\\?\")) {
+        &w[4..]
+    } else if w.starts_with(&s(r"\\")) {
+        // A share; `\\.\` is a device, which is local.
+        return !w.starts_with(&s(r"\\.\"));
+    } else {
+        &w[..]
+    };
+    rest.get(1) == Some(&(b':' as u16)) && {
+        let root = [rest[0], b':' as u16, b'\\' as u16, 0];
+        unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == DRIVE_REMOTE }
+    }
+}

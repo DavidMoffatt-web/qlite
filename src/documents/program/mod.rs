@@ -7,14 +7,21 @@
 //! ([`platform::check_signature`](super::platform::Platform::check_signature)) on a background
 //! thread, offline: the card shows "Checking" until the answer comes, and nothing is fetched
 //! from the network (no revocation lists).
+//!
+//! The file's SHA-256 is worked out after the card has painted, on another background thread
+//! ([`hash`]), with links to copy it and to look it up on VirusTotal in the browser.
 
+pub mod hash;
 pub mod msi;
 pub mod pe;
 
 use std::{
     fs::File,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
 };
 
 use super::{
@@ -24,8 +31,9 @@ use super::{
     flow::{FlowDocument, Flowed, PictureSource},
     platform,
     theme::{self, Palette},
-    Document, Format, Frame, Measure, OpenContext, Viewport,
+    Document, Format, Frame, Item, Measure, OpenContext, Rect, Viewport,
 };
+use hash::{Check, Hash, Wait};
 
 pub const EXTENSIONS: &[&str] = &["exe", "dll", "sys", "ocx", "cpl", "scr", "efi", "msi", "msp"];
 
@@ -76,6 +84,11 @@ pub struct Program {
     has_signature: bool,
     /// `None` while Windows is still checking.
     trust: Option<Trust>,
+    hash: Hash,
+    /// Offer "Look up on VirusTotal" next to the hash (`[program] virustotal`).
+    virustotal: bool,
+    /// The hash was copied with the card's link (it then says "Copied").
+    copied: bool,
 }
 
 impl PictureSource for Program {
@@ -84,17 +97,71 @@ impl PictureSource for Program {
     }
 }
 
-/// The card, which is made again once the signature check answers.
+/// The card, which is made again once the signature check or the hash answers.
 struct ProgramDocument {
     program: Program,
     inner: Box<dyn Document>,
     pending: Option<mpsc::Receiver<Trust>>,
+    hashing: Option<mpsc::Receiver<Hash>>,
+    /// Set when the document goes (the preview closed or moved on): the hash stops.
+    cancel: Arc<AtomicBool>,
+    path: PathBuf,
+    /// The links in the last frame, where they were drawn.
+    links: Vec<(Rect, Link)>,
+    /// The hash starts once the card has been laid out for its first paint, so the preview
+    /// appears as fast as it would without it.
+    hash_after_paint: bool,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Link {
+    Copy,
+    LookUp,
+    Start,
+}
+
+const COPY: &str = "Copy";
+const COPIED: &str = "Copied";
+const LOOK_UP: &str = "Look up on VirusTotal";
+const START: &str = "Work it out";
 
 fn flow(p: Program) -> Box<dyn Document> {
     let pal = theme::palette();
     let flowed = p.cards(&pal);
     FlowDocument::plain_boxed("program", flowed, pal, p, |p, pal| Some(p.cards(pal)))
+}
+
+impl ProgramDocument {
+    /// Starts working out the hash on a background thread. The card says "Calculating…"
+    /// while it runs.
+    fn start_hash(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        let (path, cancel) = (self.path.clone(), self.cancel.clone());
+        let spawned = std::thread::Builder::new().name("sha256".into()).spawn(move || {
+            if let Some(h) = hash::work_out(&path, &cancel) {
+                if tx.send(h).is_ok() {
+                    (platform::get().wake)();
+                }
+            }
+        });
+        self.program.hash = match spawned {
+            Ok(_) => {
+                self.hashing = Some(rx);
+                Hash::Working
+            }
+            Err(e) => Hash::Failed(format!("it couldn't be started ({e})")),
+        };
+    }
+
+    fn remake(&mut self) {
+        self.inner = flow(self.program.clone());
+    }
+}
+
+impl Drop for ProgramDocument {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Document for ProgramDocument {
@@ -103,12 +170,61 @@ impl Document for ProgramDocument {
     }
 
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
+        let mut changed = false;
         if let Some(t) = self.pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.pending = None;
             self.program.trust = Some(t);
-            self.inner = flow(self.program.clone());
+            changed = true;
         }
-        self.inner.view(vp, m)
+        if let Some(h) = self.hashing.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.hashing = None;
+            self.program.hash = h;
+            changed = true;
+        }
+        if changed {
+            self.remake();
+        }
+        let mut frame = self.inner.view(vp, m);
+        if std::mem::take(&mut self.hash_after_paint) {
+            self.start_hash();
+            if self.program.hash != Hash::Working {
+                self.remake();
+                frame = self.inner.view(vp, m);
+            }
+        }
+        let waiting = matches!(self.program.hash, Hash::Waiting(_));
+        // The card's only underlined text is its links (`Cards::row_with_links`).
+        self.links = frame
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { rect, text, style } if style.underline => Some((*rect, match text.trim() {
+                    _ if waiting => Link::Start,
+                    COPY | COPIED => Link::Copy,
+                    _ => Link::LookUp,
+                })),
+                _ => None,
+            })
+            .collect();
+        frame
+    }
+
+    fn click(&mut self, vp: &Viewport, _m: &dyn Measure, x: i32, y: i32) -> Option<Viewport> {
+        let link = self.links.iter().find(|(r, _)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom())?.1;
+        match (link, &self.program.hash) {
+            (Link::Copy, Hash::Done { hex, .. }) => {
+                (platform::get().copy_text)(hex);
+                self.program.copied = true;
+                self.remake();
+            }
+            (Link::LookUp, Hash::Done { hex, .. }) if self.program.virustotal => (platform::get().look_up_hash)(hex),
+            (Link::Start, Hash::Waiting(_)) => {
+                self.start_hash();
+                self.remake();
+            }
+            _ => return None,
+        }
+        Some(vp.clone())
     }
 
     fn busy(&self) -> bool {
@@ -125,16 +241,18 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let map = super::map_file(&file, ctx).map_err(|e| format!("This file can't be read: {e}"))?;
     let program = Program::read(&map, path)?;
     drop(map);
-    Ok(Box::new(check_in_background(program, path.to_path_buf())))
+    Ok(Box::new(check_in_background(program, path.to_path_buf(), ctx.program_hash, ctx.virustotal)))
 }
 
-fn check_in_background(program: Program, path: PathBuf) -> ProgramDocument {
+fn check_in_background(program: Program, path: PathBuf, hash_on: bool, virustotal: bool) -> ProgramDocument {
     let (tx, rx) = mpsc::channel();
-    let big = std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_CHECK);
+    let len = std::fs::metadata(&path).map_or(0, |m| m.len());
+    let big = len > MAX_CHECK;
     let pending = if big {
         None
     } else if program.has_signature || matches!(program.info, Info::Pe(_)) {
         let check = platform::get().check_signature;
+        let path = path.clone();
         let spawned = std::thread::Builder::new().name("signature".into()).spawn(move || {
             let _ = tx.send(check(&path));
             (platform::get().wake)();
@@ -150,7 +268,32 @@ fn check_in_background(program: Program, path: PathBuf) -> ProgramDocument {
             _ => Trust::NotSigned,
         });
     }
-    ProgramDocument { inner: flow(p.clone()), program: p, pending }
+    let wait = if !hash_on {
+        None
+    } else if len > hash::AUTO_MAX {
+        Some(Wait::Big)
+    } else if (platform::get().on_network)(&path) {
+        Some(Wait::Network)
+    } else {
+        None
+    };
+    let auto = hash_on && wait.is_none();
+    p.hash = match wait {
+        _ if !hash_on => Hash::Off,
+        Some(w) => Hash::Waiting(w),
+        None => Hash::Working,
+    };
+    p.virustotal = virustotal;
+    ProgramDocument {
+        inner: flow(p.clone()),
+        program: p,
+        pending,
+        hashing: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+        path,
+        links: Vec::new(),
+        hash_after_paint: auto,
+    }
 }
 
 impl Program {
@@ -171,12 +314,19 @@ impl Program {
             return Err("This isn't a Windows program or installer, or it is damaged".to_string());
         };
         let signer = sig.as_deref().and_then(pe::signer);
-        Ok(Program { file_name, info, signer, has_signature: sig.is_some(), trust: None })
+        Ok(Program { file_name, info, signer, has_signature: sig.is_some(), trust: None, hash: Hash::Off, virustotal: false, copied: false })
     }
 
     /// Takes Windows' answer about the signature (tests, and the background check).
     pub fn with_trust(mut self, t: Trust) -> Program {
         self.trust = Some(t);
+        self
+    }
+
+    /// Takes the hash's state, and whether to offer the VirusTotal link (tests).
+    pub fn with_hash(mut self, h: Hash, virustotal: bool) -> Program {
+        self.hash = h;
+        self.virustotal = virustotal;
         self
     }
 
@@ -188,6 +338,7 @@ impl Program {
             Info::Msi(m) => self.msi_card(&mut c, m),
         }
         self.signature_rows(&mut c);
+        self.hash_rows(&mut c);
         c.into_flowed()
     }
 
@@ -278,6 +429,30 @@ impl Program {
                 c.row("Certificate valid until", &format!("{:04}-{:02}-{:02}", t.year, t.month, t.day));
             }
             c.row("Certificate thumbprint", &s.sha1);
+        }
+    }
+
+    fn hash_rows(&self, c: &mut Cards) {
+        match &self.hash {
+            Hash::Off => {}
+            Hash::Working => c.row("SHA-256", "Calculating\u{2026}"),
+            Hash::Waiting(Wait::Big) => c.row_with_links("SHA-256", &format!("Not worked out yet: the file is over {} MB", hash::AUTO_MAX >> 20), &[START]),
+            Hash::Waiting(Wait::Network) => c.row_with_links("SHA-256", "Not worked out yet: the file is on a network drive", &[START]),
+            Hash::Failed(why) => c.row("SHA-256", &format!("Not worked out: {why}")),
+            Hash::Done { hex, check } => {
+                let copy = if self.copied { COPIED } else { COPY };
+                let links = [copy, LOOK_UP];
+                c.row_with_links("SHA-256", hex, &links[..if self.virustotal { 2 } else { 1 }]);
+                match check {
+                    Some(Check::Matches(file)) => c.row("Checksum", &format!("Matches {file}")),
+                    Some(Check::Differs(file)) => {
+                        // Named files like setup.exe are common, so a list beside it may be for
+                        // another program: say what differs, not that this one is bad.
+                        c.row("Checksum", &format!("Doesn't match {file}, which lists another SHA-256 under this name. It may be for a different version or download."))
+                    }
+                    None => {}
+                }
+            }
         }
     }
 }

@@ -458,6 +458,8 @@ fn every_setting_round_trips_through_its_edit() {
         s.set_view_mode(key, if *mode == ViewMode::Fill { ViewMode::Fit } else { ViewMode::Fill });
     }
     s.autoplay = false;
+    s.program_hash = true;
+    s.virustotal = true;
     s.preview_key = Hotkey::parse("alt+q").unwrap();
     for app in qlite::file_managers::ALL {
         s.apps.set(*app, true);
@@ -695,4 +697,14 @@ fn an_admin_lock_list_can_span_lines_and_unknown_names_are_reported() {
     let mut s = qlite::settings::Settings::default();
     let locked = qlite::settings::merge_admin(&mut s, admin);
     assert!(locked.contains(&("apps", "everything")) && locked.contains(&("sheet", "max_rows")));
+}
+
+#[test]
+fn program_hash_and_virustotal_are_off_by_default() {
+    let s = Settings::parse(DEFAULT_FILE).settings;
+    assert!(!s.program_hash && !s.virustotal);
+    let ctx = Settings::parse("").settings.open_context(None);
+    assert!(!ctx.program_hash && !ctx.virustotal);
+    let on = Settings::parse(&DEFAULT_FILE.replace("hash = false", "hash = true").replace("virustotal = false", "virustotal = true")).settings;
+    assert!(on.program_hash && on.virustotal);
 }

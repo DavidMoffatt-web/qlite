@@ -233,6 +233,10 @@ pub struct OpenContext {
     /// Show a file of a type no format claims as text if its start looks like text (the
     /// `text` type's switch).
     pub sniff_text: bool,
+    /// Work out a program's SHA-256 for its card (`[program] hash`, off by default).
+    pub program_hash: bool,
+    /// Offer "Look up on VirusTotal" next to that hash (`[program] virustotal`, off by default).
+    pub virustotal: bool,
     /// How a document starts work it does off the UI thread (a listing's reading and
     /// counting): [`listing::on_a_thread`], or [`listing::inline`] in tests, so every phase
     /// has finished when the first view returns.
@@ -241,7 +245,7 @@ pub struct OpenContext {
 
 impl Default for OpenContext {
     fn default() -> Self {
-        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, markdown: true, svg: true, copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, sniff_text: true, spawn: listing::on_a_thread }
+        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, markdown: true, svg: true, copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, sniff_text: true, program_hash: false, virustotal: false, spawn: listing::on_a_thread }
     }
 }
 
@@ -335,13 +339,8 @@ fn sniffs_as_text(path: &Path) -> bool {
     if !meta.is_file() || meta.len() == 0 {
         return false;
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        // FILE_ATTRIBUTE_OFFLINE, _RECALL_ON_OPEN, _RECALL_ON_DATA_ACCESS.
-        if meta.file_attributes() & (0x1000 | 0x4_0000 | 0x40_0000) != 0 {
-            return false;
-        }
+    if cloud_only(&meta) {
+        return false;
     }
     let Ok(file) = std::fs::File::open(path) else { return false };
     let mut head = Vec::with_capacity(SNIFF_BYTES);
@@ -349,6 +348,22 @@ fn sniffs_as_text(path: &Path) -> bool {
         return false;
     }
     looks_like_text(&head)
+}
+
+/// True if the file is only in the cloud (OneDrive and the like) or offline, so that reading
+/// it would download it or wait on a network. Always false off Windows.
+pub fn cloud_only(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_OFFLINE, _RECALL_ON_OPEN, _RECALL_ON_DATA_ACCESS.
+        meta.file_attributes() & (0x1000 | 0x4_0000 | 0x40_0000) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
 }
 
 /// True if `b`, the start of a file, is text: a Unicode byte order mark, or no NUL bytes and

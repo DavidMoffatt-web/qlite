@@ -3,23 +3,35 @@
 
 mod support;
 
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{atomic::AtomicBool, Mutex},
+};
 
 use qlite::documents::{
     self,
     platform::{self, Platform, PORTABLE},
-    program::{msi, pe, Trust},
-    Document, FixedMeasure, OpenContext, Viewport,
+    program::{
+        hash::{self, Check, Hash, Wait},
+        msi, pe, Trust,
+    },
+    Document, FixedMeasure, Item, OpenContext, Viewport,
 };
+use qlite::update::{sha256, Sha256};
 use support::{
     der::{self, CertSpec, C, CN, O},
     TempDir,
 };
 
+/// What the card's links asked for: ("copy" or "look up", the hash).
+static ASKED: Mutex<Vec<(&str, String)>> = Mutex::new(Vec::new());
+
 /// Windows' answer, faked: files named `*signed*` are valid, `*catalog*` are vouched for
-/// by a catalog, everything else unsigned.
+/// by a catalog, everything else unsigned. The clipboard and browser are recorded in ASKED.
 fn install() {
     platform::install(Platform {
+        copy_text: |t| ASKED.lock().unwrap().push(("copy", t.to_string())),
+        look_up_hash: |h| ASKED.lock().unwrap().push(("look up", h.to_string())),
         check_signature: |p: &Path| {
             let n = p.file_name().unwrap().to_string_lossy().into_owned();
             if n.contains("signed") {
@@ -176,11 +188,16 @@ fn settled(doc: &mut Box<dyn Document>) -> String {
     panic!("the signature check never answered: {}", view_text(doc));
 }
 
+/// Opens with the hash and the VirusTotal link switched on (both are off by default).
 fn open(dir: &TempDir, name: &str, bytes: &[u8]) -> Box<dyn Document> {
+    open_with(dir, name, bytes, OpenContext { program_hash: true, virustotal: true, ..OpenContext::default() })
+}
+
+fn open_with(dir: &TempDir, name: &str, bytes: &[u8], ctx: OpenContext) -> Box<dyn Document> {
     install();
     let p = dir.join(name);
     std::fs::write(&p, bytes).unwrap();
-    documents::open(&p, &OpenContext::default())
+    documents::open(&p, &ctx)
 }
 
 #[test]
@@ -309,4 +326,151 @@ fn damaged_programs_never_panic_and_never_run() {
     let mut doc = open(&dir, "junk.exe", b"MZ but nothing else");
     assert_eq!(doc.kind(), "file-card");
     assert!(view_text(&mut doc).contains("DOS or 16-bit"));
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Views until the hash has been worked out (on a background thread, after the first paint).
+fn hashed(doc: &mut Box<dyn Document>) -> String {
+    for _ in 0..400 {
+        let t = view_text(doc);
+        if !t.contains("Calculating") && !t.contains("Checking") {
+            return t;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the hash never came: {}", view_text(doc));
+}
+
+/// Where the link whose text starts with `word` was drawn: its centre.
+fn link_at(doc: &mut Box<dyn Document>, word: &str) -> (i32, i32) {
+    let f = doc.view(&Viewport::new(1200, 100_000), &FixedMeasure);
+    f.items
+        .iter()
+        .find_map(|i| match i {
+            Item::Text { rect, text, style } if style.underline && text.contains(word) => Some((rect.x + rect.w / 2, rect.y + rect.h / 2)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no {word:?} link in {:?}", f.texts()))
+}
+
+#[test]
+fn the_card_shows_the_files_sha256_once_it_has_painted() {
+    let dir = TempDir::new("exe-hash");
+    let bytes = pe_file(false, STRINGS, None, 0);
+    let mut doc = open(&dir, "tides.exe", &bytes);
+    let first = view_text(&mut doc);
+    assert!(first.contains("SHA-256 | Calculating\u{2026}"), "{first}");
+    let t = hashed(&mut doc);
+    let want = hex(&sha256(&bytes));
+    // A narrow column may wrap the digits.
+    assert!(t.replace(" | ", "").contains(&format!("SHA-256{want}")), "{t}");
+    assert!(t.contains("Copy") && t.contains("VirusTotal"), "{t}");
+    assert!(!t.contains("Checksum"), "no checksum file, no verdict: {t}");
+}
+
+#[test]
+fn copy_and_virustotal_links_hand_the_hash_on_and_nothing_else() {
+    let dir = TempDir::new("exe-links");
+    let bytes = pe_file(true, STRINGS, None, 0);
+    let mut doc = open(&dir, "links.dll", &bytes);
+    hashed(&mut doc);
+    let want = hex(&sha256(&bytes));
+    let vp = Viewport::new(1200, 100_000);
+    let (x, y) = link_at(&mut doc, "Copy");
+    assert!(doc.click(&vp, &FixedMeasure, x, y).is_some());
+    assert!(view_text(&mut doc).contains("Copied"));
+    let (x, y) = link_at(&mut doc, "VirusTotal");
+    assert!(doc.click(&vp, &FixedMeasure, x, y).is_some());
+    let asked = ASKED.lock().unwrap().iter().filter(|(_, h)| *h == want).cloned().collect::<Vec<_>>();
+    assert_eq!(asked, vec![("copy", want.clone()), ("look up", want)]);
+    assert!(doc.click(&vp, &FixedMeasure, 1, 1).is_none(), "a click off the links does nothing");
+}
+
+#[test]
+fn a_checksum_file_next_to_the_program_is_compared() {
+    let dir = TempDir::new("exe-sums");
+    let good = pe_file(false, STRINGS, None, 0);
+    let bad = pe_file(false, STRINGS, None, 1);
+    std::fs::write(
+        dir.join("SHA256SUMS"),
+        format!("{}  dist/Good.EXE\n{}  bad.exe\n", hex(&sha256(&good)), hex(&sha256(&good))),
+    )
+    .unwrap();
+    let t = hashed(&mut open(&dir, "good.exe", &good));
+    assert!(t.contains("Checksum | Matches SHA256SUMS"), "{t}");
+    let t = hashed(&mut open(&dir, "bad.exe", &bad));
+    assert!(t.contains("Checksum | Doesn't match SHA256SUMS"), "{t}");
+    // Its own .sha256 file, only the digits, comes before SHA256SUMS.
+    std::fs::write(dir.join("bad.exe.sha256"), format!("{}\r\n", hex(&sha256(&bad)).to_uppercase())).unwrap();
+    let t = hashed(&mut open(&dir, "bad.exe", &bad));
+    assert!(t.contains("Checksum | Matches bad.exe.sha256"), "{t}");
+}
+
+#[test]
+fn checksum_files_in_the_usual_forms() {
+    let d = "ab".repeat(32);
+    let want = hash::digest_in(&d, "x.exe", true);
+    assert!(want.is_some());
+    assert_eq!(hash::digest_in(&format!("{d} *setup.msi"), "SETUP.msi", false), want);
+    assert_eq!(hash::digest_in(&format!("SHA256 (out/setup.msi) = {d}"), "setup.msi", false), want);
+    assert_eq!(hash::digest_in(&format!("{d}  other.msi"), "setup.msi", true), None, "another file's digest");
+    assert_eq!(hash::digest_in(&d, "setup.msi", false), None, "a bare digest only counts in the program's own file");
+    assert_eq!(hash::digest_in(&format!("{}  setup.msi", "ab".repeat(20)), "setup.msi", false), None, "SHA-1 is not SHA-256");
+}
+
+#[test]
+fn hashing_streams_and_stops_when_cancelled() {
+    let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    let mut s = Sha256::new();
+    for chunk in data.chunks(1000).flat_map(|c| [&c[..13], &c[13..]]) {
+        s.update(chunk);
+    }
+    assert_eq!(s.finish(), sha256(&data));
+    let dir = TempDir::new("exe-cancel");
+    let p = dir.join("big.exe");
+    std::fs::write(&p, &data).unwrap();
+    assert_eq!(hash::hash_file(&p, &AtomicBool::new(false)).unwrap(), Some(sha256(&data)));
+    assert_eq!(hash::hash_file(&p, &AtomicBool::new(true)).unwrap(), None);
+    assert!(hash::hash_file(&dir.join("missing.exe"), &AtomicBool::new(false)).is_err());
+}
+
+#[test]
+fn the_card_says_how_far_the_hash_got() {
+    let p = pe_file(false, STRINGS, None, 0);
+    let pal = documents::theme::palette();
+    let text = |h: Hash| {
+        let prog = documents::program::Program::read(&p, Path::new("a.exe")).unwrap().with_trust(Trust::NotSigned).with_hash(h, true);
+        let mut doc = documents::flow::FlowDocument::boxed("t", prog.cards(&pal), documents::flow::NoPictures);
+        view_text(&mut doc)
+    };
+    assert!(text(Hash::Waiting(Wait::Big)).contains("Not worked out yet: the file is over 512 MB"));
+    assert!(text(Hash::Waiting(Wait::Network)).contains("Not worked out yet: the file is on a network drive"));
+    assert!(text(Hash::Failed("the file is only in the cloud".into())).contains("Not worked out: the file is only in the cloud"));
+    let differs = text(Hash::Done { hex: "0".repeat(64), check: Some(Check::Differs("SHA256SUMS".into())) });
+    assert!(differs.contains("Doesn't match SHA256SUMS"), "{differs}");
+}
+
+#[test]
+fn virustotal_gets_only_a_well_formed_hash() {
+    use qlite::handover::virustotal_url;
+    let d = "AB".repeat(32);
+    assert_eq!(virustotal_url(&d).as_deref(), Some(format!("https://www.virustotal.com/gui/file/{}", "ab".repeat(32)).as_str()));
+    assert_eq!(virustotal_url("ab"), None);
+    assert_eq!(virustotal_url(&format!("{}?x=1", &d[..60])), None);
+    assert_eq!(virustotal_url(&"zz".repeat(32)), None);
+}
+
+#[test]
+fn the_hash_and_the_virustotal_link_are_off_unless_switched_on() {
+    let dir = TempDir::new("exe-switches");
+    let bytes = pe_file(false, STRINGS, None, 0);
+    let mut doc = open_with(&dir, "off.exe", &bytes, OpenContext::default());
+    let t = settled(&mut doc);
+    assert!(!t.contains("SHA-256") && !t.contains("Calculating") && !t.contains("VirusTotal"), "{t}");
+    let mut doc = open_with(&dir, "hash-only.exe", &bytes, OpenContext { program_hash: true, ..OpenContext::default() });
+    let t = hashed(&mut doc);
+    assert!(t.contains("Copy") && !t.contains("VirusTotal"), "{t}");
 }

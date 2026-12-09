@@ -38,6 +38,9 @@ pub fn install() {
         unpack_woff2: super::fonts::unpack_woff2,
         check_signature: super::signature::check,
         pfx_certificates: super::signature::pfx_certificates,
+        copy_text,
+        look_up_hash,
+        on_network: |p| super::on_network(p.as_os_str()),
     });
 }
 
@@ -112,4 +115,20 @@ pub(super) fn wake() {
             let _ = InvalidateRect(HWND(h as *mut _), None, false);
         }
     }
+}
+
+fn copy_text(text: &str) {
+    super::viewer::put_on_clipboard(HWND(WINDOW.load(Ordering::Acquire) as *mut _), text);
+}
+
+/// Through the Helper when there is one: it runs at the user's own integrity, where a
+/// sandboxed Viewer may not be allowed to start a browser. It opens only VirusTotal's page.
+fn look_up_hash(hex: &str) {
+    let Some(url) = qlite::handover::virustotal_url(hex) else { return };
+    if let Some(helper) = super::instance::helper_window() {
+        if super::instance::send(helper, qlite::handover::LOOK_UP_HASH, Some(Path::new(hex))) {
+            return;
+        }
+    }
+    super::update::open_url(&url);
 }

@@ -41,7 +41,6 @@ use windows::{
             LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT,
             TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
         },
-        Storage::FileSystem::GetDriveTypeW,
         System::{
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
@@ -127,14 +126,8 @@ unsafe fn policy(p: PROCESS_MITIGATION_POLICY, flags: u32) -> Step {
 /// No images written by a low-integrity process (2), System32 first (4), and none from a
 /// network share (1) unless qlite itself runs from one: pdfium.dll sits beside the exe.
 fn image_load_flags() -> u32 {
-    const DRIVE_REMOTE: u32 = 4;
-    let exe: Vec<u16> = std::env::current_exe().map(|p| p.as_os_str().encode_wide().collect()).unwrap_or_default();
-    let unc = exe.starts_with(&[b'\\' as u16, b'\\' as u16]);
-    let remote_drive = exe.get(1) == Some(&(b':' as u16)) && {
-        let root = [exe[0], b':' as u16, b'\\' as u16, 0];
-        unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == DRIVE_REMOTE }
-    };
-    if unc || remote_drive || exe.is_empty() {
+    let exe = std::env::current_exe().unwrap_or_default();
+    if exe.as_os_str().is_empty() || super::on_network(exe.as_os_str()) {
         2 | 4
     } else {
         1 | 2 | 4
