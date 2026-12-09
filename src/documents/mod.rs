@@ -11,8 +11,9 @@
 //! Each format lives in its own module in this directory and exports one [`Format`] constant:
 //! its name, the extensions it claims and its `open` function. Implement the module, fill in
 //! its `EXTENSIONS`, and add it to the registry below. Its name is also the switch in the
-//! settings file: add it to `settings::TYPES` and `settings::DEFAULT_FILE` (a test in
-//! `tests/settings.rs` fails until you do).
+//! settings file: add a row to `settings::SWITCHES` and a line to `settings::DEFAULT_FILE` (a
+//! test in `tests/settings.rs` fails until you do). A format that hands a file on to another
+//! by its bytes does it through [`hand_off`], which applies that format's switch.
 //! A format whose `extensions` is empty is not yet implemented: its files get a File card.
 //! Tests go in `tests/<format>_document.rs`, generating their inputs (see `tests/support`).
 
@@ -27,6 +28,8 @@ pub use view::{Nav, Size, Steps, ViewMode, Viewport, MAX_ZOOM, MIN_ZOOM, ZOOM_ST
 
 use std::path::{Path, PathBuf};
 use std::cell::Cell;
+
+use crate::settings::Shown;
 
 pub mod archive;
 pub mod calendar;
@@ -212,10 +215,9 @@ pub struct OpenContext {
     pub max_cols: usize,
     /// pdfium.dll to load; `None` = next to the exe.
     pub pdfium: Option<PathBuf>,
-    /// Render Markdown; off, .md files show as plain text.
-    pub markdown: bool,
-    /// Draw SVG files; off, they show as XML text.
-    pub svg: bool,
+    /// The `[types]` switches. [`open`] and every hand-off by header ([`hand_off`]) honour
+    /// them: a switched-off type shows as text or as a File card saying it is off.
+    pub types: crate::settings::TypeSet,
     /// Read files of up to [`COPY_LIMIT`] into memory instead of mapping them. Set while the
     /// Preview is pinned: a mapped view stops the user's editor from saving the file in place
     /// (Windows refuses to truncate a file with a mapped section open), and a pinned window is
@@ -231,9 +233,6 @@ pub struct OpenContext {
     /// Audio and video start playing as soon as they open; off, a video shows its first
     /// frame and waits for a click.
     pub autoplay: bool,
-    /// Show a file of a type no format claims as text if its start looks like text (the
-    /// `text` type's switch).
-    pub sniff_text: bool,
     /// Work out a program's SHA-256 for its card (`[program] hash`, off by default).
     pub program_hash: bool,
     /// Offer "Look up on VirusTotal" next to that hash (`[program] virustotal`, off by default).
@@ -246,7 +245,7 @@ pub struct OpenContext {
 
 impl Default for OpenContext {
     fn default() -> Self {
-        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, markdown: true, svg: true, copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, sniff_text: true, program_hash: false, virustotal: false, spawn: listing::on_a_thread }
+        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, types: crate::settings::TypeSet::default(), copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, program_hash: false, virustotal: false, spawn: listing::on_a_thread }
     }
 }
 
@@ -428,8 +427,21 @@ pub enum Embedded {
 /// file can't be shown (no preview for its type, or it failed to open).
 pub fn open_embedded(path: &Path, ctx: &OpenContext) -> Result<Embedded, String> {
     let format = embeddable(path)?;
+    match ctx.types.shown(format.name) {
+        Shown::Preview => {}
+        Shown::Text => return text::open_text(path, ctx).map(|d| Embedded::Document(Box::new(d))),
+        Shown::Off => return Err(switched_off(format.name)),
+    }
     if [image::FORMAT.name, raw::FORMAT.name, psd::FORMAT.name, svg::FORMAT.name].contains(&format.name) {
-        let src = picture_decoding::open(path)?;
+        // The header may pick another picture type's reader (a Photoshop file named .png).
+        let picture = picture_decoding::PictureFile::new(path);
+        let read_as = picture.reader().type_name();
+        match ctx.types.shown(read_as) {
+            Shown::Preview => {}
+            Shown::Text => return text::open_text(path, ctx).map(|d| Embedded::Document(Box::new(d))),
+            Shown::Off => return Err(switched_off(read_as)),
+        }
+        let src = picture.open()?;
         let size = src.size();
         return Ok(Embedded::Picture { doc: image::document_on_paper(src), size });
     }
@@ -458,13 +470,41 @@ pub fn embeddable(name: &Path) -> Result<&'static Format, String> {
 /// type, missing, locked, corrupt) comes back as a File card saying why.
 ///
 /// A type no format claims (or a file with no extension: README, Makefile, .bashrc) is
-/// shown as text when [`OpenContext::sniff_text`] is on and its start looks like text. Only
+/// shown as text when the `text` switch is on and its start looks like text. Only
 /// this, in the Viewer, reads the file to decide: [`format_for`] and [`type_of`], which the
 /// Helper asks, go by the name alone.
 pub fn open(path: &Path, ctx: &OpenContext) -> Box<dyn Document> {
     match format_for(path) {
-        Some(f) => (f.open)(path, ctx).unwrap_or_else(|reason| file_card::open(path, Some(&reason))),
+        Some(f) => hand_off(f, path, ctx).unwrap_or_else(|reason| file_card::open(path, Some(&reason))),
         None => unclaimed(path, ctx),
+    }
+}
+
+/// Opens `path` with `format` if its `[types]` switch is on. Switched off, the file shows as
+/// plain text if that is what off means for the type (Markdown, SVG), else as a File card
+/// saying the type is off. [`open`] goes through this, and so must a format that finds from
+/// a file's bytes that another format should read it (a `.ts` file that is video): the
+/// Helper only checked the switch of the type the name says.
+pub fn hand_off(format: &Format, path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+    switched(format.name, path, ctx).unwrap_or_else(|| (format.open)(path, ctx))
+}
+
+/// What `path` shows if type `name`'s switch is off (plain text, or a File card saying the
+/// type is off); `None` while it is on. For a format that finds another type's reader by the
+/// file's bytes and opens it itself (a Photoshop file named .png).
+pub fn switched(name: &str, path: &Path, ctx: &OpenContext) -> Option<Result<Box<dyn Document>, String>> {
+    match ctx.types.shown(name) {
+        Shown::Preview => None,
+        Shown::Text => Some(text::open_text(path, ctx).map(|d| Box::new(d) as Box<dyn Document>)),
+        Shown::Off => Some(Ok(file_card::open(path, Some(&switched_off(name))))),
+    }
+}
+
+/// What a File card says about a file whose type `name` is switched off.
+pub fn switched_off(name: &str) -> String {
+    match crate::settings::switch(name) {
+        Some(t) => format!("{} previews are off in Settings", t.label),
+        None => "Previews of this type are off in Settings".to_string(),
     }
 }
 
@@ -472,7 +512,7 @@ pub fn open(path: &Path, ctx: &OpenContext) -> Box<dyn Document> {
 /// the File card. Also for a file whose extension a format shares with unrelated files
 /// (`.db`, `.img`) when its first bytes aren't that format's.
 pub(crate) fn unclaimed(path: &Path, ctx: &OpenContext) -> Box<dyn Document> {
-    if ctx.sniff_text && sniffs_as_text(path) {
+    if ctx.types.is_on("text") && sniffs_as_text(path) {
         (text::FORMAT.open)(path, ctx).unwrap_or_else(|reason| file_card::open(path, Some(&reason)))
     } else {
         file_card::open(path, None)

@@ -69,7 +69,7 @@ fn a_file_of_no_known_type_that_looks_like_text_opens_as_text() {
         std::fs::write(&p, bytes).unwrap();
         assert_eq!(documents::type_of(&p), "other", "{name}: the Helper goes by the name alone");
         assert_eq!(documents::open(&p, &OpenContext::default()).kind(), "text", "{name}");
-        let off = OpenContext { sniff_text: false, ..OpenContext::default() };
+        let off = OpenContext { types: qlite::settings::TypeSet::default().without("text"), ..OpenContext::default() };
         assert_eq!(documents::open(&p, &off).kind(), "file-card", "{name}: text switched off");
     }
 }

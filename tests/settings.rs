@@ -126,20 +126,16 @@ fn toml_number_underscores_are_accepted() {
 
 #[test]
 fn every_registered_format_can_be_switched_off_in_a_fresh_settings_file() {
-    // A new format needs its name in settings::TYPES and a line in DEFAULT_FILE.
+    // A new format needs a row in settings::SWITCHES and a line in DEFAULT_FILE.
     for f in qlite::documents::formats() {
         let off = DEFAULT_FILE.replace(&format!("\n{} = true", f.name), &format!("\n{} = false", f.name));
         assert_ne!(off, DEFAULT_FILE, "no `{} = true` line in DEFAULT_FILE", f.name);
         let loaded = Settings::parse(&off);
         assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
-        if f.name == "markdown" {
-            // Off means plain text, not no preview.
-            assert!(!loaded.settings.open_context(None).markdown);
-            continue;
-        }
-        if f.name == "svg" {
-            // Off means XML text, as before SVG drawings were drawn.
-            assert!(!loaded.settings.open_context(None).svg);
+        assert!(!loaded.settings.open_context(None).types.is_on(f.name), "{} can't be switched off", f.name);
+        if matches!(f.name, "markdown" | "svg") {
+            // Off means plain text (Markdown source, SVG's XML), not no preview.
+            assert_eq!(loaded.settings.types.shown(f.name), qlite::settings::Shown::Text);
             continue;
         }
         assert!(!loaded.settings.type_enabled(f.name), "{} can't be switched off", f.name);
@@ -162,10 +158,10 @@ fn markdown_off_previews_md_as_text_unless_text_is_off_too() {
     let off = DEFAULT_FILE.replace("\nmarkdown = true", "\nmarkdown = false");
     let s = Settings::parse(&off).settings;
     assert!(s.type_enabled("markdown"));
-    assert!(!s.open_context(None).markdown);
+    assert!(!s.open_context(None).types.is_on("markdown"));
     let both = off.replace("\ntext = true", "\ntext = false");
     assert!(!Settings::parse(&both).settings.type_enabled("markdown"));
-    assert!(Settings::parse(DEFAULT_FILE).settings.open_context(None).markdown);
+    assert!(Settings::parse(DEFAULT_FILE).settings.open_context(None).types.is_on("markdown"));
 }
 
 #[test]
@@ -327,7 +323,7 @@ fn the_window_saving_unchanged_settings_leaves_the_file_byte_for_byte() {
 fn the_window_writes_each_changed_value_where_it_stands_and_keeps_comments() {
     let mine = DEFAULT_FILE.replace("max_cols = 60", "max_cols = 12 # wide");
     let mut s = Settings::parse(&mine).settings;
-    s.disabled.insert("zip".into());
+    s.types.set("zip", false);
     s.max_rows = 900;
     s.theme = Choice::Dark;
     s.set_view_mode("pdf", ViewMode::Fit);
@@ -448,7 +444,7 @@ fn every_setting_the_table_knows_is_in_the_default_file() {
 #[test]
 fn every_setting_round_trips_through_its_edit() {
     let mut s = Settings {
-        disabled: qlite::settings::TYPES.iter().map(|t| t.to_string()).collect(),
+        types: qlite::settings::TypeSet::none(),
         max_rows: 7,
         max_cols: 8,
         theme: Choice::Dark,
@@ -514,7 +510,7 @@ fn the_window_saves_autoplay_and_the_media_types() {
     let old = "[types]\npdf = true\n";
     let mut s = Settings::parse(old).settings;
     s.autoplay = false;
-    s.disabled.insert("video".to_string());
+    s.types.set("video", false);
     let out = rewrite(old, &s);
     let back = Settings::parse(&out);
     assert!(back.problems.is_empty(), "{:?}", back.problems);
@@ -671,7 +667,7 @@ fn admin_lock_takes_whole_sections_from_the_admin_and_the_defaults() {
     assert!(qlite::settings::admin_locks("lock = [\"sheet\"]\n[types]\nlock = [\"sheet\"]\n").is_empty());
     // Saving can't write a key of a locked section.
     let mut after = s.clone();
-    after.disabled.insert("pdf".into());
+    after.types.set("pdf", false);
     assert!(qlite::settings::unlocked(edits(&s, &after), &locked).is_empty());
 }
 
@@ -679,7 +675,7 @@ fn admin_lock_takes_whole_sections_from_the_admin_and_the_defaults() {
 fn every_section_but_window_can_be_locked() {
     let mut sections: Vec<&str> = known_keys().into_iter().map(|(s, _)| s).collect();
     sections.dedup();
-    let mut want = qlite::settings::LOCKABLE.to_vec();
+    let mut want = qlite::settings::lockable();
     want.sort();
     sections.sort();
     sections.dedup();

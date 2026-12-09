@@ -18,7 +18,7 @@ use qlite::file_managers::{self, spec, FileManager};
 use qlite::handover::RELOAD_SETTINGS;
 use qlite::helper::{startup_command, Modifiers, ISSUES_URL};
 use qlite::hotkey::Hotkey;
-use qlite::settings::{Settings, TYPES};
+use qlite::settings::{Settings, SWITCHES};
 use qlite::update::{self as upd, Version};
 use windows::{
     core::{w, PCWSTR},
@@ -108,40 +108,6 @@ const WM_UPDATE_STATUS: u32 = WM_APP + 2;
 const WM_UPDATED: u32 = WM_APP + 3;
 
 /// What each `[types]` name is called here, in the order shown (two columns, across).
-const TYPE_LABELS: [(&str, &str); 31] = [
-    ("pdf", "PDF"),
-    ("docx", "Word (docx)"),
-    ("sheet", "Spreadsheets (xlsx, xls, ods)"),
-    ("doc", "Word 97-2003 (doc)"),
-    ("csv", "CSV and TSV"),
-    ("rtf", "Rich text (rtf)"),
-    ("text", "Text, logs, code, JSON, XML"),
-    ("odt", "OpenDocument text"),
-    ("epub", "E-books (epub)"),
-    ("ipynb", "Jupyter notebooks"),
-    ("markdown", "Markdown, formatted"),
-    ("pptx", "PowerPoint (pptx)"),
-    ("image", "Pictures, incl. HEIC, AVIF, icons"),
-    ("ppt", "PowerPoint 97-2003"),
-    ("odp", "OpenDocument slides"),
-    ("raw", "Camera RAW (cr2, nef, arw, dng)"),
-    ("psd", "Photoshop (psd, psb)"),
-    ("svg", "SVG drawings"),
-    ("mail", "Emails (msg, eml)"),
-    ("zip", "Archives (zip, 7z, rar, tar, iso)"),
-    ("ics", "Calendar invites"),
-    ("vcf", "Contact cards"),
-    ("sqlite", "SQLite databases"),
-    ("font", "Fonts (ttf, otf, woff)"),
-    ("program", "Programs (exe, dll, msi)"),
-    ("certificate", "Certificates (cer, pem, pfx)"),
-    ("torrent", "Torrents"),
-    ("audio", "Audio (mp3, m4a, flac, wav)"),
-    ("video", "Video (mp4, mov, mkv, wmv)"),
-    ("folder", "Folders"),
-    ("other", "Anything else (File card)"),
-];
-
 const VIEW_LABELS: [(&str, &str); 4] = [("pdf", "PDFs"), ("pptx", "PowerPoint"), ("tiff", "TIFF scans, faxes"), ("image", "Pictures")];
 
 /// The opt-in file managers, in the order their checkboxes (from [`ID_APP`]) are listed.
@@ -506,12 +472,12 @@ unsafe fn build(hinst: HINSTANCE) {
     // File types. Rows of 22 px keep the buttons and the autoplay box on the page with 16 rows.
     const ROW: i32 = 22;
     label(types, "Untick a type to leave it alone: Space on that kind of file then does nothing.", (10, 8, 450, 20));
-    debug_assert!(ID_TYPE + TYPE_LABELS.len() as i32 <= ID_TYPE_END, "room for every type's checkbox id");
-    for (i, (_, name)) in TYPE_LABELS.iter().enumerate() {
+    debug_assert!(ID_TYPE + SWITCHES.len() as i32 <= ID_TYPE_END, "room for every type's checkbox id");
+    for (i, t) in SWITCHES.iter().enumerate() {
         let (col, row) = (i as i32 % 2, i as i32 / 2);
-        check(types, ID_TYPE + i as i32, name, (14 + col * 226, 36 + row * ROW, 220, 20));
+        check(types, ID_TYPE + i as i32, t.label, (14 + col * 226, 36 + row * ROW, 220, 20));
     }
-    let below = 36 + (TYPE_LABELS.len() as i32 + 1) / 2 * ROW + 8;
+    let below = 36 + (SWITCHES.len() as i32 + 1) / 2 * ROW + 8;
     button(types, ID_ALL, "Tick all", (14, below, 96, 28));
     button(types, ID_NONE, "Untick all", (118, below, 96, 28));
     check(types, ID_AUTOPLAY, "Start audio and video playing as soon as they open", (14, below + 38, 440, 22));
@@ -654,7 +620,7 @@ fn setting_controls() -> Vec<(i32, usize, &'static str, &'static str)> {
     let mut all: Vec<(i32, usize, &str, &str)> = vec![(ID_KEYBOX, 0, "keys", "preview"), (ID_KEYRESET, 0, "keys", "preview")];
     all.extend((0..3).map(|i| (ID_THEME + i, 0, "view", "theme")));
     all.extend(VIEW_LABELS.iter().enumerate().map(|(i, (k, _))| (ID_VIEW + i as i32, 0, "view", *k)));
-    all.extend(TYPE_LABELS.iter().enumerate().map(|(i, (k, _))| (ID_TYPE + i as i32, 1, "types", *k)));
+    all.extend(SWITCHES.iter().enumerate().map(|(i, t)| (ID_TYPE + i as i32, 1, "types", t.name)));
     all.push((ID_AUTOPLAY, 1, "media", "autoplay"));
     all.extend(opt_in_apps().enumerate().filter_map(|(i, m)| spec(m).setting.map(|k| (ID_APP + i as i32, 2, "apps", k))));
     all.extend([
@@ -677,7 +643,7 @@ fn apply_locks() {
         enable(*id, false);
     }
     // Tick all and Untick all have nothing left to do when every type is the administrator's.
-    if (0..TYPE_LABELS.len() as i32).all(|i| ids.iter().any(|(id, _)| *id == ID_TYPE + i)) {
+    if (0..SWITCHES.len() as i32).all(|i| ids.iter().any(|(id, _)| *id == ID_TYPE + i)) {
         unsafe {
             let _ = EnableWindow(item(ID_ALL), false);
             let _ = EnableWindow(item(ID_NONE), false);
@@ -712,8 +678,8 @@ fn fill() {
         }
     }
     set_check(ID_STARTUP, startup);
-    for (i, (name, _)) in TYPE_LABELS.iter().enumerate() {
-        set_check(ID_TYPE + i as i32, !saved.disabled.contains(*name));
+    for (i, t) in SWITCHES.iter().enumerate() {
+        set_check(ID_TYPE + i as i32, saved.types.is_on(t.name));
     }
     for (i, m) in opt_in_apps().enumerate() {
         set_check(ID_APP + i as i32, saved.apps.on(m));
@@ -813,15 +779,9 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
         let sel = unsafe { SendMessageW(item(ID_VIEW + i as i32), CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 };
         s.set_view_mode(key, if sel == 1 { ViewMode::Fit } else { ViewMode::Fill });
     }
-    // Only the types shown here change; any other name the file knows stays as it was.
-    for (i, (name, _)) in TYPE_LABELS.iter().enumerate() {
-        if checked(ID_TYPE + i as i32) {
-            s.disabled.remove(*name);
-        } else {
-            s.disabled.insert(name.to_string());
-        }
+    for (i, t) in SWITCHES.iter().enumerate() {
+        s.types.set(t.name, checked(ID_TYPE + i as i32));
     }
-    debug_assert!(TYPE_LABELS.iter().all(|(n, _)| TYPES.contains(n)));
     for (i, m) in opt_in_apps().enumerate() {
         s.apps.set(m, checked(ID_APP + i as i32));
     }
@@ -1056,7 +1016,7 @@ fn command(hwnd: HWND, id: i32, code: u32) {
             changed();
         }
         ID_ALL | ID_NONE => {
-            for i in 0..TYPE_LABELS.len() as i32 {
+            for i in 0..SWITCHES.len() as i32 {
                 if unsafe { IsWindowEnabled(item(ID_TYPE + i)).as_bool() } {
                     set_check(ID_TYPE + i, id == ID_ALL);
                 }

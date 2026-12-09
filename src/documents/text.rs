@@ -107,7 +107,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     // A .ts file is TypeScript or an MPEG transport stream: only the bytes can say.
     if super::extension(path) == "ts" && doc.map.as_deref().is_some_and(super::media::is_transport_stream) {
         drop(doc);
-        return super::media::open_transport_stream(path, ctx);
+        return super::hand_off(&super::media::VIDEO, path, ctx);
     }
     Ok(Box::new(doc))
 }

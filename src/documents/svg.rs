@@ -19,10 +19,7 @@ pub const EXTENSIONS: &[&str] = &["svg"];
 
 pub const FORMAT: Format = Format { name: "svg", extensions: EXTENSIONS, folders: false, open };
 
-fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    if !ctx.svg {
-        return super::text::open_text(path, ctx).map(|d| Box::new(d) as Box<dyn Document>);
-    }
+fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     super::image::open_picture(path, Box::new(Svg::open(path)?))
 }
 
