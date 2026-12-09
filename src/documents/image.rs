@@ -16,6 +16,7 @@
 
 use std::{path::Path, sync::Arc};
 
+use super::platform::Platform;
 use super::{
     theme, page_stack::{self, PageSource, PageStack, PagedDocument, PlacedPage, TileCache},
     Bitmap, Color, Document, Format, Selectable, Frame, Item, Measure, OpenContext, Rect, Size, Steps, TextStyle, ViewMode, Viewport,
@@ -33,7 +34,7 @@ pub const FORMAT: Format = Format { name: "image", extensions: EXTENSIONS, folde
 const PAGE_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let picture = super::picture_decoding::PictureFile::new(path);
+    let picture = super::picture_decoding::PictureFile::new(path, ctx.host.platform);
     // The header may pick another type's reader (a Photoshop file named .png): its switch holds.
     if let Some(shown) = super::switched(picture.reader().type_name(), path, ctx) {
         return shown;
@@ -398,14 +399,15 @@ pub fn vector_size(natural: Size) -> Size {
 pub struct MetafileSource {
     path: std::path::PathBuf,
     size: Size,
+    platform: &'static Platform,
 }
 
 impl MetafileSource {
-    pub fn open(path: &Path) -> Result<Self, String> {
+    pub fn open(path: &Path, platform: &'static Platform) -> Result<Self, String> {
         super::picture_decoding::checked_len(path, super::picture_decoding::METAFILE_BYTES, "This drawing is too large to preview")?;
         let natural = super::with_file_bytes(path, metafile_size).map_err(|e| e.to_string())?;
         let natural = natural.ok_or("This is not a WMF or EMF drawing")?;
-        Ok(MetafileSource { size: vector_size(natural), path: path.to_path_buf() })
+        Ok(MetafileSource { size: vector_size(natural), path: path.to_path_buf(), platform })
     }
 }
 
@@ -420,7 +422,7 @@ impl Source for MetafileSource {
     }
 
     fn render_page(&mut self, _index: usize, full: Size, src: Rect, bg: Color) -> Result<Bitmap, String> {
-        let draw = |bytes: &[u8]| (super::platform::get().draw_metafile)(bytes, full, src);
+        let draw = |bytes: &[u8]| (self.platform.draw_metafile)(bytes, full, src);
         let b = super::with_file_bytes(&self.path, draw).map_err(|e| e.to_string())??;
         Ok(composite(b.width, b.height, b.bgrx, bg))
     }
@@ -428,13 +430,13 @@ impl Source for MetafileSource {
 
 /// WMF or EMF `bytes` (a picture inside a document) drawn to fill `max`, keeping its shape:
 /// sharp at any size, so it is enlarged as well as shrunk. See-through where it draws
-/// nothing, so a slide's background shows under it.
-pub fn draw_metafile(bytes: &[u8], max: Size) -> Result<Bitmap, String> {
+/// nothing, so a slide's background shows under it. Drawn by `platform`.
+pub fn draw_metafile(bytes: &[u8], max: Size, platform: &Platform) -> Result<Bitmap, String> {
     let natural = metafile_size(bytes).ok_or("This picture is a damaged WMF or EMF")?;
     let big = Size { width: natural.width.max(1) * 64, height: natural.height.max(1) * 64 };
     let full = fit_within(big, max);
     let (w, h) = (full.width.max(1), full.height.max(1));
-    (super::platform::get().draw_metafile)(bytes, Size { width: w, height: h }, Rect::new(0, 0, w, h))
+    (platform.draw_metafile)(bytes, Size { width: w, height: h }, Rect::new(0, 0, w, h))
 }
 
 /// The size to decode an image of `native` size to so it fits inside `max`: same aspect ratio,

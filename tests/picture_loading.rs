@@ -1,6 +1,6 @@
 //! Pictures in flowing documents are decoded on a background thread: a view never waits for
-//! one, the box is empty until it is ready, and the window is woken then. Its own test binary,
-//! because it installs a slow stand-in decoder for the whole process.
+//! one, the box is empty until it is ready, and the window is woken then. A slow stand-in decoder
+//! is passed in with the document's context.
 
 mod support;
 
@@ -11,23 +11,21 @@ use std::{
 
 use qlite::documents::{
     self, later,
-    platform::{self, Platform, PORTABLE},
-    Background, Bitmap, FixedMeasure, Frame, Item, OpenContext, Viewport,
+    platform::{Platform, PORTABLE},
+    Host, Bitmap, FixedMeasure, Frame, Item, OpenContext, Viewport,
 };
 use support::TempDir;
 
 const DECODE: Duration = Duration::from_millis(300);
 static WAKES: AtomicUsize = AtomicUsize::new(0);
 
-fn install() {
-    platform::install(Platform {
-        decode_image: |_, max, _| {
-            std::thread::sleep(DECODE);
-            Ok(Bitmap { alpha: false, width: max.width, height: max.height, bgrx: vec![0; (max.width * max.height * 4) as usize] })
-        },
-        ..PORTABLE
-    });
-}
+static FAKE: Platform = Platform {
+    decode_image: |_, max, _| {
+        std::thread::sleep(DECODE);
+        Ok(Bitmap { alpha: false, width: max.width, height: max.height, bgrx: vec![0; (max.width * max.height * 4) as usize] })
+    },
+    ..PORTABLE
+};
 
 fn bitmaps(f: &Frame) -> usize {
     f.items.iter().filter(|i| matches!(i, Item::Bitmap { .. })).count()
@@ -55,7 +53,6 @@ fn b64(data: &[u8]) -> String {
 
 #[test]
 fn an_email_paints_before_its_pictures_decode_and_wakes_the_window_when_they_have() {
-    install();
     let dir = TempDir::new("pic-load");
     let eml = format!(
         "From: Ann <ann@example.com>\r\nSubject: Photo\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"rel\"\r\n\r\n--rel\r\nContent-Type: text/html\r\n\r\n<p>Look at this</p><img src=\"cid:p@x\">\r\n--rel\r\nContent-Type: image/png\r\nContent-ID: <p@x>\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n--rel--\r\n",
@@ -66,8 +63,8 @@ fn an_email_paints_before_its_pictures_decode_and_wakes_the_window_when_they_hav
     let wake = || {
         WAKES.fetch_add(1, Ordering::SeqCst);
     };
-    let background = Background { spawn: later::on_a_thread, wake };
-    let mut doc = documents::open(&path, &OpenContext { background, ..OpenContext::default() });
+    let host = Host { spawn: later::on_a_thread, wake, platform: &FAKE };
+    let mut doc = documents::open(&path, &OpenContext { host, ..OpenContext::default() });
     let vp = Viewport::new(800, 600);
 
     let started = Instant::now();

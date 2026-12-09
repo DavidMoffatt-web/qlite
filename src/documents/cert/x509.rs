@@ -7,7 +7,7 @@ use super::{
     der::{self, children, read, Tlv},
     hash,
 };
-use crate::documents::{cards::Cards, platform::CivilTime};
+use crate::documents::{cards::Cards, locale::CivilTime};
 
 /// Most certificates shown from one file.
 pub const MAX_CERTS: usize = 200;

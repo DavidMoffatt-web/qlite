@@ -64,7 +64,7 @@ fn hex(b: &[u8]) -> String {
 /// puts them back together.
 fn text(bytes: &[u8]) -> String {
     let cards = torrent::parse(bytes, &Palette::default()).unwrap();
-    let mut doc = FlowDocument::boxed("torrent", cards.into_flowed(), NoPictures, qlite::documents::Background::INLINE);
+    let mut doc = FlowDocument::boxed("torrent", cards.into_flowed(), NoPictures, qlite::documents::Host::INLINE);
     doc.view(&Viewport::new(1200, 1_000_000), &FixedMeasure).texts().join(" | ")
 }
 

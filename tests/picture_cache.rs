@@ -1,6 +1,6 @@
 //! The picture cache flowing documents and slides share: one copy per size and background,
-//! each decoded once, and copies off screen dropped past the budget. Its own test binary,
-//! because it installs a counting stand-in decoder for the whole process.
+//! each decoded once, and copies off screen dropped past the budget, with a counting stand-in
+//! decoder passed in.
 
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
@@ -9,21 +9,25 @@ use std::{
 
 use qlite::documents::{
     pictures::{Picture, Pictures, BUDGET_BYTES},
-    platform::{self, Platform, PORTABLE},
+    platform::{Platform, PORTABLE},
+    Host,
     Bitmap, Color, Size,
 };
 
 static DECODES: AtomicUsize = AtomicUsize::new(0);
 
-fn install() {
-    platform::install(Platform {
-        decode_image: |_, max, bg| {
-            DECODES.fetch_add(1, Ordering::SeqCst);
-            let px = [bg.b, bg.g, bg.r, 0];
-            Ok(Bitmap { alpha: false, width: max.width, height: max.height, bgrx: px.repeat((max.width * max.height) as usize) })
-        },
-        ..PORTABLE
-    });
+static FAKE: Platform = Platform {
+    decode_image: |_, max, bg| {
+        DECODES.fetch_add(1, Ordering::SeqCst);
+        let px = [bg.b, bg.g, bg.r, 0];
+        Ok(Bitmap { alpha: false, width: max.width, height: max.height, bgrx: px.repeat((max.width * max.height) as usize) })
+    },
+    ..PORTABLE
+};
+
+/// Documents opened with the fakes above; jobs run there and then.
+fn host() -> Host {
+    Host { platform: &FAKE, ..Host::INLINE }
 }
 
 fn size(w: i32, h: i32) -> Size {
@@ -51,11 +55,10 @@ fn ready(p: &mut Pictures, name: &str, size: Size, bg: Color) -> std::sync::Arc<
 // One test, so the decode count is not shared with another test running alongside.
 #[test]
 fn copies_are_kept_per_size_and_background_and_dropped_past_the_budget() {
-    install();
 
     // One picture shown at two sizes in the same view (a logo used twice) settles after one
     // decode per size instead of each size pushing the other out.
-    let mut p = Pictures::new(qlite::documents::Background::INLINE);
+    let mut p = Pictures::new(host());
     let (small, big) = (size(40, 20), size(400, 200));
     let before = DECODES.load(Ordering::SeqCst);
     let a = ready(&mut p, "logo", small, Color::WHITE);
@@ -83,7 +86,7 @@ fn copies_are_kept_per_size_and_background_and_dropped_past_the_budget() {
 
     // Pictures off screen are dropped, those seen longest ago first, once all of them pass the
     // budget; the ones the current view uses stay even when they alone are over it.
-    let mut p = Pictures::new(qlite::documents::Background::INLINE);
+    let mut p = Pictures::new(host());
     let photo = size(512, 512); // 1 MB each
     let names: Vec<String> = (0..8).map(|i| format!("photo{i}")).collect();
     for n in &names {
@@ -93,7 +96,7 @@ fn copies_are_kept_per_size_and_background_and_dropped_past_the_budget() {
     assert_eq!(p.bytes(), 8 << 20, "all used by the view that asked: none dropped");
 
     // One picture a view, as when scrolling down: the last four fit the budget.
-    let mut p = Pictures::new(qlite::documents::Background::INLINE);
+    let mut p = Pictures::new(host());
     for n in &names {
         ready(&mut p, n, photo, Color::WHITE);
         p.end_view();

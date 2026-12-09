@@ -6,7 +6,7 @@ use std::io::{Cursor, Read};
 
 use cfb::CompoundFile;
 
-use crate::documents::platform;
+use crate::documents::locale;
 
 /// Largest stream read (the string pool of a big package is a few MB).
 const MAX_STREAM: u64 = 16 * 1024 * 1024;
@@ -98,7 +98,7 @@ fn strings(pool: &[u8], data: &[u8]) -> (Vec<String>, bool) {
         if cp == 65001 || cp == 0 {
             return String::from_utf8_lossy(b).into_owned();
         }
-        (platform::get().codepage_decode)(cp, b).unwrap_or_else(|| String::from_utf8_lossy(b).into_owned())
+        (locale::get().codepage_decode)(cp, b).unwrap_or_else(|| String::from_utf8_lossy(b).into_owned())
     };
     let words = pool.len() / 4;
     let mut out = vec![String::new()];
@@ -176,7 +176,7 @@ fn summary(b: &[u8], out: &mut Msi) {
         let len = u32_at(b, p + 4).unwrap_or(0) as usize;
         let Some(raw) = b.get(p + 8..p + 8 + len.min(64 * 1024)) else { continue };
         let raw = raw.split(|&c| c == 0).next().unwrap_or_default();
-        let s = (platform::get().ansi_decode)(raw);
+        let s = (locale::get().ansi_decode)(raw);
         match id {
             2 => out.title = s,
             3 => out.subject = s,

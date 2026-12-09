@@ -38,7 +38,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let blocks = parser.blocks(body);
     let flowed = parser.budget.finish(blocks);
     drop(root);
-    Ok(FlowDocument::boxed("docx", flowed, pkg, ctx.background))
+    Ok(FlowDocument::boxed("docx", flowed, pkg, ctx.host))
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -9,7 +9,7 @@ use std::{
 };
 
 use super::{
-    platform::{self, CivilTime},
+    locale::{self, CivilTime},
     theme, Document, Frame, Measure, Rect, Selectable, Size, Steps, TextStyle, Viewport,
 };
 
@@ -107,7 +107,7 @@ pub(super) fn date_text(t: SystemTime) -> String {
 
 /// [`date_text`] for a UTC date and time.
 pub(super) fn date_text_civil(utc: CivilTime) -> String {
-    let CivilTime { year, month, day, hour, minute } = (platform::get().local_time)(utc);
+    let CivilTime { year, month, day, hour, minute } = (locale::get().local_time)(utc);
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
 }
 

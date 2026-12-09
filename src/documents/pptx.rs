@@ -82,7 +82,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
         .unwrap_or_default();
     let stack = PageStack::new(parts.iter().map(|_| (size.0 as f32, size.1 as f32)));
     let slides = parts.into_iter().map(|part| SlideSlot { part, parsed: None }).collect();
-    Ok(Box::new(PagedDocument::new(stack, PptxSlides { pkg, slides, templates: HashMap::new(), pictures: Pictures::new(ctx.background) })))
+    Ok(Box::new(PagedDocument::new(stack, PptxSlides { pkg, slides, templates: HashMap::new(), pictures: Pictures::new(ctx.host) })))
 }
 
 pub struct PptxSlides {

@@ -9,7 +9,7 @@ use support::TempDir;
 const S: usize = 2048;
 
 fn open(p: &std::path::Path) -> Box<dyn Document> {
-    documents::open(p, &OpenContext { background: documents::Background::INLINE, ..OpenContext::default() })
+    documents::open(p, &OpenContext { host: documents::Host::INLINE, ..OpenContext::default() })
 }
 
 fn texts(doc: &mut Box<dyn Document>) -> Vec<String> {

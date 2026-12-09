@@ -6,7 +6,7 @@
 //! file. Everything else (layout, drawing, text selection, `busy`, `capped`) lives here.
 
 use super::{Flowed, FlowView};
-use crate::documents::{ooxml::Package, theme::{self, Palette}, Background, Document, Frame, Measure, Viewport};
+use crate::documents::{ooxml::Package, theme::{self, Palette}, Host, Document, Frame, Measure, Viewport};
 
 /// Margins at 96 dpi, zoom 1.
 const MARGIN_X: i32 = 28;
@@ -51,7 +51,7 @@ pub struct FlowDocument<P> {
 impl<P: PictureSource> FlowDocument<P> {
     /// An authored page (Word, RTF, ODT): drawn in the light palette in both modes. `bg`
     /// wakes the window as pictures finish decoding.
-    pub fn new(kind: &'static str, flowed: Flowed, pictures: P, bg: Background) -> Self {
+    pub fn new(kind: &'static str, flowed: Flowed, pictures: P, bg: Host) -> Self {
         let flow = FlowView::new(flowed.blocks, Palette::LIGHT, MARGIN_X, MARGIN_Y, bg);
         FlowDocument { kind, flow, capped: flowed.capped, pictures, reparse: None }
     }
@@ -60,7 +60,7 @@ impl<P: PictureSource> FlowDocument<P> {
     /// Its colours are fixed when it is parsed, so when the theme changes the next view
     /// parses the file again with `reparse` (or, if that fails, keeps the old blocks and
     /// changes only the paper, text and rules).
-    pub fn plain(kind: &'static str, flowed: Flowed, pal: Palette, pictures: P, reparse: Reparse<P>, bg: Background) -> Self {
+    pub fn plain(kind: &'static str, flowed: Flowed, pal: Palette, pictures: P, reparse: Reparse<P>, bg: Host) -> Self {
         let flow = FlowView::new(flowed.blocks, pal, MARGIN_X, MARGIN_Y, bg);
         FlowDocument { kind, flow, capped: flowed.capped, pictures, reparse: Some(reparse) }
     }
@@ -82,12 +82,12 @@ impl<P: PictureSource> FlowDocument<P> {
 
 impl<P: PictureSource + 'static> FlowDocument<P> {
     /// [`new`](Self::new), boxed as a format's `open` returns it.
-    pub fn boxed(kind: &'static str, flowed: Flowed, pictures: P, bg: Background) -> Box<dyn Document> {
+    pub fn boxed(kind: &'static str, flowed: Flowed, pictures: P, bg: Host) -> Box<dyn Document> {
         Box::new(Self::new(kind, flowed, pictures, bg))
     }
 
     /// [`plain`](Self::plain), boxed.
-    pub fn plain_boxed(kind: &'static str, flowed: Flowed, pal: Palette, pictures: P, reparse: Reparse<P>, bg: Background) -> Box<dyn Document> {
+    pub fn plain_boxed(kind: &'static str, flowed: Flowed, pal: Palette, pictures: P, reparse: Reparse<P>, bg: Host) -> Box<dyn Document> {
         Box::new(Self::plain(kind, flowed, pal, pictures, reparse, bg))
     }
 }

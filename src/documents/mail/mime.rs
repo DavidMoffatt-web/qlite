@@ -11,7 +11,7 @@ use crate::documents::{
         charset,
         transfer::{hex, quoted_printable, Base64},
     },
-    platform::CivilTime,
+    locale::CivilTime,
 };
 
 /// The bytes a message is parsed from: a mapped file or a buffer.

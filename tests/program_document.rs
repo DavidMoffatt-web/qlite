@@ -10,12 +10,12 @@ use std::{
 
 use qlite::documents::{
     self,
-    platform::{self, Platform, PORTABLE},
+    platform::{Platform, PORTABLE},
     program::{
         hash::{self, Check, Hash, Wait},
         msi, pe, Trust,
     },
-    later, Background, Document, FixedMeasure, Item, OpenContext, Viewport,
+    later, Host, Document, FixedMeasure, Item, OpenContext, Viewport,
 };
 use qlite::update::{sha256, Sha256};
 use support::{
@@ -28,22 +28,25 @@ static ASKED: Mutex<Vec<(&str, String)>> = Mutex::new(Vec::new());
 
 /// Windows' answer, faked: files named `*signed*` are valid, `*catalog*` are vouched for
 /// by a catalog, everything else unsigned. The clipboard and browser are recorded in ASKED.
-fn install() {
-    platform::install(Platform {
-        copy_text: |t| ASKED.lock().unwrap().push(("copy", t.to_string())),
-        look_up_hash: |h| ASKED.lock().unwrap().push(("look up", h.to_string())),
-        check_signature: |p: &Path| {
-            let n = p.file_name().unwrap().to_string_lossy().into_owned();
-            if n.contains("signed") {
-                Trust::Valid
-            } else if n.contains("catalog") {
-                Trust::Catalog
-            } else {
-                Trust::NotSigned
-            }
-        },
-        ..PORTABLE
-    });
+static FAKE: Platform = Platform {
+    copy_text: |t| ASKED.lock().unwrap().push(("copy", t.to_string())),
+    look_up_hash: |h| ASKED.lock().unwrap().push(("look up", h.to_string())),
+    check_signature: |p: &Path| {
+        let n = p.file_name().unwrap().to_string_lossy().into_owned();
+        if n.contains("signed") {
+            Trust::Valid
+        } else if n.contains("catalog") {
+            Trust::Catalog
+        } else {
+            Trust::NotSigned
+        }
+    },
+    ..PORTABLE
+};
+
+/// Documents opened with the fakes above; jobs run there and then.
+fn host() -> Host {
+    Host { platform: &FAKE, ..Host::INLINE }
 }
 
 fn utf16z(s: &str) -> Vec<u8> {
@@ -184,11 +187,10 @@ fn open(dir: &TempDir, name: &str, bytes: &[u8]) -> Box<dyn Document> {
 
 /// The signature check and the hash run there and then, so the first view shows their answers.
 fn open_with(dir: &TempDir, name: &str, bytes: &[u8], ctx: OpenContext) -> Box<dyn Document> {
-    open_as_is(dir, name, bytes, OpenContext { background: Background::INLINE, ..ctx })
+    open_as_is(dir, name, bytes, OpenContext { host: host(), ..ctx })
 }
 
 fn open_as_is(dir: &TempDir, name: &str, bytes: &[u8], ctx: OpenContext) -> Box<dyn Document> {
-    install();
     let p = dir.join(name);
     std::fs::write(&p, bytes).unwrap();
     documents::open(&p, &ctx)
@@ -288,8 +290,7 @@ fn an_installer_shows_its_product_version_and_maker() {
         &path,
         &[(&names[0], &pool), (&names[1], &data), (&names[2], &props), ("\u{5}SummaryInformation", &si), ("\u{5}DigitalSignature", &sig)],
     );
-    install();
-    let mut doc = documents::open(&path, &OpenContext { background: Background::INLINE, ..OpenContext::default() });
+    let mut doc = documents::open(&path, &OpenContext { host: host(), ..OpenContext::default() });
     assert_eq!(doc.kind(), "program");
     let t = view_text(&mut doc);
     for want in ["Windows Installer package", "Tide Planner", "Harbour Software Ltd", "2.5.7", "64-bit (x64)", "1033", "All users", "Valid: Windows trusts", "Harbour Code Signing CA"] {
@@ -349,8 +350,8 @@ fn the_card_shows_the_files_sha256_once_it_has_painted() {
         HELD.lock().unwrap().push((name, job));
         Ok(())
     }
-    let background = Background { spawn: hold, ..Background::INLINE };
-    let mut doc = open_as_is(&dir, "tides.exe", &bytes, OpenContext { program_hash: true, virustotal: true, background, ..OpenContext::default() });
+    let host = Host { spawn: hold, ..host() };
+    let mut doc = open_as_is(&dir, "tides.exe", &bytes, OpenContext { program_hash: true, virustotal: true, host, ..OpenContext::default() });
     let started = |name| HELD.lock().unwrap().iter().filter(|(n, _)| *n == name).count();
     assert_eq!(started("sha256"), 0, "not before the first paint");
     let first = view_text(&mut doc);
@@ -439,7 +440,7 @@ fn the_card_says_how_far_the_hash_got() {
     let pal = documents::theme::palette();
     let text = |h: Hash| {
         let prog = documents::program::Program::read(&p, Path::new("a.exe")).unwrap().with_trust(Trust::NotSigned).with_hash(h, true);
-        let mut doc = documents::flow::FlowDocument::boxed("t", prog.cards(&pal), documents::flow::NoPictures, documents::Background::INLINE);
+        let mut doc = documents::flow::FlowDocument::boxed("t", prog.cards(&pal), documents::flow::NoPictures, documents::Host::INLINE);
         view_text(&mut doc)
     };
     assert!(text(Hash::Waiting(Wait::Big)).contains("Not worked out yet: the file is over 512 MB"));

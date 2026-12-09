@@ -41,7 +41,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     }
     let src = Source::open(path, "torrent file", ctx)?;
     let cards = parse(src.bytes(), &theme::palette())?;
-    Ok(cards.plain_document("torrent", src, parse, ctx.background))
+    Ok(cards.plain_document("torrent", src, |s, pal, _| parse(s, pal), ctx.host))
 }
 
 /// One bencoded value, borrowed from the file.

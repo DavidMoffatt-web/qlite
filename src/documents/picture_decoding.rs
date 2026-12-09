@@ -25,7 +25,7 @@ use crate::photo_pipe::{self, ChildPhoto, Decoder};
 use super::{
     icon,
     image::{self, metafile_kind, MetafileSource, Source},
-    platform, psd, raw, svg, webp, Bitmap, Color, Size,
+    platform::Platform, psd, raw, svg, webp, Bitmap, Color, Size,
 };
 
 /// How much of a picture's start [`reader_for`] looks at. An EMF says what it is 40 bytes in.
@@ -150,15 +150,17 @@ fn extension(name: &str) -> String {
 pub struct PictureFile<'a> {
     path: &'a Path,
     reader: Reader,
+    platform: &'static Platform,
 }
 
 impl<'a> PictureFile<'a> {
     /// Reads the first [`HEADER_BYTES`] of `path`. An unreadable file goes to WIC, which then
     /// says why it can't be read.
-    pub fn new(path: &'a Path) -> Self {
+    /// `platform` has the Windows decoders (and starts the photo decoder process).
+    pub fn new(path: &'a Path, platform: &'static Platform) -> Self {
         let header = file_header(path);
         let name = path.file_name().map(|n| n.to_string_lossy());
-        PictureFile { path, reader: reader_for(&header, name.as_deref(), Origin::File) }
+        PictureFile { path, reader: reader_for(&header, name.as_deref(), Origin::File), platform }
     }
 
     pub fn reader(&self) -> Reader {
@@ -167,24 +169,24 @@ impl<'a> PictureFile<'a> {
 
     /// Opens the picture for decoding at any size.
     pub fn open(self) -> Result<Box<dyn Source>, String> {
-        let path = self.path;
+        let (path, platform) = (self.path, self.platform);
         Ok(match self.reader {
-            Reader::Photo => Box::new(ChildPhoto::open(Decoder::installed(), path)?),
+            Reader::Photo => Box::new(ChildPhoto::open(Decoder::of(platform), path)?),
             Reader::Webp => Box::new(webp::Webp::open(path)?),
-            Reader::Metafile => Box::new(MetafileSource::open(path)?),
-            Reader::Icon => icon::open_source(path)?,
+            Reader::Metafile => Box::new(MetafileSource::open(path, platform)?),
+            Reader::Icon => icon::open_source(path, platform)?,
             Reader::Psd => Box::new(psd::Psd::open(path)?),
-            Reader::Raw => raw::open_source(path)?,
+            Reader::Raw => raw::open_source(path, platform)?,
             Reader::Svg => Box::new(svg::Svg::open(path)?),
-            Reader::Windows => (platform::get().open_image)(path)?,
+            Reader::Windows => (platform.open_image)(path)?,
         })
     }
 }
 
 /// Opens picture file `path` for decoding at any size, with whichever reader its header (and,
 /// where the header can't tell, its name) picks.
-pub fn open(path: &Path) -> Result<Box<dyn Source>, String> {
-    PictureFile::new(path).open()
+pub fn open(path: &Path, platform: &'static Platform) -> Result<Box<dyn Source>, String> {
+    PictureFile::new(path, platform).open()
 }
 
 /// The first [`HEADER_BYTES`] of a file (fewer if it is shorter, none if it can't be read).
@@ -210,35 +212,35 @@ pub fn checked_len(path: &Path, cap: u64, too_big: &str) -> Result<u64, String> 
 /// Decodes a picture held in memory to fit inside `max` (aspect kept, never enlarged), upright,
 /// see-through parts laid over `bg`. `name` (a zip part's or attachment's name) breaks ties the
 /// header can't. `Err` = unreadable, too big, or no decoder (always for WIC's types off
-/// Windows).
-pub fn decode_bytes(bytes: &[u8], name: Option<&str>, max: Size, bg: Color) -> Result<Bitmap, String> {
+/// Windows). `platform` has the Windows decoders.
+pub fn decode_bytes(bytes: &[u8], name: Option<&str>, max: Size, bg: Color, platform: &Platform) -> Result<Bitmap, String> {
     let header = &bytes[..bytes.len().min(HEADER_BYTES)];
-    decode_with(reader_for(header, name, Origin::Bytes), bytes, max, bg)
+    decode_with(reader_for(header, name, Origin::Bytes), bytes, max, bg, platform)
 }
 
-fn decode_with(reader: Reader, bytes: &[u8], max: Size, bg: Color) -> Result<Bitmap, String> {
+fn decode_with(reader: Reader, bytes: &[u8], max: Size, bg: Color, platform: &Platform) -> Result<Bitmap, String> {
     if whole_cap(reader).is_some_and(|cap| bytes.len() as u64 > cap) {
         return Err("This picture is too large to preview".to_string());
     }
     match reader {
-        Reader::Photo => ChildPhoto::from_bytes(Decoder::installed(), bytes)?.decode(max, bg),
+        Reader::Photo => ChildPhoto::from_bytes(Decoder::of(platform), bytes)?.decode(max, bg),
         Reader::Webp => webp::decode_bytes(bytes, max, bg),
-        Reader::Metafile => image::draw_metafile(bytes, max),
+        Reader::Metafile => image::draw_metafile(bytes, max, platform),
         // Its best picture is a PNG, or a bitmap wrapped as a one-picture icon: WIC's either way.
         Reader::Icon => {
             let (best, _) = icon::best_picture(bytes).ok_or("This icon has no pictures in it")?;
-            decode_with(Reader::Windows, &best, max, bg)
+            decode_with(Reader::Windows, &best, max, bg, platform)
         }
         Reader::Psd => psd::decode_bytes(bytes, max),
         Reader::Svg => svg::Svg::from_bytes(bytes, None)?.decode(max, bg),
-        Reader::Raw | Reader::Windows => (platform::get().decode_image)(bytes, max, bg),
+        Reader::Raw | Reader::Windows => (platform.decode_image)(bytes, max, bg),
     }
 }
 
 /// [`decode_bytes`] straight to Windows Imaging Component, for a picture a reader has already
 /// picked out (an icon's best entry).
-pub fn decode_by_windows(bytes: &[u8], max: Size, bg: Color) -> Result<Bitmap, String> {
-    decode_with(Reader::Windows, bytes, max, bg)
+pub fn decode_by_windows(bytes: &[u8], max: Size, bg: Color, platform: &Platform) -> Result<Bitmap, String> {
+    decode_with(Reader::Windows, bytes, max, bg, platform)
 }
 
 // ---------------------------------------------------------------------------------------------

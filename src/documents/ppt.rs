@@ -65,7 +65,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     } else if slides.len() > CAP {
         cards.footer(&format!("Only the first {CAP} slides are shown"));
     }
-    Ok(cards.document("ppt", Source::Owned(Vec::new()), ctx.background))
+    Ok(cards.document("ppt", Source::Owned(Vec::new()), ctx.host))
 }
 
 fn u16_at(b: &[u8], i: usize) -> Option<u16> {

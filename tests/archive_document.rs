@@ -11,7 +11,7 @@ use support::TempDir;
 
 /// Opens with every phase of a listing run there and then.
 fn open(p: &std::path::Path) -> Box<dyn Document> {
-    documents::open(p, &OpenContext { background: documents::Background::INLINE, ..OpenContext::default() })
+    documents::open(p, &OpenContext { host: documents::Host::INLINE, ..OpenContext::default() })
 }
 
 fn texts(doc: &mut Box<dyn Document>) -> Vec<String> {
@@ -181,8 +181,8 @@ fn a_gzip_still_being_sized_shows_an_ellipsis() {
     fn never(_name: &'static str, _job: documents::later::Job) -> std::io::Result<()> {
         Ok(())
     }
-    let background = documents::Background { spawn: never, ..documents::Background::INLINE };
-    let mut doc = documents::open(&p, &OpenContext { background, ..OpenContext::default() });
+    let host = documents::Host { spawn: never, ..documents::Host::INLINE };
+    let mut doc = documents::open(&p, &OpenContext { host, ..OpenContext::default() });
     let t = texts(&mut doc);
     assert!(has(&t, "disk.img") && has(&t, "\u{2026}"), "{t:?}");
 }
@@ -226,7 +226,7 @@ fn with_text_previews_off_a_gzipped_log_is_listed() {
     let mut e = flate2::write::GzEncoder::new(std::fs::File::create(&p).unwrap(), flate2::Compression::default());
     e.write_all(b"10:00 started\n").unwrap();
     e.finish().unwrap();
-    let doc = documents::open(&p, &OpenContext { background: documents::Background::INLINE, types: qlite::settings::TypeSet::default().without("text"), ..OpenContext::default() });
+    let doc = documents::open(&p, &OpenContext { host: documents::Host::INLINE, types: qlite::settings::TypeSet::default().without("text"), ..OpenContext::default() });
     assert_eq!(doc.kind(), "compressed");
 }
 

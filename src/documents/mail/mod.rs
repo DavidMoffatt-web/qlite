@@ -62,7 +62,7 @@ pub struct Message {
     pub to: String,
     pub cc: String,
     /// Sent (or received) time, UTC.
-    pub date: Option<super::platform::CivilTime>,
+    pub date: Option<super::locale::CivilTime>,
     /// More header lines for other Outlook items: ("When", "..."), ("Where", "..."), ("Company", "...").
     pub extra: Vec<(String, String)>,
     pub body: Body,

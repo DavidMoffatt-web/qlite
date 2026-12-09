@@ -245,7 +245,7 @@ pub fn name_string(name: &[u8], id: u16) -> Option<String> {
         let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
         String::from_utf16_lossy(&units)
     } else {
-        raw.iter().map(|&c| if c < 0x80 { c as char } else { super::super::platform::cp1252(c) }).collect()
+        raw.iter().map(|&c| if c < 0x80 { c as char } else { super::super::locale::cp1252(c) }).collect()
     };
     // Some web fonts blank their names with control characters (". DEL"): read those as missing.
     let s: String = s.chars().filter(|c| !c.is_control()).collect();

@@ -8,6 +8,7 @@ use std::{sync::Arc, time::Duration};
 use qlite::documents::{
     self,
     media::{self, clock, cover_art, layout, Event, PlayKey, Speed, Step},
+    platform::PORTABLE,
     Bitmap, Document, FixedMeasure, Item, OpenContext, Viewport,
 };
 use support::{media_engine::SimEngine, TempDir};
@@ -19,7 +20,7 @@ fn vp() -> Viewport {
 /// A preview of a stand-in file `secs` long, playing, with the opening steps taken.
 fn playing(name: &str, video: bool, secs: u64) -> (SimEngine, Box<dyn Document>) {
     let e = SimEngine::new(secs, video);
-    let mut doc = media::document(Box::new(e.clone()), name.into(), video, None, true);
+    let mut doc = media::document(Box::new(e.clone()), name.into(), video, None, true, &PORTABLE);
     settle(&mut doc);
     e.steps();
     (e, doc)
@@ -87,7 +88,7 @@ fn a_click_on_the_bar_seeks_to_that_point() {
 #[test]
 fn a_video_opened_without_autoplay_shows_its_first_frame_and_holds() {
     let e = SimEngine::new(10, true);
-    let mut doc = media::document(Box::new(e.clone()), "clip.mp4".into(), true, None, false);
+    let mut doc = media::document(Box::new(e.clone()), "clip.mp4".into(), true, None, false, &PORTABLE);
     settle(&mut doc);
     assert_eq!(e.steps(), [Step::Speed(Speed::Still), Step::Start(Some(Duration::ZERO))]);
     assert!(!e.sim.borrow().playing());
@@ -132,7 +133,7 @@ fn other_documents_leave_the_media_keys_to_scrolling() {
 fn a_video_frame_is_fitted_above_the_controls_with_its_shape_kept() {
     let mut e = SimEngine::new(10, true);
     e.frame = Some(Arc::new(Bitmap { alpha: false, width: 160, height: 90, bgrx: vec![0; 160 * 90 * 4] }));
-    let mut doc = media::document(Box::new(e), "clip.mp4".into(), true, None, true);
+    let mut doc = media::document(Box::new(e), "clip.mp4".into(), true, None, true, &PORTABLE);
     settle(&mut doc);
     let frame = doc.view(&vp(), &FixedMeasure);
     let content = layout(&vp()).content;
@@ -156,7 +157,7 @@ fn an_audio_file_shows_its_tags_and_time_and_ticks_only_while_playing() {
     let mut e = SimEngine::new(225, false);
     e.info.title = Some("Blue Train".into());
     e.info.artist = Some("John Coltrane".into());
-    let mut doc = media::document(Box::new(e.clone()), "track01.mp3".into(), false, None, true);
+    let mut doc = media::document(Box::new(e.clone()), "track01.mp3".into(), false, None, true, &PORTABLE);
     settle(&mut doc);
     e.sim.borrow_mut().clock = Duration::from_secs(61);
     let text = doc.view(&vp(), &FixedMeasure).texts().join("\n");
@@ -173,7 +174,7 @@ fn an_audio_file_shows_its_tags_and_time_and_ticks_only_while_playing() {
 fn a_preview_looks_again_while_the_player_has_not_answered() {
     let e = SimEngine::new(10, true);
     e.sim.borrow_mut().auto = false;
-    let mut doc = media::document(Box::new(e.clone()), "clip.mp4".into(), true, None, true);
+    let mut doc = media::document(Box::new(e.clone()), "clip.mp4".into(), true, None, true, &PORTABLE);
     assert!(doc.repaint_after().is_some(), "the start is waiting for its event");
     e.push(Event::Started);
     settle(&mut doc);
@@ -184,7 +185,7 @@ fn a_preview_looks_again_while_the_player_has_not_answered() {
 fn a_failure_is_shown_in_words() {
     let e = SimEngine::new(10, true);
     e.push(Event::Failed("Windows has no decoder for this file's audio or video".into()));
-    let mut doc = media::document(Box::new(e), "clip.mkv".into(), true, None, true);
+    let mut doc = media::document(Box::new(e), "clip.mkv".into(), true, None, true, &PORTABLE);
     let text = doc.view(&vp(), &FixedMeasure).texts().join("\n");
     assert!(text.contains("no decoder"), "{text}");
 }

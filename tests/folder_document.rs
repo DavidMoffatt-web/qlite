@@ -8,7 +8,7 @@ use support::TempDir;
 
 /// Opens with every phase of the listing run there and then.
 fn open(p: &std::path::Path) -> Box<dyn Document> {
-    documents::open(p, &OpenContext { background: documents::Background::INLINE, ..OpenContext::default() })
+    documents::open(p, &OpenContext { host: documents::Host::INLINE, ..OpenContext::default() })
 }
 
 fn texts(doc: &mut Box<dyn Document>, vp: Viewport) -> Vec<String> {

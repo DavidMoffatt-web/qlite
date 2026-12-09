@@ -30,8 +30,8 @@ use std::{
 
 use super::{
     file_card::{date_text, size_text},
-    later::Background,
-    platform::CivilTime,
+    platform::Host,
+    locale::CivilTime,
     theme, Align, Document, Frame, Measure, OpenContext, Rect, Size, Steps, TextStyle, Viewport,
 };
 
@@ -100,7 +100,7 @@ pub type SizeJob = Box<dyn FnOnce(&AtomicBool) -> Result<u64, ()> + Send>;
 /// A listing of `entries`. `kind` names the document, and `empty` is the note shown when there
 /// are none. Nothing is read until the first view (or, for [`Cost::Slow`], the thread).
 pub fn new(entries: impl Entries + 'static, cost: Cost, kind: &'static str, empty: &'static str, ctx: &OpenContext) -> Box<dyn Document> {
-    let bg = background(ctx);
+    let bg = host(ctx);
     let shared = Arc::new(Shared::default());
     let mut doc = Listing { source: None, rows: Vec::new(), read: 0, shared: Arc::clone(&shared), kind, empty, bg, late_size: false };
     match cost {
@@ -113,7 +113,7 @@ pub fn new(entries: impl Entries + 'static, cost: Cost, kind: &'static str, empt
 /// A listing of one file (what a compressed file that holds no tar holds). With `size`, the
 /// size column shows "…" until the job has found it.
 pub fn single(entry: Entry, size: Option<SizeJob>, kind: &'static str, ctx: &OpenContext) -> Box<dyn Document> {
-    let bg = background(ctx);
+    let bg = host(ctx);
     let shared = Arc::new(Shared::default());
     let late_size = size.is_some();
     shared.first.lock().unwrap_or_else(|p| p.into_inner()).push(entry);
@@ -138,17 +138,17 @@ pub fn single(entry: Entry, size: Option<SizeJob>, kind: &'static str, ctx: &Ope
 
 /// Inside another document (an email) nothing repaints the listing as it fills in, so it is
 /// read there and then (attachments are small).
-fn background(ctx: &OpenContext) -> Background {
+fn host(ctx: &OpenContext) -> Host {
     if ctx.embedded_rows.is_some() {
-        ctx.background.inline()
+        ctx.host.inline()
     } else {
-        ctx.background
+        ctx.host
     }
 }
 
 /// Starts a listing's job. (No thread to be had leaves the listing at "Reading…": the
 /// process is out of resources and has worse problems.)
-fn start(bg: Background, job: impl FnOnce() + Send + 'static) {
+fn start(bg: Host, job: impl FnOnce() + Send + 'static) {
     let _ = (bg.spawn)("listing", Box::new(job));
 }
 
@@ -284,7 +284,7 @@ struct Listing {
     shared: Arc<Shared>,
     kind: &'static str,
     empty: &'static str,
-    bg: Background,
+    bg: Host,
     /// A [`single`] listing whose size is still being found.
     late_size: bool,
 }

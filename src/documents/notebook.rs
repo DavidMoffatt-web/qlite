@@ -37,7 +37,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let pal = theme::palette();
     let (flowed, pictures) = parse(&map, &dir, &pal).ok_or("This isn't a Jupyter notebook, or it is damaged")?;
-    Ok(FlowDocument::plain_boxed("ipynb", flowed, pal, Outputs { map, pictures, dir }, reparse, ctx.background))
+    Ok(FlowDocument::plain_boxed("ipynb", flowed, pal, Outputs { map, pictures, dir }, reparse, ctx.host))
 }
 
 fn reparse(src: &Outputs, pal: &Palette) -> Option<Flowed> {

@@ -2,7 +2,7 @@
 //! untrusted: every read is bounds-checked, nesting is limited by the caller's structure, and
 //! BER's indefinite lengths are refused rather than guessed at.
 
-use crate::documents::platform::CivilTime;
+use crate::documents::locale::CivilTime;
 
 pub const SEQUENCE: u8 = 0x30;
 pub const SET: u8 = 0x31;
