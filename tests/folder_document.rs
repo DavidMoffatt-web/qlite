@@ -2,13 +2,13 @@
 
 mod support;
 
-use qlite::documents::{self, folder, listing, Document, FixedMeasure, OpenContext, Viewport};
+use qlite::documents::{self, folder, Document, FixedMeasure, OpenContext, Viewport};
 use std::time::{Duration, SystemTime};
 use support::TempDir;
 
 /// Opens with every phase of the listing run there and then.
 fn open(p: &std::path::Path) -> Box<dyn Document> {
-    documents::open(p, &OpenContext { spawn: listing::inline, ..OpenContext::default() })
+    documents::open(p, &OpenContext { background: documents::Background::INLINE, ..OpenContext::default() })
 }
 
 fn texts(doc: &mut Box<dyn Document>, vp: Viewport) -> Vec<String> {

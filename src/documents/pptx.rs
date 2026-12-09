@@ -59,7 +59,7 @@ const DEFAULT_INSETS: [i64; 4] = [91_440, 45_720, 91_440, 45_720];
 /// Groups nested deeper than this are not drawn (a hostile file cannot recurse forever).
 const MAX_DEPTH: usize = 16;
 
-fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let mut pkg = Package::open(path)?;
     let main = pkg.main_part().ok_or("No presentation in this package")?;
     let pres = pkg.xml_part(&main).map_err(|e| if e == PartError::TooLarge { e.reason() } else { "Unreadable presentation" })?;
@@ -82,7 +82,7 @@ fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
         .unwrap_or_default();
     let stack = PageStack::new(parts.iter().map(|_| (size.0 as f32, size.1 as f32)));
     let slides = parts.into_iter().map(|part| SlideSlot { part, parsed: None }).collect();
-    Ok(Box::new(PagedDocument::new(stack, PptxSlides { pkg, slides, templates: HashMap::new(), pictures: Pictures::default() })))
+    Ok(Box::new(PagedDocument::new(stack, PptxSlides { pkg, slides, templates: HashMap::new(), pictures: Pictures::new(ctx.background) })))
 }
 
 pub struct PptxSlides {

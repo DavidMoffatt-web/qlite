@@ -142,7 +142,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     font.file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let pal = theme::palette();
     let flowed = font.cards(&pal);
-    Ok(FlowDocument::plain_boxed("font", flowed, pal, font, |f, pal| Some(f.cards(pal))))
+    Ok(FlowDocument::plain_boxed("font", flowed, pal, font, |f, pal| Some(f.cards(pal)), ctx.background))
 }
 
 impl Font {

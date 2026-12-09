@@ -32,7 +32,7 @@ pub const FORMAT: Format = Format { name: "certificate", extensions: EXTENSIONS,
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let src = Source::open(path, "certificate file", ctx)?;
     let cards = parse(src.bytes(), &theme::palette())?;
-    Ok(cards.plain_document("certificate", src, parse))
+    Ok(cards.plain_document("certificate", src, parse, ctx.background))
 }
 
 const DAMAGED: &str = "This isn't a certificate file, or it is damaged";

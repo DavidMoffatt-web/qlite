@@ -5,7 +5,7 @@
 
 use std::{fs::File, ops::Deref, ops::Range, path::Path};
 
-use crate::documents::FileBytes;
+use crate::documents::{Background, FileBytes};
 
 use super::{
     codec::transfer::Base64,
@@ -231,18 +231,18 @@ impl Cards {
     }
 
     /// The document showing these cards, as an authored page (a PowerPoint outline).
-    pub fn document(self, kind: &'static str, src: Source) -> Box<dyn Document> {
+    pub fn document(self, kind: &'static str, src: Source, bg: Background) -> Box<dyn Document> {
         let (flowed, photos) = self.finish();
-        FlowDocument::boxed(kind, flowed, Photos { photos, src, parse: None })
+        FlowDocument::boxed(kind, flowed, Photos { photos, src, parse: None }, bg)
     }
 
     /// The document showing cards that `parse` made from `src` in this thread's palette, as
     /// plain content: when the theme changes, `src` is parsed again in the other colours.
-    pub fn plain_document(self, kind: &'static str, src: Source, parse: Parse) -> Box<dyn Document> {
+    pub fn plain_document(self, kind: &'static str, src: Source, parse: Parse, bg: Background) -> Box<dyn Document> {
         let pal = self.pal;
         let (flowed, photos) = self.finish();
         let reparse = |p: &Photos, pal: &Palette| Some((p.parse?)(p.src.bytes(), pal).ok()?.finish().0);
-        FlowDocument::plain_boxed(kind, flowed, pal, Photos { photos, src, parse: Some(parse) }, reparse)
+        FlowDocument::plain_boxed(kind, flowed, pal, Photos { photos, src, parse: Some(parse) }, reparse, bg)
     }
 }
 

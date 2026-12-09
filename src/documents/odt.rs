@@ -27,7 +27,7 @@ const DEFAULT_PT: f32 = 12.0;
 const MAX_REPEAT: usize = 64;
 const LINK: Color = Color::hex(0x0563C1);
 
-fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let mut pkg = Package::open(path).map_err(|_| "This isn't an OpenDocument file, or it is damaged".to_string())?;
     let content = pkg.xml_part("content.xml").map_err(PartError::reason)?;
     let mut styles = Styles::default();
@@ -40,7 +40,7 @@ fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let blocks = parser.blocks(body);
     let flowed = parser.budget.finish(blocks);
     drop(content);
-    Ok(FlowDocument::boxed("odt", flowed, pkg))
+    Ok(FlowDocument::boxed("odt", flowed, pkg, ctx.background))
 }
 
 // ---------------------------------------------------------------------------------------------

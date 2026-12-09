@@ -6,12 +6,12 @@ mod support;
 
 use std::io::Write;
 
-use qlite::documents::{self, listing, Document, FixedMeasure, OpenContext, Viewport};
+use qlite::documents::{self, Document, FixedMeasure, OpenContext, Viewport};
 use support::TempDir;
 
 /// Opens with every phase of a listing run there and then.
 fn open(p: &std::path::Path) -> Box<dyn Document> {
-    documents::open(p, &OpenContext { spawn: listing::inline, ..OpenContext::default() })
+    documents::open(p, &OpenContext { background: documents::Background::INLINE, ..OpenContext::default() })
 }
 
 fn texts(doc: &mut Box<dyn Document>) -> Vec<String> {
@@ -124,7 +124,6 @@ fn a_compressed_tar_with_many_files_shows_500_and_counts_the_rest() {
     let t = texts(&mut doc);
     assert_eq!(t.iter().filter(|s| s.ends_with(".txt")).count(), 500);
     assert_eq!(t.last().map(String::as_str), Some("and 703 more"), "{t:?}");
-    assert_eq!(doc.repaint_after(), None, "stops repainting once counted");
 }
 
 /// Bytes that don't read as text.
@@ -172,18 +171,20 @@ fn a_multi_member_gzip_shows_the_size_of_all_its_members() {
 }
 
 #[test]
-fn a_gzip_still_being_sized_shows_an_ellipsis_and_repaints() {
+fn a_gzip_still_being_sized_shows_an_ellipsis() {
     let dir = TempDir::new("gz-late");
     let p = dir.join("disk.img.gz");
     let mut e = flate2::write::GzEncoder::new(std::fs::File::create(&p).unwrap(), flate2::Compression::default());
     e.write_all(&binary(3000)).unwrap();
     e.finish().unwrap();
     // A thread starter that never starts the job: the size is never found.
-    fn never(_job: Box<dyn FnOnce() + Send>) {}
-    let mut doc = documents::open(&p, &OpenContext { spawn: never, ..OpenContext::default() });
+    fn never(_name: &'static str, _job: documents::later::Job) -> std::io::Result<()> {
+        Ok(())
+    }
+    let background = documents::Background { spawn: never, ..documents::Background::INLINE };
+    let mut doc = documents::open(&p, &OpenContext { background, ..OpenContext::default() });
     let t = texts(&mut doc);
     assert!(has(&t, "disk.img") && has(&t, "\u{2026}"), "{t:?}");
-    assert!(doc.repaint_after().is_some());
 }
 
 #[test]
@@ -225,7 +226,7 @@ fn with_text_previews_off_a_gzipped_log_is_listed() {
     let mut e = flate2::write::GzEncoder::new(std::fs::File::create(&p).unwrap(), flate2::Compression::default());
     e.write_all(b"10:00 started\n").unwrap();
     e.finish().unwrap();
-    let doc = documents::open(&p, &OpenContext { spawn: listing::inline, types: qlite::settings::TypeSet::default().without("text"), ..OpenContext::default() });
+    let doc = documents::open(&p, &OpenContext { background: documents::Background::INLINE, types: qlite::settings::TypeSet::default().without("text"), ..OpenContext::default() });
     assert_eq!(doc.kind(), "compressed");
 }
 

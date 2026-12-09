@@ -27,7 +27,7 @@ const PHOTO_PX: i32 = 96;
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let src = Source::open(path, "contact file", ctx)?;
     let cards = parse(src.bytes(), &theme::palette())?;
-    Ok(cards.plain_document("vcf", src, parse))
+    Ok(cards.plain_document("vcf", src, parse, ctx.background))
 }
 
 #[derive(Default)]

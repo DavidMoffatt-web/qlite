@@ -55,7 +55,7 @@ fn copies_are_kept_per_size_and_background_and_dropped_past_the_budget() {
 
     // One picture shown at two sizes in the same view (a logo used twice) settles after one
     // decode per size instead of each size pushing the other out.
-    let mut p = Pictures::default();
+    let mut p = Pictures::new(qlite::documents::Background::INLINE);
     let (small, big) = (size(40, 20), size(400, 200));
     let before = DECODES.load(Ordering::SeqCst);
     let a = ready(&mut p, "logo", small, Color::WHITE);
@@ -83,7 +83,7 @@ fn copies_are_kept_per_size_and_background_and_dropped_past_the_budget() {
 
     // Pictures off screen are dropped, those seen longest ago first, once all of them pass the
     // budget; the ones the current view uses stay even when they alone are over it.
-    let mut p = Pictures::default();
+    let mut p = Pictures::new(qlite::documents::Background::INLINE);
     let photo = size(512, 512); // 1 MB each
     let names: Vec<String> = (0..8).map(|i| format!("photo{i}")).collect();
     for n in &names {
@@ -93,7 +93,7 @@ fn copies_are_kept_per_size_and_background_and_dropped_past_the_budget() {
     assert_eq!(p.bytes(), 8 << 20, "all used by the view that asked: none dropped");
 
     // One picture a view, as when scrolling down: the last four fit the budget.
-    let mut p = Pictures::default();
+    let mut p = Pictures::new(qlite::documents::Background::INLINE);
     for n in &names {
         ready(&mut p, n, photo, Color::WHITE);
         p.end_view();

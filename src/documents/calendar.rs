@@ -25,7 +25,7 @@ pub const CAP: usize = 200;
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let src = Source::open(path, "calendar file", ctx)?;
     let cards = parse(src.bytes(), &theme::palette())?;
-    Ok(cards.plain_document("ics", src, parse))
+    Ok(cards.plain_document("ics", src, parse, ctx.background))
 }
 
 #[derive(Default)]

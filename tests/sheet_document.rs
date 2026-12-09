@@ -415,6 +415,33 @@ fn a_big_sheet_shows_its_top_first_and_its_far_rows_when_scrolled_to() {
 }
 
 #[test]
+fn a_big_sheet_wakes_the_window_when_its_rest_arrives() {
+    use qlite::documents::{later::Job, Background};
+    use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
+    static HELD: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+    static WAKES: AtomicUsize = AtomicUsize::new(0);
+    fn hold(_name: &'static str, job: Job) -> std::io::Result<()> {
+        HELD.lock().unwrap().push(job);
+        Ok(())
+    }
+    let rows = documents::sheet::FIRST_ROWS * 3;
+    let dir = TempDir::new("sheet-wake");
+    let p = dir.join("long.xlsx");
+    write_xlsx(&p, &[("S", grid(rows, 2))]);
+    let background = Background { spawn: hold, wake: || _ = WAKES.fetch_add(1, Ordering::SeqCst) };
+    let mut doc = documents::open(&p, &OpenContext { background, ..OpenContext::default() });
+    let vp = Viewport::new(500, 300);
+    let short = doc.view(&vp, &FixedMeasure).extent.height;
+    assert_eq!(WAKES.load(Ordering::SeqCst), 0);
+    let jobs: Vec<Job> = HELD.lock().unwrap().drain(..).collect();
+    assert_eq!(jobs.len(), 1, "one read of the rest");
+    jobs.into_iter().for_each(|j| j());
+    assert_eq!(WAKES.load(Ordering::SeqCst), 1, "woken when the rows are in");
+    let full = doc.view(&vp, &FixedMeasure).extent.height;
+    assert!(full > short * 2, "the next paint has every row: {short} -> {full}");
+}
+
+#[test]
 fn fractions_show_as_excel_shows_them() {
     assert_shown(&[
         (1.5, "# ?/?", "1 1/2"),

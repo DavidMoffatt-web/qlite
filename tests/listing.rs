@@ -1,15 +1,22 @@
 //! The listing behind folders and archives: its phases (reading, counting, done) and the
 //! footer each one shows.
 
-use std::sync::mpsc;
+use std::{
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
 
 use qlite::documents::{
+    later,
     listing::{self, Cost, End, Entry},
-    Document, FixedMeasure, OpenContext, Viewport,
+    Background, Document, FixedMeasure, OpenContext, Viewport,
 };
 
 fn inline() -> OpenContext {
-    OpenContext { spawn: listing::inline, ..OpenContext::default() }
+    OpenContext { background: Background::INLINE, ..OpenContext::default() }
 }
 
 fn texts(doc: &mut Box<dyn Document>) -> Vec<String> {
@@ -107,11 +114,31 @@ fn a_slow_source_keeps_repainting_while_the_entry_after_the_cap_is_slow() {
     // must keep repainting until it knows whether there are more.
     let (asked_tx, asked) = mpsc::channel();
     let (go, go_rx) = mpsc::channel();
-    let mut doc = listing::new(Gated { i: 0, asked: asked_tx, go: go_rx }, Cost::Slow, "tar", "", &OpenContext::default());
+    let mut doc = listing::new(Gated { i: 0, asked: asked_tx, go: go_rx }, Cost::Slow, "tar", "", &counted());
     asked.recv().unwrap();
     let t = texts(&mut doc);
     assert_eq!(t.iter().filter(|s| s.starts_with('f')).count(), 500, "{t:?}");
     assert_eq!(t.last().map(String::as_str), Some("Reading\u{2026}"), "{t:?}");
-    assert!(doc.repaint_after().is_some(), "still counting, so it repaints");
+    assert!(WAKES.load(Ordering::SeqCst) > 0, "the window was woken as the first entries came in");
+    let before = WAKES.load(Ordering::SeqCst);
     drop(go);
+    // The source ends: the thread wakes the window to show the footer, with no timer.
+    let start = Instant::now();
+    while WAKES.load(Ordering::SeqCst) == before {
+        assert!(start.elapsed() < Duration::from_secs(5), "the window was never woken when it ended");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let t = texts(&mut doc);
+    assert_ne!(t.last().map(String::as_str), Some("Reading\u{2026}"), "{t:?}");
+    assert_eq!(doc.repaint_after(), None, "no repaint timer");
+}
+
+static WAKES: AtomicUsize = AtomicUsize::new(0);
+
+/// Threads, as in the Viewer, with a window that counts its wakes.
+fn counted() -> OpenContext {
+    let wake = || {
+        WAKES.fetch_add(1, Ordering::SeqCst);
+    };
+    OpenContext { background: Background { spawn: later::on_a_thread, wake }, ..OpenContext::default() }
 }

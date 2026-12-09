@@ -140,7 +140,9 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     PREVIEW_KEY.store(settings.preview_key.pack(), std::sync::atomic::Ordering::Relaxed);
     // Before the document opens: a picture blends its see-through pixels onto the surround.
     documents::theme::set_dark(win_theme::resolve(settings.theme));
-    let ctx = settings.open_context(args.pdfium.clone());
+    let mut ctx = settings.open_context(args.pdfium.clone());
+    // Work a document finishes off the UI thread repaints this window.
+    ctx.background.wake = super::platform::wake;
     let opening = Instant::now();
     // After a failed Viewer, a card says so rather than trying the file again.
     let shown = ShownFile::open(&args.file, ctx, args.failed);

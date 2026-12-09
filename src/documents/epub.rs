@@ -22,10 +22,10 @@ pub const FORMAT: Format = Format { name: "epub", extensions: EXTENSIONS, folder
 /// Bytes of a picture read to find its size.
 const HEAD: u64 = 64 * 1024;
 
-fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let mut pkg = Package::open(path).map_err(|_| "This isn't an e-book, or it is damaged".to_string())?;
     let flowed = read(&mut pkg)?;
-    Ok(FlowDocument::boxed("epub", flowed, pkg))
+    Ok(FlowDocument::boxed("epub", flowed, pkg, ctx.background))
 }
 
 /// The book's chapters as blocks.

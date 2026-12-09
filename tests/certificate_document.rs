@@ -58,7 +58,7 @@ static COUNTED_IMPORTS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 fn text(bytes: &[u8]) -> String {
     install();
     let cards = cert::parse_at(bytes, &Palette::default(), &NOW).unwrap();
-    let mut doc = documents::flow::FlowDocument::boxed("certificate", cards.into_flowed(), documents::flow::NoPictures);
+    let mut doc = documents::flow::FlowDocument::boxed("certificate", cards.into_flowed(), documents::flow::NoPictures, documents::Background::INLINE);
     doc.view(&Viewport::new(1200, 100_000), &FixedMeasure).texts().join(" | ")
 }
 
