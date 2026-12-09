@@ -182,14 +182,14 @@ impl FileManager {
         ALL.iter().copied().find(|m| spec(*m).setting == Some(key))
     }
 
-    fn bit(self) -> u8 {
-        1 << self as u8
+    fn bit(self) -> u16 {
+        1 << self as u16
     }
 }
 
 /// Which opt-in file managers are switched on (`[apps]`). Kinds with no setting are always on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Switches(u8);
+pub struct Switches(u16);
 
 impl Switches {
     pub fn on(self, m: FileManager) -> bool {
@@ -217,12 +217,12 @@ impl Switches {
         ALL.iter().any(|m| spec(*m).read == Read::CopyPathKeys && self.on(*m))
     }
 
-    /// The switches in one byte, for an atomic the keyboard hook reads.
-    pub fn bits(self) -> u8 {
+    /// The switches in one word, for an atomic the keyboard hook reads.
+    pub fn bits(self) -> u16 {
         self.0
     }
 
-    pub fn from_bits(bits: u8) -> Switches {
+    pub fn from_bits(bits: u16) -> Switches {
         Switches(bits)
     }
 }
@@ -330,7 +330,8 @@ fn one_path(text: &str) -> Selection {
 /// The last process the hook looked up by exe, the switches it was looked up under, and the
 /// answer, in one word so the hook reads and writes it with a single atomic. A lookup made
 /// under other switches doesn't count, so switching an app on while it is in front takes
-/// effect at the next key press.
+/// effect at the next key press. Bits 0-31 are the process id, 32-47 the switches, 48-55
+/// the file manager found, 62 and 63 whether one was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExeCache(u64);
 
@@ -343,7 +344,7 @@ impl ExeCache {
 
     pub fn remember(pid: u32, on: Switches, found: Option<FileManager>) -> ExeCache {
         let answer = match found {
-            Some(m) => FOUND | (m as u64) << 40,
+            Some(m) => FOUND | (m as u64) << 48,
             None => NONE_FOUND,
         };
         ExeCache(answer | (on.bits() as u64) << 32 | pid as u64)
@@ -352,13 +353,13 @@ impl ExeCache {
     /// The remembered answer for this process under these switches; `None` to look again.
     pub fn recall(self, pid: u32, on: Switches) -> Option<Option<FileManager>> {
         let v = self.0;
-        if v & (FOUND | NONE_FOUND) == 0 || v as u32 != pid || (v >> 32) as u8 != on.bits() {
+        if v & (FOUND | NONE_FOUND) == 0 || v as u32 != pid || (v >> 32) as u16 != on.bits() {
             return None;
         }
         if v & NONE_FOUND != 0 {
             return Some(None);
         }
-        let index = (v >> 40) as u8;
+        let index = (v >> 48) as u8;
         Some(ALL.iter().copied().find(|m| *m as u8 == index))
     }
 

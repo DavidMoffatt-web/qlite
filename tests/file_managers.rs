@@ -220,4 +220,13 @@ mod remembered_app {
         let cache = ExeCache::remember(u32::MAX, s, Some(FileManager::OneCommander));
         assert_eq!(ExeCache::from_bits(cache.bits()).recall(u32::MAX, s), Some(Some(FileManager::OneCommander)));
     }
+    #[test]
+    fn switches_past_the_eighth_keep_their_own_bits_in_the_cache() {
+        // Room for more opt-in apps: all 16 switch bits survive, and don't touch the answer.
+        let all = Switches::from_bits(u16::MAX);
+        assert_eq!(all.bits(), u16::MAX);
+        let cache = ExeCache::remember(u32::MAX, all, Some(FileManager::QuickLookApps));
+        assert_eq!(ExeCache::from_bits(cache.bits()).recall(u32::MAX, all), Some(Some(FileManager::QuickLookApps)));
+        assert_eq!(cache.recall(u32::MAX, Switches::from_bits(u16::MAX >> 1)), None, "the 16th switch counts");
+    }
 }

@@ -41,8 +41,19 @@ const NOW: CivilTime = CivilTime { year: 2026, month: 12, day: 6, hour: 12, minu
 /// password and holds the root certificate.
 fn install() {
     use qlite::documents::platform::{self, Platform, PORTABLE};
-    platform::install(Platform { pfx_certificates: |pfx| pfx.windows(8).any(|w| w == b"BLANKPWD").then(|| vec![root()]), ..PORTABLE });
+    platform::install(Platform {
+        pfx_certificates: |pfx| {
+            if pfx.windows(8).any(|w| w == b"COUNTED!") {
+                COUNTED_IMPORTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            pfx.windows(8).any(|w| w == b"BLANKPWD").then(|| vec![root()])
+        },
+        ..PORTABLE
+    });
 }
+
+/// How often the fake import ran for a store whose salt contains COUNTED!.
+static COUNTED_IMPORTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn text(bytes: &[u8]) -> String {
     install();
@@ -190,4 +201,15 @@ fn damaged_certificates_never_panic() {
         flipped[i] ^= 0x5A;
         let _ = cert::parse_at(&flipped, &Palette::default(), &NOW);
     }
+}
+
+#[test]
+fn parsing_the_same_store_again_does_not_import_it_again() {
+    // A theme change parses the file again: Windows' import (slow by design) runs once.
+    let store = pfx(b"BLANKPWDCOUNTED!");
+    let first = text(&store);
+    let again = text(&store);
+    assert_eq!(first, again);
+    assert!(first.contains("Key store with an empty password"), "{first}");
+    assert_eq!(COUNTED_IMPORTS.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

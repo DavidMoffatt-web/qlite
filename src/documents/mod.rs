@@ -297,6 +297,20 @@ pub fn map_file(file: &std::fs::File, ctx: &OpenContext) -> std::io::Result<File
     unsafe { memmap2::Mmap::map(file) }.map(FileBytes::Mapped)
 }
 
+/// Calls `f` with a file's bytes through a map held only for the call, so nothing is copied
+/// into the process's own memory and nothing stays open on the file afterwards. For
+/// readers that parse a file once and keep only what they made from it.
+pub fn with_file_bytes<T>(path: &Path, f: impl FnOnce(&[u8]) -> T) -> std::io::Result<T> {
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() == 0 {
+        return Ok(f(&[]));
+    }
+    // SAFETY: the file may change under the map; callers only read it and treat the bytes
+    // as untrusted.
+    let map = unsafe { memmap2::Mmap::map(&file) }?;
+    Ok(f(&map))
+}
+
 /// One entry in the registry.
 pub struct Format {
     pub name: &'static str,
