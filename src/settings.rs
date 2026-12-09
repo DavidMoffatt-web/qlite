@@ -98,7 +98,9 @@ preview = "space"
 # also turns on debug mode (see [debug]); if something goes wrong, please open an issue at
 # https://github.com/davidmoffatt-web/qlite/issues. Applies at once from the settings
 # window, else when the Helper next starts.
-# Everything (voidtools): Space, the arrow keys and clicks in its results.
+# Everything (voidtools): Space, the arrow keys and clicks in its results. Everything 1.4
+# can't tell other programs which file is selected, so there qlite asks it to copy the path,
+# reads it from the clipboard, then puts your clipboard back. Space only in 1.4.
 everything = false
 # File Pilot can't tell other programs which file is selected, so qlite presses its
 # copy-path keys (Ctrl+Shift+C), reads the path from the clipboard, then puts your clipboard

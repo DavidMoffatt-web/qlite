@@ -51,6 +51,8 @@ pub enum Read {
     /// (see [`crate::file_dialog`]).
     FileDialog,
     /// The text of a hidden window that holds the focused item's path ([`window_text_path`]).
+    /// Everything 1.4 has no such window: there the Helper sends Everything's own "copy full
+    /// name" command and reads the clipboard, as for [`Read::CopyPathKeys`].
     WindowText,
     /// Press the app's copy-path keys (Ctrl+Shift+C) and read the clipboard, then put the
     /// user's clipboard back ([`parse_copied`]). Borrows the clipboard, so Space only.
@@ -140,7 +142,7 @@ pub const fn spec(m: FileManager) -> Spec {
             setting: Some("everything"),
             name: "Everything",
             label: "Everything (voidtools)",
-            note: "Space, the arrow keys and clicks in its results.",
+            note: "Space, the arrows and clicks in its results (1.5). In 1.4, Space only, read through the clipboard.",
             // The class carries Everything's instance name: `EVERYTHING_(1.5a)`.
             classes: &["EVERYTHING*"],
             focus: FocusRule::ResultsWindow,
@@ -247,6 +249,9 @@ pub fn by_exe(exe: &str, on: Switches) -> Option<FileManager> {
 pub enum FocusOn {
     /// The list of files: Space, the arrows and clicks act here.
     Items,
+    /// The list of files of an app whose selection is only read by borrowing the clipboard
+    /// (Everything 1.4): Space acts here, the arrows and clicks don't.
+    ItemsSpaceOnly,
     /// A box the user types in (rename, address bar, search): Space is a space, and Esc
     /// cancels the edit.
     TextBox,
@@ -262,9 +267,14 @@ const ITEMS_VIEW_CLASSES: &[&str] = &["DirectUIHWND", "SysListView32", "SHELLDLL
 /// The rename box (and the Win10 address bar, and Everything's search box).
 const TEXT_BOX_CLASS: &str = "Edit";
 
+/// Everything 1.4's result list. 1.4 has no hidden result-list window (1.5 added it), so the
+/// focused window's class is the only sign the focus is in its results.
+const EVERYTHING_14_RESULTS_CLASS: &str = "SysListView32";
+
 /// Where the focus is in `m`'s window. `focus_class` is the focused window's class; `cue`
 /// is asked only for apps that need a second look: whether Everything's hidden result-list
-/// window is there, or whether a copy-path app shows a text caret.
+/// window is there (1.5; 1.4 goes by the focused class), or whether a copy-path app shows a
+/// text caret.
 pub fn focus_on(m: FileManager, focus_class: &str, cue: impl FnOnce() -> bool) -> FocusOn {
     match spec(m).focus {
         FocusRule::ItemsViewClass if ITEMS_VIEW_CLASSES.contains(&focus_class) => FocusOn::Items,
@@ -273,6 +283,8 @@ pub fn focus_on(m: FileManager, focus_class: &str, cue: impl FnOnce() -> bool) -
         FocusRule::ResultsWindow => {
             if cue() {
                 FocusOn::Items
+            } else if focus_class == EVERYTHING_14_RESULTS_CLASS {
+                FocusOn::ItemsSpaceOnly
             } else {
                 FocusOn::Other
             }

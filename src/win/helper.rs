@@ -205,6 +205,19 @@ pub fn run() {
     unsafe {
         let hinst: HINSTANCE = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
         create_pin_window(hinst);
+        // Foreground changes, to say once when a switched-on file manager runs as
+        // administrator (the keyboard hook never hears from it then). Out of context, so it
+        // runs on this thread's message loop and loads nothing into other processes.
+        let _foreground = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(foreground_changed),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        check_elevated(GetForegroundWindow());
         let _hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), hinst, 0) {
             Ok(h) => {
                 debug::emit(|| DebugEvent::HookInstalled);
@@ -226,6 +239,24 @@ pub fn run() {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+    }
+}
+
+extern "system" fn foreground_changed(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
+    check_elevated(hwnd);
+}
+
+/// Tells the worker if `fg` is a switched-on file manager (not Explorer and the rest, which
+/// are part of Windows) running as administrator. The worker says so once per Helper run.
+fn check_elevated(fg: HWND) {
+    if fg.0.is_null() {
+        return;
+    }
+    let manager = file_managers::manager(fg, &file_managers::class_of(fg));
+    if let Some(m) = manager.filter(|m| spec(*m).setting.is_some()) {
+        if file_managers::elevated_beyond_us(fg) {
+            post(Event::ElevatedApp(m));
         }
     }
 }
@@ -828,7 +859,7 @@ fn selection() -> Selection {
         match read {
             Read::Shell => shell_selection(focus),
             Read::FileDialog => dialog_selection(fg, focus),
-            Read::WindowText => file_managers::window_text_selection(fg),
+            Read::WindowText => file_managers::window_text_selection(fg, PIN_WINDOW.get().map(|&o| HWND(o as *mut _))),
             Read::CopyPathKeys => {
                 // The clipboard's owner must pump messages: the hook thread's window does.
                 let Some(&owner) = PIN_WINDOW.get() else { return Selection::Unknown };

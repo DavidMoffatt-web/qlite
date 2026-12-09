@@ -4,6 +4,8 @@
 //! sets the user's clipboard aside, presses the app's copy-path keys (Ctrl+Shift+C in both),
 //! reads the path the app puts on the clipboard, and puts the user's clipboard back. Only
 //! Space reads it, never the arrows or clicks, so the clipboard is borrowed once per preview.
+//! Everything 1.4 is read the same way, through its own "copy full name" command
+//! ([`selection_by`]).
 
 use std::time::{Duration, Instant};
 
@@ -150,6 +152,11 @@ unsafe fn press_copy_path() {
 /// The file selected in the app. `owner` is a window on a thread that runs a message
 /// loop: the clipboard's owner gets messages when someone else empties it.
 pub fn selection(owner: HWND) -> Selection {
+    selection_by(owner, || unsafe { press_copy_path() })
+}
+
+/// The file selected in the app, with `copy` making the app put its path on the clipboard.
+pub fn selection_by(owner: HWND, copy: impl FnOnce()) -> Selection {
     unsafe {
         if !open(owner) {
             return Selection::Unknown;
@@ -159,7 +166,7 @@ pub fn selection(owner: HWND) -> Selection {
         let _ = CloseClipboard();
         let before = GetClipboardSequenceNumber();
 
-        press_copy_path();
+        copy();
         let start = Instant::now();
         while GetClipboardSequenceNumber() == before && start.elapsed() < Duration::from_millis(400) {
             std::thread::sleep(Duration::from_millis(5));

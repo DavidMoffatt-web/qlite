@@ -183,7 +183,8 @@ pub fn hook_check(key: Key, mods: Modifiers, focus: Focus) -> HookCheck {
         (Key::Escape, _) => HookCheck::Wanted,
         (Key::Space | Key::Arrow | Key::Click, FocusOn::TextBox | FocusOn::Other) => HookCheck::NotItemsView,
         (Key::Arrow | Key::Click, FocusOn::Items) if !spec(manager).follows_selection => HookCheck::NotItemsView,
-        (Key::Space | Key::Arrow | Key::Click, FocusOn::Items) => HookCheck::Wanted,
+        (Key::Arrow | Key::Click, FocusOn::ItemsSpaceOnly) => HookCheck::NotItemsView,
+        (Key::Space, FocusOn::ItemsSpaceOnly) | (Key::Space | Key::Arrow | Key::Click, FocusOn::Items) => HookCheck::Wanted,
     }
 }
 
@@ -236,6 +237,9 @@ pub enum Event {
     Tray(TrayCommand),
     /// QuickLook was found running when the Helper started.
     QuickLookRunning,
+    /// A switched-on file manager came to the front running as administrator, which the
+    /// (unelevated) Helper can't read or send keys to: Windows drops them without a word.
+    ElevatedApp(FileManager),
     /// The live Preview was pinned: it keeps its file and no longer follows the selection.
     /// The next Space opens a fresh Preview.
     PreviewPinned,
@@ -304,6 +308,19 @@ pub fn experimental_notice(apps: &[&str]) -> String {
             [] => String::new(),
         }
     )
+}
+
+/// The notice when a file manager qlite previews from runs as administrator.
+pub fn elevated_notice(m: FileManager) -> String {
+    let name = spec(m).name;
+    let how = match m {
+        FileManager::Everything => {
+            "Run Everything normally, not as administrator. To index your drives, install the Everything \
+             Service (Tools > Options > General)."
+        }
+        _ => "Run it normally, not as administrator.",
+    };
+    format!("{name} is running as administrator, so qlite can't preview from it. {how}")
 }
 
 /// The notice for a refused pin.
@@ -521,6 +538,7 @@ impl Helper {
                 self.settling = None;
                 vec![Action::Adopt]
             }
+            Event::ElevatedApp(m) => self.notice_once(elevated_notice(m)),
             Event::PinRefused => vec![Action::Notice(PIN_LIMIT_NOTICE.to_string())],
             Event::SaveSetting(change) => match change {
                 Change::View(key, mode) => {

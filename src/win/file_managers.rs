@@ -9,9 +9,12 @@ use qlite::helper::{Focus, Selection};
 use windows::{
     core::{PCWSTR, PWSTR},
     Win32::{
-        Foundation::{CloseHandle, HWND},
+        Foundation::{CloseHandle, HWND, LPARAM, WPARAM},
         System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
-        UI::WindowsAndMessaging::{FindWindowExW, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId},
+        UI::WindowsAndMessaging::{
+            FindWindowExW, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, SendMessageTimeoutW, SMTO_ABORTIFHUNG,
+            WM_COMMAND,
+        },
     },
 };
 
@@ -27,6 +30,10 @@ static EXE_CACHE: AtomicU64 = AtomicU64::new(0);
 /// A hidden child window Everything keeps while its result list has the keyboard focus. Its
 /// text is the focused result's full path.
 const EVERYTHING_RESULTS: &str = "EVERYTHING_RESULT_LIST_FOCUS";
+
+/// Everything's "Copy Full Name to Clipboard" command (File menu), the way QuickLook reads
+/// Everything 1.4, which has no hidden result-list window.
+const EVERYTHING_COPY_FULL_NAME: usize = 41007;
 
 pub fn enable(on: Switches) {
     SWITCHES.store(on.bits(), Ordering::Relaxed);
@@ -67,6 +74,46 @@ fn by_process(hwnd: HWND, on: Switches) -> Option<FileManager> {
     found
 }
 
+/// Whether the process that owns `hwnd` runs elevated while this one doesn't. Windows then
+/// keeps this process's keys, messages and window reads from it without a word (UIPI), so
+/// qlite can't preview from it. A process that opens but whose token doesn't is taken as
+/// elevated: that is what a higher integrity level looks like from here.
+pub fn elevated_beyond_us(hwnd: HWND) -> bool {
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
+        System::Threading::OpenProcessToken,
+    };
+    if super::trust::elevated() {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token).is_ok();
+        let _ = CloseHandle(process);
+        if !opened {
+            return true;
+        }
+        let mut info = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let got = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(std::ptr::from_mut(&mut info).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        );
+        let _ = CloseHandle(token);
+        got.is_ok() && info.TokenIsElevated != 0
+    }
+}
+
 fn image_name(pid: u32) -> Option<String> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -97,11 +144,16 @@ fn everything_results(everything: HWND) -> Option<HWND> {
     unsafe { FindWindowExW(everything, None, PCWSTR(class.as_ptr()), PCWSTR::null()) }.ok().filter(|h| !h.0.is_null())
 }
 
-/// The selection in a window whose hidden child holds the focused item's path (Everything).
-/// No clipboard, no COM.
-pub fn window_text_selection(fg: HWND) -> Selection {
+/// The selection in a window whose hidden child holds the focused item's path (Everything
+/// 1.5): no clipboard, no COM. Everything 1.4 has no such window, so it is asked to copy
+/// the selected path, and the clipboard is put back after (Space only: see
+/// [`qlite::file_managers::FocusOn::ItemsSpaceOnly`]). `owner` is the clipboard owner for that.
+pub fn window_text_selection(fg: HWND, owner: Option<HWND>) -> Selection {
     let Some(results) = everything_results(fg) else {
-        return Selection::Unknown;
+        let Some(owner) = owner else { return Selection::Unknown };
+        return copy_path::selection_by(owner, || unsafe {
+            SendMessageTimeoutW(fg, WM_COMMAND, WPARAM(EVERYTHING_COPY_FULL_NAME), LPARAM(0), SMTO_ABORTIFHUNG, 300, None);
+        });
     };
     let mut buf = vec![0u16; 32_768];
     let n = unsafe { GetWindowTextW(results, &mut buf) }.max(0) as usize;
