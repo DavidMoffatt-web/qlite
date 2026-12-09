@@ -72,6 +72,35 @@ fn be32(b: &[u8]) -> u32 {
     u32::from_be_bytes([b[0], b[1], b[2], b[3]])
 }
 
+/// The longest side a document (or one of its layers) can have.
+fn side_limit(big: bool) -> u32 {
+    if big {
+        300_000
+    } else {
+        30_000
+    }
+}
+
+/// The most bytes PackBits can take for a row of `n` bytes: a count byte per 128 literal
+/// bytes at worst, with some slack for writers that pad.
+fn packed_limit(n: usize) -> usize {
+    n + n.div_ceil(128) + 16
+}
+
+/// Reads one packed row of `len` bytes into `packed` and unpacks it into `row`. A row
+/// claiming more than PackBits could need is read only that far and the rest skipped, so a
+/// damaged length can't ask for gigabytes.
+fn read_packed_row<R: Read + Seek>(r: &mut R, len: usize, packed: &mut Vec<u8>, row: &mut [u8]) -> Result<(), String> {
+    let keep = len.min(packed_limit(row.len()));
+    packed.resize(keep, 0);
+    r.read_exact(packed).map_err(|_| bad())?;
+    if len > keep {
+        r.seek(SeekFrom::Current((len - keep) as i64)).map_err(|_| bad())?;
+    }
+    unpack_bits(packed, row);
+    Ok(())
+}
+
 fn read_exact_at<R: Read + Seek>(r: &mut R, at: u64, buf: &mut [u8]) -> Result<(), String> {
     r.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
     r.read_exact(buf).map_err(|_| bad())
@@ -96,7 +125,7 @@ impl Psd {
         let channels = be16(&h[12..]);
         let (height, width) = (be32(&h[14..]), be32(&h[18..]));
         let (depth, mode) = (be16(&h[22..]), be16(&h[24..]));
-        let limit = if big { 300_000 } else { 30_000 };
+        let limit = side_limit(big);
         if channels == 0 || channels > 56 || width == 0 || height == 0 || width > limit || height > limit {
             return Err(bad());
         }
@@ -133,7 +162,7 @@ impl Psd {
         let layers_at = at + if big { 8 } else { 4 };
         if big {
             read_exact_at(r, at, &mut len)?;
-            at += 8 + u64::from_be_bytes(len);
+            at = at.saturating_add(8).saturating_add(u64::from_be_bytes(len));
         } else {
             read_exact_at(r, at, &mut len[..4])?;
             at += 4 + be32(&len) as u64;
@@ -159,11 +188,12 @@ impl Psd {
         let (starts, lengths): (Vec<u64>, Option<Vec<u32>>) = match compression {
             0 => ((0..used).map(|ch| self.data_at + 2 + (ch * h * row_bytes) as u64).collect(), None),
             1 => {
+                // The table lists every channel's rows; only the colour channels' are read.
                 let width = if self.big { 4 } else { 2 };
-                let mut table = vec![0u8; channels * h * width];
+                let mut table = vec![0u8; used * h * width];
                 read_exact_at(r, self.data_at + 2, &mut table)?;
                 let lens: Vec<u32> = table.chunks_exact(width).map(|b| if width == 4 { be32(b) } else { be16(b) as u32 }).collect();
-                let mut at = self.data_at + 2 + table.len() as u64;
+                let mut at = self.data_at + 2 + (channels * h * width) as u64;
                 let mut starts = Vec::with_capacity(used);
                 for ch in 0..used {
                     starts.push(at);
@@ -194,11 +224,7 @@ impl Psd {
             for y in 0..h {
                 match &lengths {
                     None => r.read_exact(&mut row).map_err(|_| bad())?,
-                    Some(lens) => {
-                        packed.resize(lens[ch * h + y] as usize, 0);
-                        r.read_exact(&mut packed).map_err(|_| bad())?;
-                        unpack_bits(&packed, &mut row);
-                    }
+                    Some(lens) => read_packed_row(r, lens[ch * h + y] as usize, &mut packed, &mut row)?,
                 }
                 self.to_bytes(&row, &mut values);
                 for (k, &plane) in fed.iter().enumerate() {
@@ -306,7 +332,7 @@ impl Psd {
         if info_len < 2 {
             return Ok(None);
         }
-        let info_end = self.layers_at + len_size as u64 + info_len;
+        let info_end = (self.layers_at + len_size as u64).saturating_add(info_len);
         let mut at = self.layers_at + len_size as u64;
         read_exact_at(r, at, &mut b[..2])?;
         let count = (be16(&b) as i16).unsigned_abs() as usize;
@@ -343,7 +369,7 @@ impl Psd {
             } else {
                 0
             };
-            at += 16 + extra;
+            at = at.saturating_add(16 + extra);
             layers.push(Layer { top: rect[0], left: rect[1], bottom: rect[2], right: rect[3], channels, opacity, visible: flags & 2 == 0, section });
         }
         hide_inside_hidden_groups(&mut layers);
@@ -354,22 +380,36 @@ impl Psd {
         let mut drew = false;
         for layer in &layers {
             let data_at = at;
-            at += layer.channels.iter().map(|c| c.1).sum::<u64>();
+            at = layer.channels.iter().fold(at, |a, c| a.saturating_add(c.1));
             if at > info_end {
                 return Err(bad());
             }
-            let (lw, lh) = ((layer.right - layer.left).max(0) as usize, (layer.bottom - layer.top).max(0) as usize);
+            // Corners are checked in 64 bits: a layer wider or taller than a document can be
+            // is damaged, and is skipped rather than given buffers its size.
+            let limit = side_limit(self.big) as i64;
+            let (lw, lh) = ((layer.right as i64 - layer.left as i64).max(0), (layer.bottom as i64 - layer.top as i64).max(0));
+            if lw > limit || lh > limit {
+                continue;
+            }
+            let (lw, lh) = (lw as usize, lh as usize);
             if !layer.visible || layer.opacity == 0 || lw == 0 || lh == 0 || !colours.iter().all(|id| layer.channels.iter().any(|c| c.0 == *id)) {
                 continue;
             }
             let geo = Geometry { lw, lh, left: layer.left, top: layer.top, w, h, tw, th };
             let mut planes: Vec<(i16, Plane)> = Vec::new();
             let mut ch_at = data_at;
+            let mut damaged = false;
             for &(id, len) in &layer.channels {
                 if colours.contains(&id) || id == -1 {
-                    planes.push((id, self.layer_plane(r, ch_at, len, &geo)?));
+                    match self.layer_plane(r, ch_at, len, &geo)? {
+                        Some(plane) => planes.push((id, plane)),
+                        None => damaged = true,
+                    }
                 }
-                ch_at += len;
+                ch_at = ch_at.saturating_add(len);
+            }
+            if damaged {
+                continue;
             }
             let plane = |id: i16| planes.iter().find(|p| p.0 == id).map(|p| &p.1);
             let Some(first) = plane(0) else { continue };
@@ -403,7 +443,9 @@ impl Psd {
 
     /// One layer channel (its compression field at `at`, `len` bytes in all) averaged down
     /// to the part of the target the layer covers.
-    fn layer_plane<R: Read + Seek>(&self, r: &mut R, at: u64, len: u64, g: &Geometry) -> Result<Plane, String> {
+    /// `None` if the channel's length can't be right for the layer's size (the layer is
+    /// skipped).
+    fn layer_plane<R: Read + Seek>(&self, r: &mut R, at: u64, len: u64, g: &Geometry) -> Result<Option<Plane>, String> {
         let mut c = [0u8; 2];
         read_exact_at(r, at, &mut c)?;
         let (lw, lh) = (g.lw, g.lh);
@@ -417,16 +459,16 @@ impl Psd {
                 let mut y = 0;
                 let mut packed = Vec::new();
                 Box::new(move |r: &mut R, row: &mut [u8]| {
-                    packed.resize(*lens.get(y).ok_or_else(bad)?, 0);
+                    let len = *lens.get(y).ok_or_else(bad)?;
                     y += 1;
-                    r.read_exact(&mut packed).map_err(|_| bad())?;
-                    unpack_bits(&packed, row);
-                    Ok(())
+                    read_packed_row(r, len, &mut packed, row)
                 })
             }
             kind @ (2 | 3) => {
-                if lw * lh > 256 * 1024 * 1024 {
-                    return Err(bad());
+                // Deflate never grows data by more than a few bytes per 16 KB block.
+                let zipped_limit = (lw * lh) as u64 + (lw * lh / 1024) as u64 + 1024;
+                if lw * lh > 256 * 1024 * 1024 || len.saturating_sub(2) > zipped_limit {
+                    return Ok(None);
                 }
                 let mut zipped = vec![0u8; len.saturating_sub(2) as usize];
                 r.read_exact(&mut zipped).map_err(|_| bad())?;
@@ -477,7 +519,7 @@ impl Psd {
         }
         let data = sums.iter().zip(&counts).map(|(s, n)| if *n == 0 { 0 } else { ((s + n / 2) / n) as u8 }).collect();
         let seen = counts.iter().map(|n| *n > 0).collect();
-        Ok(Plane { x0, y0, w: pw, h: ph, data, seen })
+        Ok(Some(Plane { x0, y0, w: pw, h: ph, data, seen }))
     }
 }
 

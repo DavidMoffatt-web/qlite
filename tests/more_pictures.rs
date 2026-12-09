@@ -571,3 +571,61 @@ fn layers_inside_a_hidden_group_stay_hidden() {
     let shown = psd_with_sections(2, 1, &[grey, end, red, group(true)]);
     assert_eq!(rgb_at(&psd::decode_bytes(&shown, sz(10, 10)).unwrap(), 0, 0), [255, 0, 0]);
 }
+
+/// A PSB (large document format) 4 x 1 RGB picture, PackBits, with each row's stated
+/// length taken from `lens` and `data` after the table.
+fn psb_file(lens: [u32; 3], data: &[u8]) -> Vec<u8> {
+    let mut b = b"8BPS\0\x02\0\0\0\0\0\0".to_vec();
+    b.extend(3u16.to_be_bytes());
+    b.extend(1u32.to_be_bytes());
+    b.extend(4u32.to_be_bytes());
+    b.extend(8u16.to_be_bytes());
+    b.extend(3u16.to_be_bytes());
+    b.extend([0; 8]); // colour mode data, image resources
+    b.extend([0; 8]); // layers (PSB: an 8-byte length)
+    b.extend(1u16.to_be_bytes());
+    for l in lens {
+        b.extend(l.to_be_bytes());
+    }
+    b.extend(data);
+    b
+}
+
+#[test]
+fn a_psb_row_claiming_gigabytes_is_damaged_not_allocated() {
+    let row = [0xFDu8, 7]; // -3: repeat 4 times
+    let good = psb_file([2, 2, 2], &[row, row, row].concat());
+    assert_eq!(rgb_at(&psd::decode_bytes(&good, sz(10, 10)).unwrap(), 0, 0), [7, 7, 7]);
+    // 4 GB stated for the first row: read only as far as PackBits could need, then the rest
+    // of the stated length runs past the end of the file.
+    let huge = psb_file([0xFFFF_FFF0, 2, 2], &[row, row, row].concat());
+    assert!(psd::decode_bytes(&huge, sz(10, 10)).is_err());
+}
+
+#[test]
+fn padded_packbits_rows_still_read_and_only_colour_rows_are_used() {
+    // RGB plus a transparency channel; the red row is padded with 100 junk bytes past its run.
+    let mut red = vec![0xFDu8, 200];
+    red.extend([0x55; 100]);
+    let (g, b, a) = ([0xFDu8, 100], [0xFDu8, 50], [0xFDu8, 0]);
+    let mut data = Vec::new();
+    for l in [red.len(), 2, 2, 2] {
+        data.extend((l as u16).to_be_bytes());
+    }
+    for r in [&red[..], &g, &b, &a] {
+        data.extend(r);
+    }
+    let file = psd_file(4, 4, 1, 8, 3, &[], 1, &data);
+    let pic = psd::decode_bytes(&file, sz(10, 10)).unwrap();
+    assert_eq!(rgb_at(&pic, 3, 0), [200, 100, 50]);
+}
+
+#[test]
+fn a_layer_with_impossible_corners_is_skipped_and_the_rest_drawn() {
+    let red = ([0, 0, 1, 2], 255, true, vec![vec![255; 2], vec![0; 2], vec![0; 2]]);
+    // Corners 4 billion pixels apart: more than any document, and past i32 when subtracted.
+    let wild = ([-2_000_000_000, -2_000_000_000, 2_000_000_000, 2_000_000_000], 255, true, vec![vec![0; 2], vec![255; 2], vec![0; 2]]);
+    let tall = ([0, 0, 40_000, 2], 255, true, vec![vec![0; 2], vec![0; 2], vec![255; 2]]);
+    let file = psd_with_layers(2, 1, &[red, wild, tall]);
+    assert_eq!(rgb_at(&psd::decode_bytes(&file, sz(10, 10)).unwrap(), 0, 0), [255, 0, 0]);
+}
