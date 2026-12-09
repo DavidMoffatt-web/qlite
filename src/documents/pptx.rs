@@ -32,6 +32,11 @@ use super::{
     Align, Brush, Color, Dash, Document, Format, Frame, Item, Measure, OpenContext, Pen, Rect, Seg, Size, Vector,
 };
 
+mod odp;
+
+/// OpenDocument presentations, drawn by this module's renderer.
+pub use odp::FORMAT as ODP;
+
 pub const EXTENSIONS: &[&str] = &["pptx", "pptm", "ppsx", "ppsm", "potx", "potm"];
 
 pub const FORMAT: Format = Format { name: "pptx", extensions: EXTENSIONS, folders: false, open };

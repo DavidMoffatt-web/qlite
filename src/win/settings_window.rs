@@ -60,7 +60,9 @@ const ID_KEYRESET: i32 = 111;
 const ID_THEME: i32 = 120; // .. +3
 const ID_VIEW: i32 = 130; // .. +4
 const ID_STARTUP: i32 = 140;
-const ID_TYPE: i32 = 200; // .. +30
+// The type checkboxes have a range of their own, roomy enough for types still to come.
+const ID_TYPE: i32 = 300; // .. ID_TYPE_END
+const ID_TYPE_END: i32 = 360;
 const ID_ALL: i32 = 230;
 const ID_NONE: i32 = 231;
 const ID_AUTOPLAY: i32 = 232;
@@ -103,7 +105,7 @@ const WM_UPDATE_STATUS: u32 = WM_APP + 2;
 const WM_UPDATED: u32 = WM_APP + 3;
 
 /// What each `[types]` name is called here, in the order shown (two columns, across).
-const TYPE_LABELS: [(&str, &str); 26] = [
+const TYPE_LABELS: [(&str, &str); 31] = [
     ("pdf", "PDF"),
     ("docx", "Word (docx)"),
     ("sheet", "Spreadsheets (xlsx, xls, ods)"),
@@ -112,20 +114,25 @@ const TYPE_LABELS: [(&str, &str); 26] = [
     ("rtf", "Rich text (rtf)"),
     ("text", "Text, logs, code, JSON, XML"),
     ("odt", "OpenDocument text"),
+    ("epub", "E-books (epub)"),
+    ("ipynb", "Jupyter notebooks"),
     ("markdown", "Markdown, formatted"),
     ("pptx", "PowerPoint (pptx)"),
     ("image", "Pictures, incl. HEIC, AVIF, icons"),
     ("ppt", "PowerPoint 97-2003"),
+    ("odp", "OpenDocument slides"),
     ("raw", "Camera RAW (cr2, nef, arw, dng)"),
     ("psd", "Photoshop (psd, psb)"),
     ("svg", "SVG drawings"),
     ("mail", "Emails (msg, eml)"),
-    ("zip", "Archives (zip, 7z, rar, tar)"),
+    ("zip", "Archives (zip, 7z, rar, tar, iso)"),
     ("ics", "Calendar invites"),
     ("vcf", "Contact cards"),
+    ("sqlite", "SQLite databases"),
     ("font", "Fonts (ttf, otf, woff)"),
     ("program", "Programs (exe, dll, msi)"),
     ("certificate", "Certificates (cer, pem, pfx)"),
+    ("torrent", "Torrents"),
     ("audio", "Audio (mp3, m4a, flac, wav)"),
     ("video", "Video (mp4, mov, mkv, wmv)"),
     ("folder", "Folders"),
@@ -487,14 +494,15 @@ unsafe fn build(hinst: HINSTANCE) {
     note(general, -1, "F, or the Fill / Fit button in a Preview, also changes these.", (22, 322, 420, 20));
     check(general, ID_STARTUP, "Start qlite with Windows", (10, 360, 300, 22));
 
-    // File types.
+    // File types. Rows of 22 px keep the buttons and the autoplay box on the page with 16 rows.
+    const ROW: i32 = 22;
     label(types, "Untick a type to leave it alone: Space on that kind of file then does nothing.", (10, 8, 450, 20));
-    debug_assert!(ID_TYPE + TYPE_LABELS.len() as i32 <= ID_ALL, "room for every type's checkbox id");
+    debug_assert!(ID_TYPE + TYPE_LABELS.len() as i32 <= ID_TYPE_END, "room for every type's checkbox id");
     for (i, (_, name)) in TYPE_LABELS.iter().enumerate() {
         let (col, row) = (i as i32 % 2, i as i32 / 2);
-        check(types, ID_TYPE + i as i32, name, (14 + col * 226, 36 + row * 24, 220, 22));
+        check(types, ID_TYPE + i as i32, name, (14 + col * 226, 36 + row * ROW, 220, 20));
     }
-    let below = 36 + (TYPE_LABELS.len() as i32 + 1) / 2 * 24 + 8;
+    let below = 36 + (TYPE_LABELS.len() as i32 + 1) / 2 * ROW + 8;
     button(types, ID_ALL, "Tick all", (14, below, 96, 28));
     button(types, ID_NONE, "Untick all", (118, below, 96, 28));
     check(types, ID_AUTOPLAY, "Start audio and video playing as soon as they open", (14, below + 38, 440, 22));

@@ -20,7 +20,7 @@ use crate::hotkey::Hotkey;
 
 /// File types that can be switched off, by format name (see `documents::formats`), plus
 /// `other` for everything that would get a File card.
-pub const TYPES: &[&str] = &["pdf", "sheet", "csv", "text", "markdown", "svg", "image", "raw", "psd", "docx", "doc", "rtf", "odt", "pptx", "ppt", "mail", "zip", "ics", "vcf", "font", "program", "certificate", "audio", "video", "folder", "other"];
+pub const TYPES: &[&str] = &["pdf", "sheet", "csv", "text", "markdown", "svg", "image", "raw", "psd", "docx", "doc", "rtf", "odt", "epub", "ipynb", "pptx", "odp", "ppt", "mail", "zip", "ics", "vcf", "sqlite", "font", "program", "certificate", "torrent", "audio", "video", "folder", "other"];
 
 /// Documents with a Fill/Fit toggle, by [view key](crate::documents::Document::view_key), and
 /// how each opens until the user picks.
@@ -38,7 +38,7 @@ pub const DEFAULT_FILE: &str = r#"# qlite settings. Settings in the tray menu ed
 pdf = true
 sheet = true    # xlsx, xlsm, xlsb, xls, ods
 csv = true      # csv, tsv
-text = true     # txt, log, code and other plain text; JSON and XML are coloured. Also any
+text = true     # txt, log, code and other plain text; code, JSON and XML are coloured. Also any
                 # type not listed here whose start looks like text (README, .bashrc)
 markdown = true # .md formatted; false shows it as plain text
 svg = true      # SVG drawings drawn as pictures; false shows them as XML text
@@ -49,18 +49,23 @@ docx = true
 doc = true      # Word 97-2003
 rtf = true
 odt = true      # OpenDocument text (.odt, .ott); .ods opens as a sheet
+epub = true     # e-books: the chapters as one scrolling page; DRM-protected books can't be shown
+ipynb = true    # Jupyter notebooks: cells, coloured code and saved outputs; nothing is run
 pptx = true
+odp = true      # OpenDocument presentations (.odp, .otp), drawn like PowerPoint slides
 ppt = true      # PowerPoint 97-2003: the text of each slide
 mail = true     # Outlook msg and eml emails, with their attachments
-zip = true      # archives: zip, 7z, rar, tar, gz, xz, bz2, and zip-based packages (jar, apk,
+zip = true      # archives: zip, 7z, rar, tar, gz, xz, bz2, iso, and zip-based packages (jar, apk,
                 # nupkg, vsix, whl, cbz, msix...): the list of files inside; nothing is extracted
 ics = true      # calendar events and meeting invitations
 vcf = true      # contact cards
+sqlite = true   # SQLite databases (sqlite, db...): the tables and their first rows, read-only
 font = true     # ttf, otf, ttc, woff, woff2: names, licence and samples in the font
 program = true  # exe, dll, msi...: version, maker and signer; never run or installed
 certificate = true # cer, crt, pem, p7b, pfx: who it is for, dates, thumbprints
-audio = true    # mp3, m4a, aac, wav, wma, flac, played by Windows
-video = true    # mp4, m4v, mov, wmv, avi, mkv, webm, 3gp, played by Windows without the GPU
+torrent = true  # .torrent: name, size, info hash, trackers and files; nothing is downloaded
+audio = true    # mp3, m4a, aac, wav, wma, flac, ogg, opus, aiff, played by Windows
+video = true    # mp4, mov, wmv, avi, mkv, webm, mpg, ts, flv..., played by Windows without the GPU
 folder = true
 other = true    # anything else, shown as a File card (as text if it looks like text)
 

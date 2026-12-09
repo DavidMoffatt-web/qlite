@@ -26,8 +26,11 @@ use super::{
     Steps, TextStyle, Vector, Viewport,
 };
 
-pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "m4a", "aac", "wav", "wma", "flac"];
-pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm", "3gp"];
+pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "m4a", "aac", "wav", "wma", "flac", "ogg", "oga", "opus", "aiff", "aif", "aifc"];
+/// `.ts` is TypeScript to the text format, which hands a file that is really an MPEG
+/// transport stream on to [`open_transport_stream`].
+pub const VIDEO_EXTENSIONS: &[&str] =
+    &["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm", "3gp", "ogv", "mpg", "mpeg", "m2ts", "mts", "m2t", "flv"];
 
 pub const AUDIO: Format = Format { name: "audio", extensions: AUDIO_EXTENSIONS, folders: false, open: open_audio };
 pub const VIDEO: Format = Format { name: "video", extensions: VIDEO_EXTENSIONS, folders: false, open: open_video };
@@ -79,8 +82,39 @@ pub enum PlayKey {
     Forward,
 }
 
+/// Where Windows gets the decoder for a type it doesn't play out of the box, to add to the
+/// reason a file of that type won't play.
+fn decoder_hint(path: &Path) -> Option<&'static str> {
+    let ext = super::extension(path);
+    Some(match ext.as_str() {
+        "ogg" | "oga" | "ogv" | "opus" => "Ogg and Opus play once the free Web Media Extensions from the Microsoft Store are installed",
+        "mpg" | "mpeg" | "m2ts" | "mts" | "m2t" | "ts" => "MPEG-2 video plays once the MPEG-2 Video Extension from the Microsoft Store is installed",
+        "flv" => "Windows has no player for Flash video",
+        _ => return None,
+    })
+}
+
+/// Opens `path` with Windows' player, adding where to get a missing decoder to a failure.
+fn open_engine(path: &Path) -> Result<Box<dyn Engine>, String> {
+    (super::platform::get().open_media)(path).map_err(|reason| match decoder_hint(path) {
+        Some(hint) => format!("{reason}. {hint}."),
+        None => reason,
+    })
+}
+
+/// True if `b`, a file's start, is an MPEG transport stream: a sync byte every 188 bytes
+/// (or every 192, for the timecoded packets of .m2ts).
+pub fn is_transport_stream(b: &[u8]) -> bool {
+    [(188usize, 0usize), (192, 4)].iter().any(|&(step, at)| b.len() >= at + step * 4 && (0..4).all(|i| b[at + i * step] == 0x47))
+}
+
+/// A `.ts` file that [`is_transport_stream`] says is video, not TypeScript.
+pub fn open_transport_stream(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+    open_video(path, ctx)
+}
+
 fn open_audio(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let engine = (super::platform::get().open_media)(path)?;
+    let engine = open_engine(path)?;
     // Tags hold the cover; they are at the start of an MP3 or FLAC and anywhere in an M4A.
     let cover = std::fs::File::open(path)
         .ok()
@@ -90,7 +124,7 @@ fn open_audio(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, Strin
 }
 
 fn open_video(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let engine = (super::platform::get().open_media)(path)?;
+    let engine = open_engine(path)?;
     Ok(document(engine, file_name(path), true, None, ctx.autoplay))
 }
 

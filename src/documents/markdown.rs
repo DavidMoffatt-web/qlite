@@ -70,7 +70,7 @@ impl PictureSource for LocalPictures {
     }
 }
 
-fn read_picture(path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn read_picture(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
     let f = std::fs::File::open(path).ok()?;
     if f.metadata().ok()?.len() > MAX_PICTURE {

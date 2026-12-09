@@ -37,6 +37,7 @@ pub mod contact;
 pub mod csv;
 pub mod doc;
 pub mod drawing;
+pub mod epub;
 pub mod docx;
 pub mod file_card;
 pub mod flow;
@@ -45,8 +46,10 @@ pub mod font;
 pub mod grid;
 pub mod icon;
 pub mod image;
+pub mod json;
 pub mod listing;
 pub mod mail;
+pub mod notebook;
 pub mod markdown;
 pub mod media;
 pub mod odt;
@@ -66,11 +69,13 @@ pub mod rtf;
 pub mod row_index;
 pub mod select;
 pub mod sheet;
+pub mod sqlite;
 pub mod svg;
 pub mod syntax;
 pub mod text;
 pub mod theme;
 pub mod toggle;
+pub mod torrent;
 pub mod vtext;
 pub mod webp;
 pub mod wrap;
@@ -91,14 +96,19 @@ static FORMATS: &[Format] = &[
     doc::FORMAT,
     rtf::FORMAT,
     odt::FORMAT,
+    epub::FORMAT,
+    notebook::FORMAT,
     pptx::FORMAT,
+    pptx::ODP,
     ppt::FORMAT,
     mail::FORMAT,
     archive::FORMAT,
     calendar::FORMAT,
     contact::FORMAT,
+    sqlite::FORMAT,
     font::FORMAT,
     cert::FORMAT,
+    torrent::FORMAT,
     program::FORMAT,
     media::AUDIO,
     media::VIDEO,
@@ -424,7 +434,22 @@ pub fn embeddable(name: &Path) -> Result<&'static Format, String> {
 pub fn open(path: &Path, ctx: &OpenContext) -> Box<dyn Document> {
     match format_for(path) {
         Some(f) => (f.open)(path, ctx).unwrap_or_else(|reason| file_card::open(path, Some(&reason))),
-        None if ctx.sniff_text && sniffs_as_text(path) => (text::FORMAT.open)(path, ctx).unwrap_or_else(|reason| file_card::open(path, Some(&reason))),
-        None => file_card::open(path, None),
+        None => unclaimed(path, ctx),
     }
+}
+
+/// What [`open`] shows for a file no format claims: text if its start looks like text, else
+/// the File card. Also for a file whose extension a format shares with unrelated files
+/// (`.db`, `.img`) when its first bytes aren't that format's.
+pub(crate) fn unclaimed(path: &Path, ctx: &OpenContext) -> Box<dyn Document> {
+    if ctx.sniff_text && sniffs_as_text(path) {
+        (text::FORMAT.open)(path, ctx).unwrap_or_else(|reason| file_card::open(path, Some(&reason)))
+    } else {
+        file_card::open(path, None)
+    }
+}
+
+/// True if `path`'s extension is `ext` (case ignored).
+pub(crate) fn has_extension(path: &Path, ext: &str) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(ext))
 }
