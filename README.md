@@ -4,7 +4,7 @@
 what's in it. Inspired by [QuickLook](https://github.com/QL-Win/QuickLook), built to stay light on
 shared hosts.
 
-<a href="https://apps.microsoft.com/detail/9N6T4GPWXMWF?mode=direct"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Get it from Microsoft"></a>
+<a href="https://apps.microsoft.com/detail/9N6T4GPWXMWF"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Get it from Microsoft"></a>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hero-dark.webp">
@@ -69,7 +69,7 @@ embedded objects show as a labelled box.
 
 ## Get started
 
-The easiest way is [qlite on the Microsoft Store](https://apps.microsoft.com/detail/9N6T4GPWXMWF?mode=direct).
+The easiest way is [qlite on the Microsoft Store](https://apps.microsoft.com/detail/9N6T4GPWXMWF).
 The Store copy is signed, starts with Windows and updates itself. It can lag a few days behind a new
 release while the Store checks it.
 
