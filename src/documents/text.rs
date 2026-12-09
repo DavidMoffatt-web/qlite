@@ -22,6 +22,9 @@ pub const EXTENSIONS: &[&str] = &[
     "rs", "c", "h", "cpp", "hpp", "cc", "cs", "java", "kt", "go", "py", "rb", "php", "pl", "lua", "sql", "sh",
     "bash", "ps1", "psm1", "psd1", "bat", "cmd", "vbs", "reg", "inf", "gitignore", "editorconfig", "diff",
     "patch", "srt", "nfo",
+    // More source code, coloured by `syntax::code`.
+    "cxx", "hxx", "hh", "ino", "cjs", "cts", "pyw", "pyi", "zsh", "less", "kts", "scala", "groovy", "gradle",
+    "swift", "dart", "pm", "vba", "bas", "xhtml", "vue", "svelte", "gitconfig",
     // JSON and XML kinds beyond the above, coloured by `syntax`.
     "jsonc", "geojson", "webmanifest", "ndjson", "xslt", "xaml", "csproj", "vbproj", "fsproj", "vcxproj",
     "props", "targets", "resx", "plist", "nuspec", "manifest",
@@ -100,7 +103,13 @@ impl Wrap {
 }
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    open_text(path, ctx).map(|d| Box::new(d) as Box<dyn Document>)
+    let doc = open_text(path, ctx)?;
+    // A .ts file is TypeScript or an MPEG transport stream: only the bytes can say.
+    if super::extension(path) == "ts" && doc.map.as_deref().is_some_and(super::media::is_transport_stream) {
+        drop(doc);
+        return super::media::open_transport_stream(path, ctx);
+    }
+    Ok(Box::new(doc))
 }
 
 /// Opens `path` as text, coloured and (if minified and small enough) reformatted by its
@@ -118,7 +127,9 @@ pub fn open_text(path: &Path, ctx: &OpenContext) -> Result<TextDocument, String>
 pub fn from_bytes(mut map: Option<FileBytes>, ext: &str) -> TextDocument {
     let syntax = Syntax::for_extension(ext);
     let (mut encoding, mut start) = Encoding::detect(map.as_deref().unwrap_or(&[]));
-    if let Some(pretty) = map.as_deref().and_then(|m| pretty(syntax, encoding, &m[start..])) {
+    // HTML is coloured like XML but never reformatted: its void tags aren't closed.
+    let html = syntax::HTML_EXTENSIONS.contains(&ext);
+    if let Some(pretty) = map.as_deref().filter(|_| !html).and_then(|m| pretty(syntax, encoding, &m[start..])) {
         map = Some(pretty);
         (encoding, start) = (Encoding::Utf8, 0);
     }
@@ -353,7 +364,7 @@ impl Document for TextDocument {
 
         let mut items = Vec::new();
         if let Some((mut at, mut skip)) = self.locate(top) {
-            let mut state = if self.syntax == Syntax::Xml { self.state_before(at) } else { State::Text };
+            let mut state = if self.syntax.carries_state() { self.state_before(at) } else { State::Text };
             let mut row = top;
             let len = self.bytes().len();
             while row <= last && at < len {

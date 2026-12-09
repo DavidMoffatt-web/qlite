@@ -90,7 +90,7 @@ fn eml(dir: &TempDir, name: &str, xlsx: Option<&Path>) -> PathBuf {
         ),
         "Content-Type: text/plain; name=\"notes.txt\"\r\nContent-Disposition: attachment; filename=\"notes.txt\"\r\n\r\nfirst note line\r\nsecond note line".to_string(),
         format!(
-            "Content-Type: application/x-iso9660-image\r\nContent-Disposition: attachment; filename=\"bundle.iso\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
+            "Content-Type: application/x-iso9660-image\r\nContent-Disposition: attachment; filename=\"bundle.vhdx\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
             b64(b"PK\x03\x04 not really")
         ),
         "Content-Type: message/rfc822\r\n\r\nFrom: Old Sender <old@example.com>\r\nSubject: Original thread\r\nContent-Type: text/plain\r\n\r\nquoted original text".to_string(),
@@ -122,7 +122,7 @@ fn first_view_is_header_and_body_only() {
     let mut doc = open(&path);
     let f = doc.view(&VP, &FixedMeasure);
     let t = all_text(&f);
-    for want in ["Q3 numbers", "Renée <renee@example.com>", "Dana <dana@example.com>, ops@example.com", "boss@example.com", "2025-03-04 09:15", "Hello Dana,", "Café numbers", "attached", "notes.txt", "bundle.iso", "Original thread"] {
+    for want in ["Q3 numbers", "Renée <renee@example.com>", "Dana <dana@example.com>, ops@example.com", "boss@example.com", "2025-03-04 09:15", "Hello Dana,", "Café numbers", "attached", "notes.txt", "bundle.vhdx", "Original thread"] {
         assert!(t.contains(want), "missing {want:?} in\n{t}");
     }
     for label in ["From", "To", "Cc", "Sent"] {
@@ -143,10 +143,10 @@ fn attachments_follow_as_the_view_comes_near() {
     let mut doc = open(&path);
     let t = read_through(doc.as_mut());
     assert!(t.contains("first note line") && t.contains("second note line"), "{t}");
-    assert!(t.contains("No preview for .iso files"), "{t}");
+    assert!(t.contains("No preview for .vhdx files"), "{t}");
     assert!(t.contains("Attached email"), "{t}");
     assert!(t.contains("quoted original text") && t.contains("Old Sender <old@example.com>"), "{t}");
-    assert!(t.contains("1 / 3  notes.txt") || t.contains("2 / 3  bundle.iso"), "{t}");
+    assert!(t.contains("1 / 3  notes.txt") || t.contains("2 / 3  bundle.vhdx"), "{t}");
     assert!(!doc.busy());
 }
 
@@ -161,7 +161,7 @@ fn clicking_an_attachment_name_jumps_to_it() {
         .items
         .iter()
         .find_map(|i| match i {
-            documents::Item::Text { rect, text, .. } if text.starts_with("bundle.iso") => Some(*rect),
+            documents::Item::Text { rect, text, .. } if text.starts_with("bundle.vhdx") => Some(*rect),
             _ => None,
         })
         .expect("chip drawn");
@@ -169,8 +169,8 @@ fn clicking_an_attachment_name_jumps_to_it() {
     assert!(to.scroll_y > 0);
     let f = doc.view(&to, &FixedMeasure);
     let t = all_text(&f);
-    assert!(t.contains("bundle.iso") && t.contains("No preview for .iso files"), "{t}");
-    assert!(t.contains("2 / 3  bundle.iso"), "{t}");
+    assert!(t.contains("bundle.vhdx") && t.contains("No preview for .vhdx files"), "{t}");
+    assert!(t.contains("2 / 3  bundle.vhdx"), "{t}");
     // Clicking elsewhere does nothing.
     assert!(doc.click(&VP, &FixedMeasure, 5, 590).is_none());
 }

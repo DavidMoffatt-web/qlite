@@ -1,19 +1,24 @@
-//! SHA-1 and SHA-256, for certificate thumbprints only (what Windows' certificate dialog and
-//! admins compare). Nothing here is used to decide whether anything is trusted.
+//! SHA-1 and SHA-256, for certificate thumbprints (what Windows' certificate dialog and
+//! admins compare) and torrent info hashes. Nothing here is used to decide whether anything
+//! is trusted.
 
-fn pad(data: &[u8]) -> Vec<u8> {
-    let mut m = data.to_vec();
-    m.push(0x80);
-    while m.len() % 64 != 56 {
-        m.push(0);
-    }
-    m.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
-    m
+/// Calls `f` with each 64-byte block of `data` with SHA padding added: the whole blocks are
+/// read in place (an info dict can be megabytes), and only the last one or two are copied.
+fn blocks(data: &[u8], mut f: impl FnMut(&[u8])) {
+    let whole = data.chunks_exact(64);
+    let rest = whole.remainder();
+    whole.for_each(&mut f);
+    let mut tail = [0u8; 128];
+    tail[..rest.len()].copy_from_slice(rest);
+    tail[rest.len()] = 0x80;
+    let n = if rest.len() < 56 { 64 } else { 128 };
+    tail[n - 8..n].copy_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
+    tail[..n].chunks_exact(64).for_each(f);
 }
 
 pub fn sha1(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0];
-    for block in pad(data).chunks_exact(64) {
+    blocks(data, |block| {
         let mut w = [0u32; 80];
         for i in 0..16 {
             w[i] = u32::from_be_bytes(block[4 * i..4 * i + 4].try_into().unwrap());
@@ -35,7 +40,7 @@ pub fn sha1(data: &[u8]) -> [u8; 20] {
         for (x, y) in h.iter_mut().zip([a, b, c, d, e]) {
             *x = x.wrapping_add(y);
         }
-    }
+    });
     let mut out = [0u8; 20];
     for (i, x) in h.iter().enumerate() {
         out[4 * i..4 * i + 4].copy_from_slice(&x.to_be_bytes());
@@ -54,7 +59,7 @@ const K: [u32; 64] = [
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-    for block in pad(data).chunks_exact(64) {
+    blocks(data, |block| {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes(block[4 * i..4 * i + 4].try_into().unwrap());
@@ -78,7 +83,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
         for (x, y) in h.iter_mut().zip(v) {
             *x = x.wrapping_add(y);
         }
-    }
+    });
     let mut out = [0u8; 32];
     for (i, x) in h.iter().enumerate() {
         out[4 * i..4 * i + 4].copy_from_slice(&x.to_be_bytes());

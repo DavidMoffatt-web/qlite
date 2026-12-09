@@ -137,7 +137,7 @@ fn xml_extensions_are_text_and_coloured() {
     // SVG is drawn as a picture; shown as text (its switch off) it is coloured as XML.
     assert_eq!(documents::type_of(Path::new("a.svg")), "svg");
     assert_eq!(Syntax::for_extension("svg"), Syntax::Xml);
-    assert_eq!(Syntax::for_extension("html"), Syntax::Plain);
+    assert_eq!(Syntax::for_extension("html"), Syntax::Xml, "HTML is coloured as markup");
 }
 
 #[test]

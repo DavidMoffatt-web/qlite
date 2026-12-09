@@ -70,22 +70,45 @@ pub fn text_blocks(text: &str) -> Vec<Block> {
 /// when the HTML does not say how big to draw it.
 pub fn blocks(html: &str, size_of: &mut dyn FnMut(&str) -> Option<(i32, i32)>) -> Parsed {
     let mut b = Builder::new(size_of);
-    for tok in Tokens::new(html) {
-        if b.budget.spent() {
-            break;
-        }
-        match tok {
-            Token::Text(t) => b.text(&t),
-            Token::Start { name, attrs, closed } => {
-                b.start(&name, &attrs);
-                if closed || VOID.contains(&name.as_str()) {
-                    b.end(&name, true);
-                }
+    b.feed(html);
+    b.finish()
+}
+
+/// A page of a book (or a notebook's HTML): like [`blocks`], but charged to `budget`, which
+/// the caller shares between pages and finishes itself, and with `local` naming the picture a
+/// relative `src` points at (a part of the book), or `None`. Remote pictures are never fetched.
+pub fn page_blocks(
+    html: &str,
+    budget: Budget,
+    size_of: &mut dyn FnMut(&str) -> Option<(i32, i32)>,
+    local: &mut dyn FnMut(&str) -> Option<String>,
+) -> (Vec<Block>, Budget) {
+    let mut b = Builder::new(size_of);
+    b.budget = budget;
+    b.local = Some(local);
+    b.feed(html);
+    b.end_all();
+    (b.blocks, b.budget)
+}
+
+impl Builder<'_> {
+    fn feed(&mut self, html: &str) {
+        for tok in Tokens::new(html) {
+            if self.budget.spent() {
+                break;
             }
-            Token::End(name) => b.end(&name, false),
+            match tok {
+                Token::Text(t) => self.text(&t),
+                Token::Start { name, attrs, closed } => {
+                    self.start(&name, &attrs);
+                    if closed || VOID.contains(&name.as_str()) {
+                        self.end(&name, true);
+                    }
+                }
+                Token::End(name) => self.end(&name, false),
+            }
         }
     }
-    b.finish()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -491,6 +514,8 @@ struct Builder<'a> {
     para_open: bool,
     space: bool,
     data_pictures: Vec<Vec<u8>>,
+    /// Names the picture a relative `src` points at (see [`page_blocks`]); email has none.
+    local: Option<&'a mut dyn FnMut(&str) -> Option<String>>,
 }
 
 impl<'a> Builder<'a> {
@@ -507,6 +532,7 @@ impl<'a> Builder<'a> {
             para_open: false,
             space: false,
             data_pictures: Vec::new(),
+            local: None,
         }
     }
 
@@ -901,8 +927,10 @@ impl<'a> Builder<'a> {
                 self.data_pictures.push(v);
                 format!("data:{}", self.data_pictures.len() - 1)
             })
-        } else {
+        } else if src.contains("://") || src.starts_with("//") {
             None
+        } else {
+            self.local.as_mut().and_then(|f| f(src))
         };
         let Some(key) = key else {
             // A remote picture: never fetched. Keep its space when it has a real size, else its alt text.
@@ -1036,11 +1064,15 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn finish(mut self) -> Parsed {
+    fn end_all(&mut self) {
         while !self.tables.is_empty() {
             self.close_table();
         }
         self.flush();
+    }
+
+    fn finish(mut self) -> Parsed {
+        self.end_all();
         let Flowed { blocks, .. } = self.budget.finish(self.blocks);
         Parsed { blocks, data_pictures: self.data_pictures }
     }

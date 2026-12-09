@@ -14,6 +14,9 @@
 //!   of its own and the listing fills in as it goes. A compressed file that is not a tar is
 //!   listed as the one file inside it. See [`tar`].
 //!
+//! - Disc images (ISO 9660, Joliet, UDF): the directories are walked through the map. See
+//!   [`iso`].
+//!
 //! The kind of archive is told by its first bytes, not its extension: a .cbr is often a zip.
 
 use std::{fs::File, path::Path};
@@ -26,6 +29,7 @@ use super::{
     Document, Format, OpenContext,
 };
 
+mod iso;
 mod rar;
 mod sevenz;
 mod stream;
@@ -40,6 +44,8 @@ pub const EXTENSIONS: &[&str] = &[
     "7z", "cb7",
     "rar", "cbr",
     "tar", "cbt", "gz", "tgz", "xz", "txz", "bz2", "tbz", "tbz2",
+    // Disc images; a .img is listed only if it holds one.
+    "iso", "img",
 ];
 
 /// The settings switch keeps the name it had when only zips were listed.
@@ -55,6 +61,7 @@ enum Kind {
     Gzip,
     Xz,
     Bzip2,
+    Iso,
 }
 
 fn kind_of(b: &[u8]) -> Option<Kind> {
@@ -70,6 +77,8 @@ fn kind_of(b: &[u8]) -> Option<Kind> {
         Some(Kind::Xz)
     } else if b.starts_with(b"BZh") {
         Some(Kind::Bzip2)
+    } else if iso::is_image(b) {
+        Some(Kind::Iso)
     } else if b.get(..512).is_some_and(tar::is_header) {
         Some(Kind::Tar)
     } else if directory(b).is_some() {
@@ -89,18 +98,27 @@ const CENTRAL: u32 = 0x0201_4b50;
 const EOCD_SEARCH: usize = 22 + 0xFFFF;
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+    // Many files that aren't disc images end in .img (disk images, firmware, pictures): those
+    // show as if no format claimed them.
+    let img = crate::documents::has_extension(path, "img");
     let file = File::open(path).map_err(|e| format!("This archive can't be read: {e}"))?;
     let len = file.metadata().map_err(|e| format!("This archive can't be read: {e}"))?.len();
     if len == 0 {
-        return Err("This file is empty".to_string());
+        return if img { Ok(crate::documents::unclaimed(path, ctx)) } else { Err("This file is empty".to_string()) };
     }
     // SAFETY: read-only map; a file truncated under us faults like any other read error would.
     let map = crate::documents::map_file(&file, ctx).map_err(|e| format!("This archive can't be read: {e}"))?;
-    match kind_of(&map) {
+    let kind = kind_of(&map);
+    if img && kind != Some(Kind::Iso) {
+        drop(map);
+        return Ok(crate::documents::unclaimed(path, ctx));
+    }
+    match kind {
         Some(Kind::Zip) => Ok(listing::new(Entries::new(map)?, Cost::Cheap, "zip", "This zip file is empty", ctx)),
         Some(Kind::SevenZ) => Ok(listing::new(Whole(sevenz::entries(&map)?.into_iter()), Cost::Cheap, "7z", EMPTY, ctx)),
         Some(Kind::Rar) => Ok(listing::new(rar::Entries::new(map)?, Cost::Cheap, "rar", EMPTY, ctx)),
         Some(Kind::Tar) => Ok(listing::new(tar::Entries::new(stream::MapReader::new(map.into())), Cost::Cheap, "tar", EMPTY, ctx)),
+        Some(Kind::Iso) => Ok(listing::new(iso::entries(map)?, Cost::Cheap, "iso", "This disc image is empty", ctx)),
         Some(k @ (Kind::Gzip | Kind::Xz | Kind::Bzip2)) => stream::open(map, k, path, ctx),
         None => Err("This isn't an archive qlite can list, or it is damaged".to_string()),
     }

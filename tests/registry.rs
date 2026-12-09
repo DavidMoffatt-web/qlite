@@ -58,8 +58,8 @@ fn a_file_of_no_known_type_that_looks_like_text_opens_as_text() {
     let cases: &[(&str, &[u8])] = &[
         ("README", b"# Project\n\nSome words.\n"),
         (".bashrc", b"export PATH=$PATH:~/bin\n"),
-        ("App.vue", b"<template><div/></template>\n"),
-        ("build.gradle", "plugins { id 'java' } // caf\u{e9}\n".as_bytes()),
+        ("App.astro", b"---\nconst a = 1;\n---\n<div/>\n"),
+        ("build.sbt", "plugins { id 'java' } // caf\u{e9}\n".as_bytes()),
         ("ansi.unknownext", b"caf\xe9 cr\xe8me\r\n\tindented\n"),
         ("colour.out", b"\x1b[31mred\x1b[0m\n"),
         ("utf16.unknownext", b"\xff\xfeh\x00i\x00"),

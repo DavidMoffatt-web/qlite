@@ -12,6 +12,8 @@ use std::ops::Range;
 
 use super::Color;
 
+pub mod code;
+
 /// Files larger than this are never reformatted (they are still coloured).
 pub const PRETTY_MAX: usize = 8 << 20;
 /// A reformatted file may grow to at most this; past it the original is shown.
@@ -27,9 +29,13 @@ pub enum Syntax {
     /// JSON Lines: coloured like JSON, never reformatted.
     JsonLines,
     Xml,
+    /// Source code or a config file: an index into [`code::LANGS`].
+    Code(u8),
 }
 
 pub const JSON_EXTENSIONS: &[&str] = &["json", "jsonc", "geojson", "webmanifest"];
+/// HTML is coloured as markup (tags, attributes, comments); it is never reformatted.
+pub const HTML_EXTENSIONS: &[&str] = &["html", "htm", "xhtml", "vue", "svelte"];
 pub const XML_EXTENSIONS: &[&str] =
     &["xml", "xsd", "xsl", "xslt", "svg", "xaml", "csproj", "vbproj", "fsproj", "vcxproj", "props", "targets", "resx", "config", "plist", "nuspec", "manifest"];
 
@@ -39,10 +45,21 @@ impl Syntax {
             Syntax::JsonLines
         } else if JSON_EXTENSIONS.contains(&ext) {
             Syntax::Json
-        } else if XML_EXTENSIONS.contains(&ext) {
+        } else if XML_EXTENSIONS.contains(&ext) || HTML_EXTENSIONS.contains(&ext) {
             Syntax::Xml
         } else {
-            Syntax::Plain
+            code::for_extension(ext).map_or(Syntax::Plain, Syntax::Code)
+        }
+    }
+
+    /// True if a line's colours can depend on the lines before it (an XML comment, a C block
+    /// comment, a Python triple-quoted string), so drawing from the middle of a file first
+    /// lexes a stretch before it.
+    pub fn carries_state(self) -> bool {
+        match self {
+            Syntax::Xml => true,
+            Syntax::Code(i) => code::carries_state(&code::LANGS[i as usize]),
+            _ => false,
         }
     }
 }
@@ -68,6 +85,8 @@ pub fn dark(syntax: Syntax, c: Color) -> Color {
         NUMBER => 0xB5CEA8,
         // Blue is a JSON literal (true, null) or an XML attribute value (a string in Dark+).
         LITERAL if syntax == Syntax::Xml => 0xCE9178,
+        code::ADDED => 0x6A9955,
+        code::REMOVED => 0xF14C4C,
         LITERAL | TAG => 0x569CD6,
         COMMENT => 0x6A9955,
         MARKUP => 0x808080,
@@ -90,6 +109,8 @@ pub enum State {
     CData,
     /// `<?...?>` or `<!DOCTYPE ...>`.
     Decl,
+    /// Code: inside a triple-quoted string opened by this quote.
+    Triple(u8),
 }
 
 /// Coloured byte ranges of `line`, in order; bytes outside them take the default colour.
@@ -99,6 +120,7 @@ pub fn spans(syntax: Syntax, line: &str, state: &mut State) -> Vec<(Range<usize>
         Syntax::Plain => Vec::new(),
         Syntax::Json | Syntax::JsonLines => json_spans(line),
         Syntax::Xml => xml_spans(line, state),
+        Syntax::Code(i) => code::spans(&code::LANGS[i as usize], line, state),
     }
 }
 
@@ -176,6 +198,7 @@ fn xml_spans(line: &str, state: &mut State) -> Vec<(Range<usize>, Color)> {
             State::Comment => until(&mut i, b"-->", COMMENT, state, &mut out, State::Comment),
             State::CData => until(&mut i, b"]]>", MARKUP, state, &mut out, State::CData),
             State::Decl => until(&mut i, b">", MARKUP, state, &mut out, State::Decl),
+            State::Triple(_) => *state = State::Text,
             State::Value(q) => {
                 let start = i;
                 match memchr::memchr(q, &b[i..]) {

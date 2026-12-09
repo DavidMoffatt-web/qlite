@@ -52,14 +52,14 @@ the method, every file, and [where qlite is weaker](BENCHMARKS.md#where-qlite-is
 
 | Kind | Formats |
 |---|---|
-| Documents | PDF, Word (docx, doc, rtf, odt), PowerPoint (pptx, ppt) |
-| Spreadsheets | xlsx, xls, xlsb, ods, csv |
+| Documents | PDF, Word (docx, doc, rtf, odt), PowerPoint (pptx, ppt), OpenDocument slides (odp), e-books (epub), Jupyter notebooks (ipynb) |
+| Spreadsheets and data | xlsx, xls, xlsb, ods, csv, SQLite databases (sqlite, db: the tables and their first rows) |
 | Email | Outlook msg, eml |
 | Pictures | jpg, png, gif, bmp, HEIC, AVIF, WebP, multi-page TIFF, icons, WMF/EMF, JPEG XR, SVG, Photoshop (psd, psb), camera RAW (cr2, cr3, nef, arw, dng, raf, rw2 and more) |
-| Audio and video | mp3, m4a, wav, flac, wma, mp4, mov, mkv, wmv, avi, webm and more, using the decoders Windows already has, on the CPU |
-| Text and code | plain text, Markdown, JSON, XML, source code, and any file that starts like text (README, Makefile, .bashrc) |
-| Archives | the list of files inside zip, 7z, rar, tar, gz, xz, bz2, and zip-based packages (jar, apk, nupkg, vsix, whl, msix) |
-| Other | fonts (ttf, otf, ttc, woff, woff2), programs and installers (exe, dll, msi: version, maker and signer, never run), certificates (cer, crt, pem, p7b, pfx), calendar and contact files, folders |
+| Audio and video | mp3, m4a, wav, flac, wma, ogg, opus, aiff, mp4, mov, mkv, wmv, avi, webm, mpg, ts, flv and more, using the decoders Windows already has, on the CPU |
+| Text and code | plain text, Markdown, JSON, XML, source code coloured in about 20 languages, and any file that starts like text (README, Makefile, .bashrc) |
+| Archives | the list of files inside zip, 7z, rar, tar, gz, xz, bz2, disc images (iso), and zip-based packages (jar, apk, nupkg, vsix, whl, msix) |
+| Other | fonts (ttf, otf, ttc, woff, woff2), programs and installers (exe, dll, msi: version, maker and signer, never run), certificates (cer, crt, pem, p7b, pfx), torrents (name, size, info hash, trackers and files), calendar and contact files, folders |
 
 Anything else gets a card with the file's name, type, size and date. Office documents won't look
 exactly as they do in Office: text, formatting, tables and pictures come through, while charts and
