@@ -4,6 +4,8 @@
 what's in it. Inspired by [QuickLook](https://github.com/QL-Win/QuickLook), built to stay light on
 shared hosts.
 
+<a href="https://apps.microsoft.com/detail/9N6T4GPWXMWF?mode=direct"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Get it from Microsoft"></a>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hero-dark.webp">
   <img alt="qlite previewing a PDF report, a spreadsheet, an email with a picture, and a photo" src="assets/screenshots/hero-light.webp">
@@ -67,6 +69,12 @@ embedded objects show as a labelled box.
 
 ## Get started
 
+The easiest way is [qlite on the Microsoft Store](https://apps.microsoft.com/detail/9N6T4GPWXMWF?mode=direct).
+The Store copy is signed, starts with Windows and updates itself. It can lag a few days behind a new
+release while the Store checks it.
+
+Or use the zip, which also suits a portable copy or a shared host:
+
 1. Download `qlite-<version>-win-x64.zip` from
    [Releases](https://github.com/DavidMoffatt-web/qlite/releases/latest).
 2. Right-click the zip, choose **Properties**, tick **Unblock** and press OK.
@@ -117,7 +125,7 @@ No. qlite reads Office, Outlook and PDF files itself.
 
 **Does it go online?**
 Only when the settings window opens, to ask github.com for the newest version number. Previews and
-the tray never do. You can turn that check off. See [Security and privacy](docs/security-and-privacy.md).
+the tray never do. You can turn that check off. The Microsoft Store copy never goes online. See [Security and privacy](docs/security-and-privacy.md).
 
 **Can I run it alongside QuickLook?**
 Yes, but both will open a preview when you press Space, and qlite tells you so once. Change qlite's
@@ -129,10 +137,11 @@ Yes. Put an empty `settings.toml` next to `qlite.exe` and qlite keeps its settin
 
 **How do I update?**
 Settings > About shows when a new version is out and offers **Update now**. On a shared host the
-administrator updates the shared copy with `--admin-update`.
+administrator updates the shared copy with `--admin-update`. The Microsoft Store updates its own copy.
 
 **How do I uninstall it?**
-Untick **Start with Windows** in the tray, choose **Exit**, and delete the folder you unzipped it
+A Store copy uninstalls like any app, from Settings > Apps, which also removes its settings. For
+the zip, untick **Start with Windows** in the tray, choose **Exit**, and delete the folder you unzipped it
 to. Your settings are in `%APPDATA%\qlite` and a small working folder in `%LOCALAPPDATA%\qlite`; delete
 those too if you like.
 

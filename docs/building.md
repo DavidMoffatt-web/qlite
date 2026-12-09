@@ -27,6 +27,17 @@ The exe is `target/x86_64-pc-windows-gnu/release/qlite.exe`. Put `pdfium.dll` ne
 `third_party/pdfium/VERSION` (`BUILD=8179` means release `chromium/8179`).
 `third_party/pdfium/SHA256SUMS` has the hashes to check it against.
 
+## As an MSIX package
+
+The workflow's msix job packs the same exe and `pdfium.dll` as an `.msix`, the package the
+Microsoft Store copy is made from. To make one on Windows from a built exe:
+
+    .\tools\make-msix.ps1 -Exe <qlite.exe> -Pdfium <pdfium.dll>
+
+Windows installs it only once it is signed (the Store signs its own copy). To try the packaged
+app without a certificate, turn on Developer Mode and register the files in place; the script's
+header has the steps.
+
 ## Measuring it yourself
 
     cd dist

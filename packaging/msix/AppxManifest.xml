@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The MSIX manifest for the Microsoft Store build. tools/make-msix.ps1 fills in the $...$
+  values: the identity and publisher come from Partner Center (Product identity page), the
+  version from Cargo.toml. qlite runs as an ordinary full-trust desktop app: the same
+  qlite.exe and pdfium.dll as the zip, with a startup task in place of the Run-key entry.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap3 desktop rescap">
+
+  <Identity
+    Name="$IdentityName$"
+    Publisher="$Publisher$"
+    Version="$Version$"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>qlite</DisplayName>
+    <PublisherDisplayName>$PublisherDisplayName$</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <Description>Press Space on a file in Explorer to preview it. Small and fast.</Description>
+  </Properties>
+
+  <Dependencies>
+    <!-- Windows 10 1809 or later. -->
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="qlite" Executable="qlite.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="qlite"
+        Description="Press Space on a file in Explorer to preview it."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+        <uap:SplashScreen Image="Assets\SplashScreen.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- The Helper at sign-in. Starting qlite.exe with no arguments starts the Helper.
+             On by default once qlite has been opened; the user switches it in Settings >
+             Apps > Startup (the tray's "Start with Windows..." opens that page). -->
+        <desktop:Extension Category="windows.startupTask" Executable="qlite.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="qlite" Enabled="true" DisplayName="qlite" />
+        </desktop:Extension>
+        <!-- `qlite` from a command prompt or Run box, for example to start it with debug mode on.
+             (No double hyphen may appear in an XML comment.) -->
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="qlite.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="qlite.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- A desktop app: the Space hook, Explorer's selection and the Viewer's own sandbox all
+         need the ordinary desktop process that runFullTrust gives. -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>
