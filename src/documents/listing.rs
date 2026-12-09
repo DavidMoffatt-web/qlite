@@ -13,10 +13,11 @@
 //! - **Done**: "and N more", and a note if the source ended early because it is damaged or
 //!   encrypted.
 //!
-//! The listing repaints itself until it is done. Inside an email nothing would repaint it, so
-//! there every phase runs at once, before the first view returns. Threads are started through
-//! [`OpenContext::spawn`], which tests set to [`inline`] so every phase runs to the end
-//! without waiting.
+//! The thread wakes the window when it has news (at most every [`NEWS_EVERY`], and at each
+//! change of phase), so nothing repaints on a timer. Inside an email nothing would repaint it,
+//! so there every phase runs at once, before the first view returns. Threads are started
+//! through [`OpenContext::background`], which tests set to run jobs inline so every phase runs
+//! to the end without waiting.
 
 use std::{
     cmp::Ordering,
@@ -24,11 +25,12 @@ use std::{
         atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::Relaxed},
         Arc, Mutex,
     },
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use super::{
     file_card::{date_text, size_text},
+    later::Background,
     platform::CivilTime,
     theme, Align, Document, Frame, Measure, OpenContext, Rect, Size, Steps, TextStyle, Viewport,
 };
@@ -88,16 +90,8 @@ pub enum Cost {
     Slow,
 }
 
-/// Starts a job: on a thread of its own ([`on_a_thread`]), or there and then ([`inline`]).
-pub type Spawn = fn(Box<dyn FnOnce() + Send>);
-
-pub fn on_a_thread(job: Box<dyn FnOnce() + Send>) {
-    std::thread::spawn(job);
-}
-
-pub fn inline(job: Box<dyn FnOnce() + Send>) {
-    job();
-}
+/// Least time between two wakes while entries come in: about seven paints a second.
+pub const NEWS_EVERY: Duration = Duration::from_millis(150);
 
 /// A job that finds the real size of the one file in a [`single`] listing (by decompressing
 /// it), giving up with `None` when the flag is set or the data is damaged.
@@ -106,12 +100,12 @@ pub type SizeJob = Box<dyn FnOnce(&AtomicBool) -> Result<u64, ()> + Send>;
 /// A listing of `entries`. `kind` names the document, and `empty` is the note shown when there
 /// are none. Nothing is read until the first view (or, for [`Cost::Slow`], the thread).
 pub fn new(entries: impl Entries + 'static, cost: Cost, kind: &'static str, empty: &'static str, ctx: &OpenContext) -> Box<dyn Document> {
-    let spawn = spawner(ctx);
+    let bg = background(ctx);
     let shared = Arc::new(Shared::default());
-    let mut doc = Listing { source: None, rows: Vec::new(), read: 0, shared: Arc::clone(&shared), kind, empty, spawn, late_size: false };
+    let mut doc = Listing { source: None, rows: Vec::new(), read: 0, shared: Arc::clone(&shared), kind, empty, bg, late_size: false };
     match cost {
         Cost::Cheap => doc.source = Some(Box::new(entries)),
-        Cost::Slow => spawn(Box::new(move || read(entries, &shared))),
+        Cost::Slow => start(bg, move || read(entries, &shared, &mut News::new(bg.wake))),
     }
     Box::new(doc)
 }
@@ -119,22 +113,23 @@ pub fn new(entries: impl Entries + 'static, cost: Cost, kind: &'static str, empt
 /// A listing of one file (what a compressed file that holds no tar holds). With `size`, the
 /// size column shows "…" until the job has found it.
 pub fn single(entry: Entry, size: Option<SizeJob>, kind: &'static str, ctx: &OpenContext) -> Box<dyn Document> {
-    let spawn = spawner(ctx);
+    let bg = background(ctx);
     let shared = Arc::new(Shared::default());
     let late_size = size.is_some();
     shared.first.lock().unwrap_or_else(|p| p.into_inner()).push(entry);
-    let doc = Listing { source: None, rows: Vec::new(), read: 0, shared: Arc::clone(&shared), kind, empty: "", spawn, late_size };
+    let doc = Listing { source: None, rows: Vec::new(), read: 0, shared: Arc::clone(&shared), kind, empty: "", bg, late_size };
     match size {
         Some(job) => {
             shared.phase.store(COUNTING, Relaxed);
-            spawn(Box::new(move || {
+            start(bg, move || {
                 match job(&shared.stop) {
                     Ok(n) => shared.size.store(n, Relaxed),
                     Err(()) if shared.stop.load(Relaxed) => return,
                     Err(()) => shared.end.store(End::Damaged as u8, Relaxed),
                 }
                 shared.phase.store(DONE, Relaxed);
-            }));
+                (bg.wake)();
+            });
         }
         None => shared.phase.store(DONE, Relaxed),
     }
@@ -143,11 +138,44 @@ pub fn single(entry: Entry, size: Option<SizeJob>, kind: &'static str, ctx: &Ope
 
 /// Inside another document (an email) nothing repaints the listing as it fills in, so it is
 /// read there and then (attachments are small).
-fn spawner(ctx: &OpenContext) -> Spawn {
+fn background(ctx: &OpenContext) -> Background {
     if ctx.embedded_rows.is_some() {
-        inline
+        ctx.background.inline()
     } else {
-        ctx.spawn
+        ctx.background
+    }
+}
+
+/// Starts a listing's job. (No thread to be had leaves the listing at "Reading…": the
+/// process is out of resources and has worse problems.)
+fn start(bg: Background, job: impl FnOnce() + Send + 'static) {
+    let _ = (bg.spawn)("listing", Box::new(job));
+}
+
+/// Wakes the window when a listing's thread has news, at most every [`NEWS_EVERY`].
+struct News {
+    wake: fn(),
+    last: Option<Instant>,
+}
+
+impl News {
+    fn new(wake: fn()) -> News {
+        News { wake, last: None }
+    }
+
+    /// Something changed: wake the window unless it was woken very recently.
+    fn tell(&mut self) {
+        let now = Instant::now();
+        if self.last.is_none_or(|t| now.duration_since(t) >= NEWS_EVERY) {
+            self.last = Some(now);
+            (self.wake)();
+        }
+    }
+
+    /// The phase changed: always wake.
+    fn now(&mut self) {
+        self.last = Some(Instant::now());
+        (self.wake)();
     }
 }
 
@@ -201,13 +229,14 @@ impl Shared {
 
 /// The thread of a [`Cost::Slow`] listing: reads the first [`CAP`] entries into `shared`,
 /// then counts the rest.
-fn read(mut entries: impl Entries, shared: &Shared) {
+fn read(mut entries: impl Entries, shared: &Shared, news: &mut News) {
     loop {
         if shared.stop.load(Relaxed) {
             return;
         }
         let Some(e) = entries.next() else {
             shared.finish(entries.end());
+            news.now();
             return;
         };
         let mut first = shared.first.lock().unwrap_or_else(|p| p.into_inner());
@@ -215,20 +244,27 @@ fn read(mut entries: impl Entries, shared: &Shared) {
         if first.len() == CAP {
             break;
         }
+        drop(first);
+        news.tell();
     }
     shared.phase.store(COUNTING, Relaxed);
-    count(&mut entries, shared);
+    news.now();
+    count(&mut entries, shared, news);
 }
 
 /// Counts what is left of `entries` into `shared`, stopping early if the document goes away.
-fn count(entries: &mut dyn Entries, shared: &Shared) {
+fn count(entries: &mut dyn Entries, shared: &Shared, news: &mut News) {
     while entries.next().is_some() {
         if shared.stop.load(Relaxed) {
             return;
         }
-        shared.more.fetch_add(1, Relaxed);
+        // The clock is read once every 256 entries, not for each.
+        if shared.more.fetch_add(1, Relaxed) % 256 == 255 {
+            news.tell();
+        }
     }
     shared.finish(entries.end());
+    news.now();
 }
 
 struct Row {
@@ -248,7 +284,7 @@ struct Listing {
     shared: Arc<Shared>,
     kind: &'static str,
     empty: &'static str,
-    spawn: Spawn,
+    bg: Background,
     /// A [`single`] listing whose size is still being found.
     late_size: bool,
 }
@@ -303,7 +339,8 @@ impl Listing {
                 shared.more.store(1, Relaxed);
                 shared.phase.store(COUNTING, Relaxed);
                 let shared = Arc::clone(shared);
-                (self.spawn)(Box::new(move || count(&mut *source, &shared)));
+                let wake = self.bg.wake;
+                start(self.bg, move || count(&mut *source, &shared, &mut News::new(wake)));
             }
             return;
         }
@@ -355,10 +392,6 @@ fn and_more(more: usize) -> String {
 impl Document for Listing {
     fn kind(&self) -> &'static str {
         self.kind
-    }
-
-    fn repaint_after(&self) -> Option<u32> {
-        (self.shared.phase.load(Relaxed) != DONE).then_some(150)
     }
 
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {

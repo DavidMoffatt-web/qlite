@@ -10,9 +10,9 @@ use std::{
 };
 
 use qlite::documents::{
-    self,
+    self, later,
     platform::{self, Platform, PORTABLE},
-    Bitmap, FixedMeasure, Frame, Item, OpenContext, Viewport,
+    Background, Bitmap, FixedMeasure, Frame, Item, OpenContext, Viewport,
 };
 use support::TempDir;
 
@@ -24,9 +24,6 @@ fn install() {
         decode_image: |_, max, _| {
             std::thread::sleep(DECODE);
             Ok(Bitmap { alpha: false, width: max.width, height: max.height, bgrx: vec![0; (max.width * max.height * 4) as usize] })
-        },
-        wake: || {
-            WAKES.fetch_add(1, Ordering::SeqCst);
         },
         ..PORTABLE
     });
@@ -66,7 +63,11 @@ fn an_email_paints_before_its_pictures_decode_and_wakes_the_window_when_they_hav
     );
     let path = dir.join("a.eml");
     std::fs::write(&path, eml).unwrap();
-    let mut doc = documents::open(&path, &OpenContext::default());
+    let wake = || {
+        WAKES.fetch_add(1, Ordering::SeqCst);
+    };
+    let background = Background { spawn: later::on_a_thread, wake };
+    let mut doc = documents::open(&path, &OpenContext { background, ..OpenContext::default() });
     let vp = Viewport::new(800, 600);
 
     let started = Instant::now();

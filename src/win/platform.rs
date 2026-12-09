@@ -33,7 +33,6 @@ pub fn install() {
         draw_metafile: super::gdiplus::draw_metafile,
         spawn_photo_decoder: super::photo_child::spawn,
         photo_decoded: super::photo_child::decoded,
-        wake,
         open_media: super::media::open,
         load_font: super::fonts::load,
         unpack_woff2: super::fonts::unpack_woff2,
@@ -106,7 +105,7 @@ pub fn set_wake_window(hwnd: HWND) {
 }
 
 /// Repaints the Preview window, from any thread: InvalidateRect only marks it for a WM_PAINT.
-pub(super) fn wake() {
+pub(crate) fn wake() {
     let h = WINDOW.load(Ordering::Acquire);
     if h != 0 {
         unsafe {

@@ -18,10 +18,6 @@ pub mod pe;
 use std::{
     fs::File,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
-    },
 };
 
 use super::{
@@ -29,9 +25,10 @@ use super::{
     cert::x509::{self, Cert},
     file_card::{civil, date_text_civil},
     flow::{FlowDocument, Flowed, PictureSource},
+    later::{Answer, Later},
     platform,
     theme::{self, Palette},
-    Document, Format, Frame, Item, Measure, OpenContext, Rect, Viewport,
+    Background, Document, Format, Frame, Item, Measure, OpenContext, Rect, Viewport,
 };
 use hash::{Check, Hash, Wait};
 
@@ -101,10 +98,11 @@ impl PictureSource for Program {
 struct ProgramDocument {
     program: Program,
     inner: Box<dyn Document>,
-    pending: Option<mpsc::Receiver<Trust>>,
-    hashing: Option<mpsc::Receiver<Hash>>,
-    /// Set when the document goes (the preview closed or moved on): the hash stops.
-    cancel: Arc<AtomicBool>,
+    /// The signature check, until it answers.
+    pending: Option<Later<Trust>>,
+    /// The hash, until it answers. Dropped with the document, which stops it.
+    hashing: Option<Later<Hash>>,
+    bg: Background,
     path: PathBuf,
     /// The links in the last frame, where they were drawn.
     links: Vec<(Rect, Link)>,
@@ -125,42 +123,42 @@ const COPIED: &str = "Copied";
 const LOOK_UP: &str = "Look up on VirusTotal";
 const START: &str = "Work it out";
 
-fn flow(p: Program) -> Box<dyn Document> {
+fn flow(p: Program, bg: Background) -> Box<dyn Document> {
     let pal = theme::palette();
     let flowed = p.cards(&pal);
-    FlowDocument::plain_boxed("program", flowed, pal, p, |p, pal| Some(p.cards(pal)))
+    FlowDocument::plain_boxed("program", flowed, pal, p, |p, pal| Some(p.cards(pal)), bg)
 }
 
 impl ProgramDocument {
     /// Starts working out the hash on a background thread. The card says "Calculating…"
     /// while it runs.
     fn start_hash(&mut self) {
-        let (tx, rx) = mpsc::channel();
-        let (path, cancel) = (self.path.clone(), self.cancel.clone());
-        let spawned = std::thread::Builder::new().name("sha256".into()).spawn(move || {
-            if let Some(h) = hash::work_out(&path, &cancel) {
-                if tx.send(h).is_ok() {
-                    (platform::get().wake)();
-                }
-            }
-        });
-        self.program.hash = match spawned {
-            Ok(_) => {
-                self.hashing = Some(rx);
-                Hash::Working
-            }
-            Err(e) => Hash::Failed(format!("it couldn't be started ({e})")),
-        };
+        let path = self.path.clone();
+        // Set to Working first: a job run there and then (tests) answers before `start` returns.
+        self.program.hash = Hash::Working;
+        match self.bg.start("sha256", move |stop| hash::work_out(&path, stop)) {
+            Ok(later) => self.hashing = Some(later),
+            Err(e) => self.program.hash = Hash::Failed(format!("it couldn't be started ({e})")),
+        }
     }
 
     fn remake(&mut self) {
-        self.inner = flow(self.program.clone());
+        self.inner = flow(self.program.clone(), self.bg);
     }
 }
 
-impl Drop for ProgramDocument {
-    fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+/// Takes `later`'s answer if it has come, leaving `None` once it has (or never will).
+fn answered<T>(later: &mut Option<Later<T>>) -> Option<T> {
+    match later.as_ref()?.take() {
+        Answer::Ready(t) => {
+            *later = None;
+            Some(t)
+        }
+        Answer::Waiting => None,
+        Answer::None => {
+            *later = None;
+            None
+        }
     }
 }
 
@@ -171,13 +169,11 @@ impl Document for ProgramDocument {
 
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
         let mut changed = false;
-        if let Some(t) = self.pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.pending = None;
+        if let Some(t) = answered(&mut self.pending) {
             self.program.trust = Some(t);
             changed = true;
         }
-        if let Some(h) = self.hashing.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.hashing = None;
+        if let Some(h) = answered(&mut self.hashing) {
             self.program.hash = h;
             changed = true;
         }
@@ -187,6 +183,10 @@ impl Document for ProgramDocument {
         let mut frame = self.inner.view(vp, m);
         if std::mem::take(&mut self.hash_after_paint) {
             self.start_hash();
+            // Failed to start, or answered already (a job run there and then).
+            if let Some(h) = answered(&mut self.hashing) {
+                self.program.hash = h;
+            }
             if self.program.hash != Hash::Working {
                 self.remake();
                 frame = self.inner.view(vp, m);
@@ -220,6 +220,9 @@ impl Document for ProgramDocument {
             (Link::LookUp, Hash::Done { hex, .. }) if self.program.virustotal => (platform::get().look_up_hash)(hex),
             (Link::Start, Hash::Waiting(_)) => {
                 self.start_hash();
+                if let Some(h) = answered(&mut self.hashing) {
+                    self.program.hash = h;
+                }
                 self.remake();
             }
             _ => return None,
@@ -241,11 +244,11 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let map = super::map_file(&file, ctx).map_err(|e| format!("This file can't be read: {e}"))?;
     let program = Program::read(&map, path)?;
     drop(map);
-    Ok(Box::new(check_in_background(program, path.to_path_buf(), ctx.program_hash, ctx.virustotal)))
+    Ok(Box::new(check_in_background(program, path.to_path_buf(), ctx)))
 }
 
-fn check_in_background(program: Program, path: PathBuf, hash_on: bool, virustotal: bool) -> ProgramDocument {
-    let (tx, rx) = mpsc::channel();
+fn check_in_background(program: Program, path: PathBuf, ctx: &OpenContext) -> ProgramDocument {
+    let (hash_on, virustotal, bg) = (ctx.program_hash, ctx.virustotal, ctx.background);
     let len = std::fs::metadata(&path).map_or(0, |m| m.len());
     let big = len > MAX_CHECK;
     let pending = if big {
@@ -253,11 +256,7 @@ fn check_in_background(program: Program, path: PathBuf, hash_on: bool, virustota
     } else if program.has_signature || matches!(program.info, Info::Pe(_)) {
         let check = platform::get().check_signature;
         let path = path.clone();
-        let spawned = std::thread::Builder::new().name("signature".into()).spawn(move || {
-            let _ = tx.send(check(&path));
-            (platform::get().wake)();
-        });
-        spawned.is_ok().then_some(rx)
+        bg.start("signature", move |_| Some(check(&path))).ok()
     } else {
         None
     };
@@ -285,11 +284,11 @@ fn check_in_background(program: Program, path: PathBuf, hash_on: bool, virustota
     };
     p.virustotal = virustotal;
     ProgramDocument {
-        inner: flow(p.clone()),
+        inner: flow(p.clone(), bg),
         program: p,
         pending,
         hashing: None,
-        cancel: Arc::new(AtomicBool::new(false)),
+        bg,
         path,
         links: Vec::new(),
         hash_after_paint: auto,

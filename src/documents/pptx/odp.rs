@@ -37,7 +37,7 @@ const MAX_SLIDES: usize = 2000;
 /// Most shapes kept across the deck, masters counted once: later ones are not drawn.
 const MAX_SHAPES: usize = 100_000;
 
-fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let mut pkg = Package::open(path).map_err(|_| "This isn't an OpenDocument file, or it is damaged".to_string())?;
     let content = pkg.xml_part("content.xml").map_err(PartError::reason)?;
     let styles_xml = pkg.xml("styles.xml").unwrap_or_default();
@@ -54,7 +54,7 @@ fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     }
     let size = deck.size;
     let stack = PageStack::new(slides.iter().map(|_| (size.0 as f32, size.1 as f32)));
-    let inner = PptxSlides { pkg, slides, templates: HashMap::new(), pictures: Default::default() };
+    let inner = PptxSlides { pkg, slides, templates: HashMap::new(), pictures: crate::documents::pictures::Pictures::new(ctx.background) };
     Ok(Box::new(PagedDocument::new(stack, OdpSlides(inner))))
 }
 

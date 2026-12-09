@@ -1,6 +1,7 @@
 //! What the document layer needs from the operating system: local time, the ANSI and other
-//! code pages, an image decoder, a media player, and a way to wake the window from another thread. The Windows side installs the real ones at start
-//! (`src/win/platform.rs`); until then (and off Windows, where only tests run) the stand-ins
+//! code pages, an image decoder, a media player, fonts and signature checks. (Waking the
+//! window from another thread comes with each document's context: see `later`.) The Windows
+//! side installs the real ones at start (`src/win/platform.rs`); until then (and off Windows, where only tests run) the stand-ins
 //! below apply: UTC, Windows-1252 and no image decoder.
 //!
 //! Keeping these behind function pointers keeps every module in this directory but `pdf`
@@ -45,9 +46,6 @@ pub struct Platform {
     pub spawn_photo_decoder: fn(&PhotoInput) -> io::Result<Pipes>,
     /// A decoder's peak working set in MB, once it has decoded (for the trace).
     pub photo_decoded: fn(u32),
-    /// Asks the window to paint again: called from a background thread when something it
-    /// was waiting for is ready (a picture decoded off the paint path). Never blocks.
-    pub wake: fn(),
     /// Opens an audio or video file for playing (it starts when the preview says so).
     pub open_media: fn(&Path) -> Result<Box<dyn Engine>, String>,
     /// Loads a font file (sfnt or collection) for this process only, by GDI, so text in
@@ -85,7 +83,6 @@ pub const PORTABLE: Platform = Platform {
     draw_metafile: |_, _, _| Err(NO_DECODER.to_string()),
     spawn_photo_decoder: |_| Err(io::Error::new(io::ErrorKind::Unsupported, NO_DECODER)),
     photo_decoded: |_| {},
-    wake: || {},
     open_media: |_| Err(NO_PLAYER.to_string()),
     load_font: |_| Err(NO_FONTS.to_string()),
     unpack_woff2: |_| Err(NO_FONTS.to_string()),

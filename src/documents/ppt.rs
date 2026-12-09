@@ -40,7 +40,7 @@ const SHAPE: u16 = 0xF004;
 const USER_EDIT: u16 = 0x0FF5;
 const PERSIST_DIR: u16 = 0x1772;
 
-fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let bad = || "This isn't a PowerPoint 97-2003 presentation, or it is damaged".to_string();
     let file = File::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
     let mut cf = CompoundFile::open(file).map_err(|_| bad())?;
@@ -65,7 +65,7 @@ fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     } else if slides.len() > CAP {
         cards.footer(&format!("Only the first {CAP} slides are shown"));
     }
-    Ok(cards.document("ppt", Source::Owned(Vec::new())))
+    Ok(cards.document("ppt", Source::Owned(Vec::new()), ctx.background))
 }
 
 fn u16_at(b: &[u8], i: usize) -> Option<u16> {

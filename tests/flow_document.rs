@@ -22,7 +22,7 @@ fn picture(key: &str, h: i32) -> Block {
 }
 
 fn doc<P: PictureSource>(blocks: Vec<Block>, pictures: P) -> FlowDocument<P> {
-    FlowDocument::new("test", Budget::default().finish(blocks), pictures)
+    FlowDocument::new("test", Budget::default().finish(blocks), pictures, qlite::documents::Background::INLINE)
 }
 
 fn view(d: &mut dyn Document, vp: &Viewport) -> Frame {
@@ -108,7 +108,7 @@ fn a_document_cut_by_its_budget_says_so() {
     let budget = Budget::new(10);
     let kept = budget.text("A long first paragraph");
     assert!(budget.spent());
-    let mut d = FlowDocument::new("test", budget.finish(vec![para(kept)]), flow::NoPictures);
+    let mut d = FlowDocument::new("test", budget.finish(vec![para(kept)]), flow::NoPictures, qlite::documents::Background::INLINE);
     assert!(d.capped());
     let f = view(&mut d, &Viewport::new(600, 400));
     let texts = f.texts();

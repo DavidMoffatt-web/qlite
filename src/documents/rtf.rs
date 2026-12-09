@@ -30,7 +30,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
         return Err("This isn't an RTF file, or it is damaged".to_string());
     }
     let parsed = parse(&map);
-    Ok(FlowDocument::boxed("rtf", parsed.flowed, HexPictures { map, pictures: parsed.pictures }))
+    Ok(FlowDocument::boxed("rtf", parsed.flowed, HexPictures { map, pictures: parsed.pictures }, ctx.background))
 }
 
 /// A parsed RTF document: its blocks, and where each picture's hex data sits in the source.

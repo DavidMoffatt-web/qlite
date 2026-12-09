@@ -4,7 +4,7 @@
 //! A picture is decoded on a background thread the first time it is asked for, so a paint
 //! never waits for one (an inline HEIC photo takes a decoder process and a few hundred
 //! milliseconds): it shows as [`Picture::Loading`] until it is ready, and the thread wakes the
-//! window then (`platform::wake`). The thread starts with the first picture, decodes one at a
+//! window then (the document's [`Background`]). The thread starts with the first picture, decodes one at a
 //! time in the order they were asked for (a view asks top to bottom) and ends with the document.
 //!
 //! Each copy is kept for the size and background it was decoded at, so it is painted at its
@@ -21,7 +21,7 @@ use std::{
     },
 };
 
-use crate::documents::{picture_decoding, platform, Bitmap, Color, Size};
+use crate::documents::{picture_decoding, Background, Bitmap, Color, Size};
 
 /// Decoded pixels kept for pictures off screen. The same as a PDF's page cache.
 pub const BUDGET_BYTES: usize = 4 * 1024 * 1024;
@@ -51,7 +51,6 @@ enum Slot {
 }
 
 /// Decoded pictures of one document. See the module notes.
-#[derive(Default)]
 pub struct Pictures {
     slots: HashMap<Key, Slot>,
     /// Pictures that can't be decoded at any size.
@@ -59,6 +58,8 @@ pub struct Pictures {
     worker: Option<Worker>,
     /// Counts views ([`end_view`](Self::end_view)), to tell which copies the current one used.
     view: u64,
+    /// Repaints the window when a picture is ready.
+    wake: fn(),
 }
 
 struct Job {
@@ -74,7 +75,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn start() -> Option<Worker> {
+    fn start(wake: fn()) -> Option<Worker> {
         let (jobs, rx) = mpsc::channel::<Job>();
         let (tx, done) = mpsc::channel::<Done>();
         std::thread::Builder::new()
@@ -87,7 +88,7 @@ impl Worker {
                     if tx.send((key, result)).is_err() {
                         return;
                     }
-                    (platform::get().wake)();
+                    wake();
                 }
             })
             .ok()?;
@@ -96,6 +97,13 @@ impl Worker {
 }
 
 impl Pictures {
+    /// No pictures yet; the window is woken through `bg` as each is decoded. The worker
+    /// thread is always a thread of its own (it lives as long as the document), whatever
+    /// `bg` does with one-off jobs.
+    pub fn new(bg: Background) -> Pictures {
+        Pictures { slots: HashMap::new(), failed: HashSet::new(), worker: None, view: 0, wake: bg.wake }
+    }
+
     /// Picture `name` at `size`, see-through parts over `bg`, its encoded bytes fetched by
     /// `load` only when a decode is needed. A failure is remembered for every size.
     pub fn get(&mut self, name: &str, size: Size, bg: Color, load: impl FnOnce() -> Option<Vec<u8>>) -> Picture {
@@ -117,7 +125,7 @@ impl Pictures {
             return Picture::Failed;
         };
         if self.worker.is_none() {
-            self.worker = Worker::start();
+            self.worker = Worker::start(self.wake);
         }
         let job = Job { key, bytes };
         match &self.worker {

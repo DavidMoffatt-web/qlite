@@ -27,7 +27,7 @@ use crate::documents::{
     theme::Palette,
     image::fit_within,
     flow::RunStyle,
-    page_stack, platform, rtf, sheet, theme, Align, Color, Document, Frame, Item, Measure, OpenContext, Rect, Size, TextStyle, Viewport,
+    later::Background, page_stack, platform, rtf, sheet, theme, Align, Color, Document, Frame, Item, Measure, OpenContext, Rect, Size, TextStyle, Viewport,
 };
 
 const BAR_BG: Color = Color::hex(0x3C3C3C);
@@ -101,7 +101,8 @@ struct Fields {
 impl Fields {
     /// The header's flow in `pal`'s colours, on its panel.
     fn flow(&self, pal: &Palette) -> FlowView {
-        FlowView::new(header_blocks(self, pal), pal.on(pal.panel), MARGIN_X, MARGIN_Y)
+        // A header has no pictures, so nothing to wake the window for.
+        FlowView::new(header_blocks(self, pal), pal.on(pal.panel), MARGIN_X, MARGIN_Y, Background::INLINE)
     }
 }
 
@@ -259,7 +260,7 @@ impl MailDocument {
         if !blocks.is_empty() {
             let pictures = Rc::new(pictures);
             // The body is the sender's page: white paper in both modes.
-            self.push(Kind::Body { flow: FlowView::new(blocks, Palette::LIGHT, MARGIN_X, MARGIN_Y), pictures }, label, None);
+            self.push(Kind::Body { flow: FlowView::new(blocks, Palette::LIGHT, MARGIN_X, MARGIN_Y, self.ctx.background), pictures }, label, None);
         }
 
         for ((a, id), lab) in pages.into_iter().zip(ids).zip(page_labels) {

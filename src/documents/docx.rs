@@ -25,7 +25,7 @@ const DEFAULT_AFTER: i32 = 120;
 /// Size of a placeholder whose part gives none, at 96 dpi.
 const DEFAULT_BOX: (i32, i32) = (240, 140);
 
-fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let mut pkg = Package::open(path)?;
     let main = pkg.main_part().unwrap_or_else(|| "word/document.xml".to_string());
     let root = pkg.xml_part(&main).map_err(PartError::reason)?;
@@ -38,7 +38,7 @@ fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let blocks = parser.blocks(body);
     let flowed = parser.budget.finish(blocks);
     drop(root);
-    Ok(FlowDocument::boxed("docx", flowed, pkg))
+    Ok(FlowDocument::boxed("docx", flowed, pkg, ctx.background))
 }
 
 // ---------------------------------------------------------------------------------------------

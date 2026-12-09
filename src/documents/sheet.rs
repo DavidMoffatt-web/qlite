@@ -19,7 +19,7 @@ use std::{
     fs::File,
     io::BufReader,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver},
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
 };
 
 use calamine::{
@@ -27,7 +27,8 @@ use calamine::{
 };
 
 use super::grid::{self, Axis, CellStyle, CondLook, GridCell, GridSource, Merge, Run, VAlign};
-use super::{theme, Align, Color, Document, Format, Frame, Measure, OpenContext, Selectable, Viewport};
+use super::later::{Answer, Later};
+use super::{theme, Align, Background, Color, Document, Format, Frame, Measure, OpenContext, Selectable, Viewport};
 use numfmt::NumFmt;
 use xlsx_formats::Xf;
 
@@ -45,6 +46,8 @@ pub struct SheetDocument {
     sheets: Vec<String>,
     active: usize,
     cells: Cells,
+    /// Starts the read of the rest of a sheet's rows (and wakes the window when it is in).
+    bg: Background,
 }
 
 /// Rows read before the first paint: a few screens, so a big sheet shows straight away.
@@ -118,7 +121,8 @@ struct Cells {
     /// say, or a package that could not be read for them).
     layout: Option<(Axis, Axis)>,
     /// The same sheet read up to the cap, while a background thread is still reading it.
-    rest: Option<Receiver<Cells>>,
+    /// Dropped (another sheet, another file), it stops that read.
+    rest: Option<Later<Cells>>,
     /// [`plain`](Self::plain), worked out on the first paint.
     plain: std::cell::OnceCell<bool>,
 }
@@ -161,11 +165,15 @@ impl Cells {
     /// are. A failed read keeps what is here.
     fn take_rest(&mut self, wait: bool) {
         let Some(rest) = &self.rest else { return };
-        let got = if wait { rest.recv().ok() } else { rest.try_recv().ok() };
-        if let Some(cells) = got {
-            *self = cells;
-        } else if wait {
-            self.rest = None;
+        let got = match rest.take() {
+            Answer::Ready(cells) => Some(cells),
+            Answer::Waiting if wait => rest.wait(),
+            Answer::Waiting => return,
+            Answer::None => None,
+        };
+        match got {
+            Some(cells) => *self = cells,
+            None => self.rest = None,
         }
     }
 }
@@ -268,7 +276,7 @@ fn check_unpacked(path: &Path) -> Result<(), String> {
 }
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let (sheets, cells) = load_first(path, None, ctx.max_rows, ctx.max_cols)?;
+    let (sheets, cells) = load_first(path, None, ctx.max_rows, ctx.max_cols, ctx.background)?;
     Ok(Box::new(SheetDocument {
         path: path.to_path_buf(),
         max_rows: ctx.max_rows,
@@ -276,33 +284,31 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
         sheets,
         active: 0,
         cells,
+        bg: ctx.background,
     }))
 }
 
 /// [`load`] for the first paint: up to [`FIRST_ROWS`] rows now and, if the sheet may go on
-/// past them, the rest (up to `max_rows`) from a background thread.
+/// past them, the rest (up to `max_rows`) from a background thread, started through `bg`.
 /// Sheet names, and the first rows with the rest of the rows still being read (if any) in
 /// [`Cells::rest`].
 type FirstLoad = (Vec<String>, Cells);
 
-fn load_first(path: &Path, name: Option<&str>, max_rows: usize, max_cols: usize) -> Result<FirstLoad, String> {
+fn load_first(path: &Path, name: Option<&str>, max_rows: usize, max_cols: usize, bg: Background) -> Result<FirstLoad, String> {
+    let go_on = AtomicBool::new(false);
     if max_rows <= FIRST_ROWS || matches!(kind(path), Kind::Whole) {
-        return load(path, name, max_rows, max_cols, u64::MAX);
+        return load(path, name, max_rows, max_cols, u64::MAX, &go_on);
     }
-    let (sheets, mut cells) = load(path, name, FIRST_ROWS, max_cols, FIRST_MERGE_BUDGET)?;
+    let (sheets, mut cells) = load(path, name, FIRST_ROWS, max_cols, FIRST_MERGE_BUDGET, &go_on)?;
     if cells.rows.len() < FIRST_ROWS {
         return Ok((sheets, cells));
     }
     let name = name.map(str::to_string).or_else(|| sheets.first().cloned());
-    let (tx, rx) = mpsc::channel();
     let path = path.to_path_buf();
-    std::thread::spawn(move || {
-        if let Ok((_, cells)) = load(&path, name.as_deref(), max_rows, max_cols, u64::MAX) {
-            // The document may have gone (another file, another tab): nobody to tell.
-            let _ = tx.send(cells);
-        }
-    });
-    cells.rest = Some(rx);
+    // The document may go (another file, another tab): the read then stops at the next cell.
+    let rest = bg.start("sheet rows", move |stop| load(&path, name.as_deref(), max_rows, max_cols, u64::MAX, stop).ok().map(|(_, c)| c));
+    // No thread to be had: the first rows are all it shows.
+    cells.rest = rest.ok();
     Ok((sheets, cells))
 }
 
@@ -327,12 +333,14 @@ fn kind(path: &Path) -> Kind {
 /// Opens the workbook once and reads sheet `name` (the first sheet if `None`), keeping at
 /// most `max_rows` by `max_cols` cells from A1. Returns every sheet's name too.
 /// Up to `merge_budget` bytes of sheet XML past the cap are read looking for merged cells.
+/// Cell reading gives up (an error) once `stop` is set.
 fn load(
     path: &Path,
     name: Option<&str>,
     max_rows: usize,
     max_cols: usize,
     merge_budget: u64,
+    stop: &AtomicBool,
 ) -> Result<(Vec<String>, Cells), String> {
     fn pick(sheets: &[String], name: Option<&str>) -> Result<String, String> {
         name.or(sheets.first().map(String::as_str)).map(str::to_string).ok_or_else(|| "Workbook has no sheets".to_string())
@@ -359,7 +367,7 @@ fn load(
             let ranges: Vec<Merge> = formats.iter().flat_map(|f| f.cond.iter().flat_map(|c| c.ranges.iter().copied())).collect();
             let mut values: HashMap<(u32, u32), f64> = HashMap::new();
             let mut cells = stream(
-                || reader.next_cell().map_err(|e| e.to_string()),
+                || next_unless(stop, || reader.next_cell().map_err(|e| e.to_string())),
                 max_rows,
                 max_cols,
                 |r, c| formats.as_ref().and_then(|f| f.xf(r, c).map(|x| (x, f.date1904))),
@@ -395,7 +403,13 @@ fn load(
             let sheets = visible(wb.sheets_metadata());
             let name = pick(&sheets, name)?;
             let mut reader = wb.worksheet_cells_reader(&name).map_err(|e| e.to_string())?;
-            let cells = stream(|| reader.next_cell().map_err(|e| e.to_string()), max_rows, max_cols, |_, _| None, |_, _, _| {})?;
+            let cells = stream(
+                || next_unless(stop, || reader.next_cell().map_err(|e| e.to_string())),
+                max_rows,
+                max_cols,
+                |_, _| None,
+                |_, _, _| {},
+            )?;
             Ok((sheets, cells))
         }
         Kind::Whole => {
@@ -461,6 +475,7 @@ pub struct Book {
     sheets: Vec<String>,
     /// xls/ods: the sheets read with the first, by index (the first is taken at open).
     read: Vec<Option<Cells>>,
+    bg: Background,
 }
 
 /// Opens `path` as a [`Book`], with its first sheet's document.
@@ -471,6 +486,7 @@ pub fn open_book(path: &Path, ctx: &OpenContext) -> Result<(Book, Box<dyn Docume
         max_cols: ctx.max_cols,
         sheets: Vec::new(),
         read: Vec::new(),
+        bg: ctx.background,
     };
     let first = match kind(path) {
         Kind::Whole => {
@@ -482,7 +498,7 @@ pub fn open_book(path: &Path, ctx: &OpenContext) -> Result<(Book, Box<dyn Docume
             cells
         }
         _ => {
-            let (sheets, cells) = load_first(path, None, ctx.max_rows, ctx.max_cols)?;
+            let (sheets, cells) = load_first(path, None, ctx.max_rows, ctx.max_cols, ctx.background)?;
             book.sheets = sheets;
             cells
         }
@@ -502,7 +518,7 @@ impl Book {
         let name = self.sheets.get(index).ok_or("This sheet couldn't be read")?.clone();
         let cells = match self.read.get_mut(index).and_then(Option::take) {
             Some(cells) => cells,
-            None => load_first(&self.path, Some(&name), self.max_rows, self.max_cols)?.1,
+            None => load_first(&self.path, Some(&name), self.max_rows, self.max_cols, self.bg)?.1,
         };
         Ok(self.document(index, cells))
     }
@@ -515,11 +531,20 @@ impl Book {
             sheets: self.sheets.clone(),
             active,
             cells,
+            bg: self.bg,
         })
     }
 }
 
 /// Reads cells in row order from `next` until the row cap, formatting each with `format_of`.
+/// The next cell from `next`, or an error once `stop` is set.
+fn next_unless<T>(stop: &AtomicBool, next: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    if stop.load(Relaxed) {
+        return Err("stopped".to_string());
+    }
+    next()
+}
+
 fn stream<'a, 'f>(
     mut next: impl FnMut() -> Result<Option<Cell<DataRef<'a>>>, String>,
     max_rows: usize,
@@ -657,7 +682,7 @@ impl Document for SheetDocument {
         if index == self.active {
             return true;
         }
-        match load_first(&self.path, Some(name), self.max_rows, self.max_cols) {
+        match load_first(&self.path, Some(name), self.max_rows, self.max_cols, self.bg) {
             Ok((_, cells)) => {
                 self.cells = cells;
                 self.active = index;

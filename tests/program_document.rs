@@ -15,7 +15,7 @@ use qlite::documents::{
         hash::{self, Check, Hash, Wait},
         msi, pe, Trust,
     },
-    Document, FixedMeasure, Item, OpenContext, Viewport,
+    later, Background, Document, FixedMeasure, Item, OpenContext, Viewport,
 };
 use qlite::update::{sha256, Sha256};
 use support::{
@@ -176,24 +176,18 @@ fn view_text(doc: &mut Box<dyn Document>) -> String {
     doc.view(&Viewport::new(1200, 100_000), &FixedMeasure).texts().join(" | ")
 }
 
-/// Views until the signature check has answered (it runs on a background thread).
-fn settled(doc: &mut Box<dyn Document>) -> String {
-    for _ in 0..200 {
-        let t = view_text(doc);
-        if !t.contains("Checking") {
-            return t;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    panic!("the signature check never answered: {}", view_text(doc));
-}
 
 /// Opens with the hash and the VirusTotal link switched on (both are off by default).
 fn open(dir: &TempDir, name: &str, bytes: &[u8]) -> Box<dyn Document> {
     open_with(dir, name, bytes, OpenContext { program_hash: true, virustotal: true, ..OpenContext::default() })
 }
 
+/// The signature check and the hash run there and then, so the first view shows their answers.
 fn open_with(dir: &TempDir, name: &str, bytes: &[u8], ctx: OpenContext) -> Box<dyn Document> {
+    open_as_is(dir, name, bytes, OpenContext { background: Background::INLINE, ..ctx })
+}
+
+fn open_as_is(dir: &TempDir, name: &str, bytes: &[u8], ctx: OpenContext) -> Box<dyn Document> {
     install();
     let p = dir.join(name);
     std::fs::write(&p, bytes).unwrap();
@@ -205,7 +199,7 @@ fn a_signed_program_shows_what_it_is_and_who_signed_it() {
     let dir = TempDir::new("exe");
     let mut doc = open(&dir, "signed-tides.exe", &pe_file(false, STRINGS, Some(&signature()), 1_764_000_000));
     assert_eq!(doc.kind(), "program");
-    let t = settled(&mut doc);
+    let t = view_text(&mut doc);
     for want in [
         "Windows app \u{2022} 64-bit (x64)",
         "Harbour Tide Planner",
@@ -228,11 +222,11 @@ fn a_signed_program_shows_what_it_is_and_who_signed_it() {
 fn an_unsigned_dll_and_a_catalog_signed_one() {
     let dir = TempDir::new("dll");
     let mut doc = open(&dir, "helper.dll", &pe_file(true, &STRINGS[..2], None, 0xFFFF_FFF0));
-    let t = settled(&mut doc);
+    let t = view_text(&mut doc);
     assert!(t.contains("Library (DLL) \u{2022} 64-bit (x64)") && t.contains("Not signed"), "{t}");
     assert!(!t.contains("Built"), "a hash in the date field is not shown as a date: {t}");
     let mut doc = open(&dir, "catalog.dll", &pe_file(true, &STRINGS[..2], None, 0));
-    assert!(settled(&mut doc).contains("Windows vouches for this file"));
+    assert!(view_text(&mut doc).contains("Windows vouches for this file"));
 }
 
 #[test]
@@ -295,9 +289,9 @@ fn an_installer_shows_its_product_version_and_maker() {
         &[(&names[0], &pool), (&names[1], &data), (&names[2], &props), ("\u{5}SummaryInformation", &si), ("\u{5}DigitalSignature", &sig)],
     );
     install();
-    let mut doc = documents::open(&path, &OpenContext::default());
+    let mut doc = documents::open(&path, &OpenContext { background: Background::INLINE, ..OpenContext::default() });
     assert_eq!(doc.kind(), "program");
-    let t = settled(&mut doc);
+    let t = view_text(&mut doc);
     for want in ["Windows Installer package", "Tide Planner", "Harbour Software Ltd", "2.5.7", "64-bit (x64)", "1033", "All users", "Valid: Windows trusts", "Harbour Code Signing CA"] {
         assert!(t.contains(want), "{want:?} missing from {t}");
     }
@@ -332,17 +326,6 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Views until the hash has been worked out (on a background thread, after the first paint).
-fn hashed(doc: &mut Box<dyn Document>) -> String {
-    for _ in 0..400 {
-        let t = view_text(doc);
-        if !t.contains("Calculating") && !t.contains("Checking") {
-            return t;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    panic!("the hash never came: {}", view_text(doc));
-}
 
 /// Where the link whose text starts with `word` was drawn: its centre.
 fn link_at(doc: &mut Box<dyn Document>, word: &str) -> (i32, i32) {
@@ -360,10 +343,23 @@ fn link_at(doc: &mut Box<dyn Document>, word: &str) -> (i32, i32) {
 fn the_card_shows_the_files_sha256_once_it_has_painted() {
     let dir = TempDir::new("exe-hash");
     let bytes = pe_file(false, STRINGS, None, 0);
-    let mut doc = open(&dir, "tides.exe", &bytes);
+    // Jobs are held until the test runs them, to see when the hash starts.
+    static HELD: Mutex<Vec<(&str, later::Job)>> = Mutex::new(Vec::new());
+    fn hold(name: &'static str, job: later::Job) -> std::io::Result<()> {
+        HELD.lock().unwrap().push((name, job));
+        Ok(())
+    }
+    let background = Background { spawn: hold, ..Background::INLINE };
+    let mut doc = open_as_is(&dir, "tides.exe", &bytes, OpenContext { program_hash: true, virustotal: true, background, ..OpenContext::default() });
+    let started = |name| HELD.lock().unwrap().iter().filter(|(n, _)| *n == name).count();
+    assert_eq!(started("sha256"), 0, "not before the first paint");
     let first = view_text(&mut doc);
     assert!(first.contains("SHA-256 | Calculating\u{2026}"), "{first}");
-    let t = hashed(&mut doc);
+    assert_eq!(started("sha256"), 1, "started once the card had painted");
+    for (_, job) in HELD.lock().unwrap().drain(..) {
+        job();
+    }
+    let t = view_text(&mut doc);
     let want = hex(&sha256(&bytes));
     // A narrow column may wrap the digits.
     assert!(t.replace(" | ", "").contains(&format!("SHA-256{want}")), "{t}");
@@ -376,7 +372,7 @@ fn copy_and_virustotal_links_hand_the_hash_on_and_nothing_else() {
     let dir = TempDir::new("exe-links");
     let bytes = pe_file(true, STRINGS, None, 0);
     let mut doc = open(&dir, "links.dll", &bytes);
-    hashed(&mut doc);
+    view_text(&mut doc);
     let want = hex(&sha256(&bytes));
     let vp = Viewport::new(1200, 100_000);
     let (x, y) = link_at(&mut doc, "Copy");
@@ -399,13 +395,13 @@ fn a_checksum_file_next_to_the_program_is_compared() {
         format!("{}  dist/Good.EXE\n{}  bad.exe\n", hex(&sha256(&good)), hex(&sha256(&good))),
     )
     .unwrap();
-    let t = hashed(&mut open(&dir, "good.exe", &good));
+    let t = view_text(&mut open(&dir, "good.exe", &good));
     assert!(t.contains("Checksum | Matches SHA256SUMS"), "{t}");
-    let t = hashed(&mut open(&dir, "bad.exe", &bad));
+    let t = view_text(&mut open(&dir, "bad.exe", &bad));
     assert!(t.contains("Checksum | Doesn't match SHA256SUMS"), "{t}");
     // Its own .sha256 file, only the digits, comes before SHA256SUMS.
     std::fs::write(dir.join("bad.exe.sha256"), format!("{}\r\n", hex(&sha256(&bad)).to_uppercase())).unwrap();
-    let t = hashed(&mut open(&dir, "bad.exe", &bad));
+    let t = view_text(&mut open(&dir, "bad.exe", &bad));
     assert!(t.contains("Checksum | Matches bad.exe.sha256"), "{t}");
 }
 
@@ -443,7 +439,7 @@ fn the_card_says_how_far_the_hash_got() {
     let pal = documents::theme::palette();
     let text = |h: Hash| {
         let prog = documents::program::Program::read(&p, Path::new("a.exe")).unwrap().with_trust(Trust::NotSigned).with_hash(h, true);
-        let mut doc = documents::flow::FlowDocument::boxed("t", prog.cards(&pal), documents::flow::NoPictures);
+        let mut doc = documents::flow::FlowDocument::boxed("t", prog.cards(&pal), documents::flow::NoPictures, documents::Background::INLINE);
         view_text(&mut doc)
     };
     assert!(text(Hash::Waiting(Wait::Big)).contains("Not worked out yet: the file is over 512 MB"));
@@ -468,9 +464,9 @@ fn the_hash_and_the_virustotal_link_are_off_unless_switched_on() {
     let dir = TempDir::new("exe-switches");
     let bytes = pe_file(false, STRINGS, None, 0);
     let mut doc = open_with(&dir, "off.exe", &bytes, OpenContext::default());
-    let t = settled(&mut doc);
+    let t = view_text(&mut doc);
     assert!(!t.contains("SHA-256") && !t.contains("Calculating") && !t.contains("VirusTotal"), "{t}");
     let mut doc = open_with(&dir, "hash-only.exe", &bytes, OpenContext { program_hash: true, ..OpenContext::default() });
-    let t = hashed(&mut doc);
+    let t = view_text(&mut doc);
     assert!(t.contains("Copy") && !t.contains("VirusTotal"), "{t}");
 }

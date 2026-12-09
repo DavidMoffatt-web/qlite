@@ -34,11 +34,11 @@ const MAX_STREAM: u64 = 64 * 1024 * 1024;
 /// only this many and marks the budget cut.
 const MAX_CHARS: u32 = budget::MAX_CHARS as u32;
 
-fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let file = File::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
     let mut cf = CompoundFile::open(file).map_err(|_| "This isn't a Word 97-2003 document, or it is damaged".to_string())?;
     let parsed = parse_compound(&mut cf)?;
-    Ok(FlowDocument::boxed("doc", parsed.flowed, DataPictures { pictures: parsed.pictures, cf }))
+    Ok(FlowDocument::boxed("doc", parsed.flowed, DataPictures { pictures: parsed.pictures, cf }, ctx.background))
 }
 
 /// A picture in the Data stream: where its image bytes are, and what they are.
