@@ -13,13 +13,15 @@ A preview reads the file, so qlite is careful with what a file can ask of it.
 
 ## The preview sandbox
 
-Each preview runs in a sandbox it sets up before it opens the file. It can read your files but
-can't create, change or delete them, can't load add-in DLLs or run code from data, and can't read
-the clipboard. Windows enforces this, so it holds even if a file manages to take over the program
-reading it.
+Each preview runs in a sandbox, started at low integrity by the tray process. It can read your
+files but can't create, change or delete them, can't load add-in DLLs or run code from data,
+can't start other programs, can't send messages or key presses to your other windows, and can't
+read the clipboard. Photos are decoded in a separate process with the same limits. Windows
+enforces this, so it holds even if a file manages to take over the program reading it.
 
-What the sandbox does not stop is reading. PDFs are read by pdfium and pictures by Windows' own
-codecs, so keep Windows and `pdfium.dll` up to date.
+What the sandbox does not stop is reading: a preview taken over by a file could read your files
+or the screen, and Windows doesn't keep a low-integrity program off the network. PDFs are read by
+pdfium and pictures by Windows' own codecs, so keep Windows and `pdfium.dll` up to date.
 
 If previews stop working on a computer whose other software has to load into every program (some
 remote-desktop add-ins do), set `sandbox = false` under `[security]` in the

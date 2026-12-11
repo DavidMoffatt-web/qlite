@@ -97,8 +97,15 @@ impl Source for HevcFirst<'_> {
     }
 }
 
-/// Starts a decoder: this exe again, with no window and no stderr.
+/// Starts a decoder: this exe again, with no window and no stderr; asked of the Helper by a
+/// sandboxed Viewer.
 pub fn spawn(input: &PhotoInput) -> io::Result<Pipes> {
+    // A sandboxed Viewer may not start processes when a Helper runs: the Helper does it.
+    if super::sandbox::active() {
+        if let Some(broker) = super::decoder_broker::window() {
+            return super::decoder_broker::spawn(broker, input);
+        }
+    }
     let mut cmd = Command::new(std::env::current_exe()?);
     match input {
         PhotoInput::File(path) => cmd.arg("--decode-photo").arg(path),

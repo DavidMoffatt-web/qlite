@@ -47,7 +47,10 @@ pub fn claim(name: &str) -> (Option<HANDLE>, bool) {
 /// its timeout instead.
 pub fn ready_event() -> Option<HANDLE> {
     let name = wide(VIEWER_READY_EVENT);
-    unsafe { CreateEventW(None, false, false, PCWSTR(name.as_ptr())).ok() }
+    let event = unsafe { CreateEventW(None, false, false, PCWSTR(name.as_ptr())).ok() }?;
+    // Viewers started at low integrity open it to signal it.
+    super::sandbox::label_low_object(event);
+    Some(event)
 }
 
 /// The ready event, opened early by [`hold_ready`].

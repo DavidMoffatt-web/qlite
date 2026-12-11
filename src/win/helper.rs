@@ -86,7 +86,22 @@ fn apply_hook_settings(k: &qlite::settings::HookKeys) {
 /// folder must never hold up a key press). The worker then applies what changed (see
 /// `qlite::helper`'s `SettingsLoaded`); each Preview reads the rest when it opens.
 fn reload_settings() {
-    std::thread::spawn(|| post(Event::SettingsLoaded(super::load_settings())));
+    std::thread::spawn(|| {
+        let loaded = super::load_settings();
+        set_sandbox(loaded.settings.sandbox);
+        post(Event::SettingsLoaded(loaded));
+    });
+}
+
+/// `[security] sandbox`, as last read: Viewers are then started at low integrity.
+static SANDBOX: AtomicBool = AtomicBool::new(false);
+
+fn set_sandbox(on: bool) {
+    if on && !SANDBOX.swap(true, Ordering::Relaxed) {
+        // Before the first sandboxed Viewer: it can't label its log folder itself.
+        super::sandbox::prepare_folder();
+    }
+    SANDBOX.store(on, Ordering::Relaxed);
 }
 
 /// Posts an event to the worker thread. Cheap enough for the hook: a channel send and one
@@ -179,6 +194,8 @@ pub fn run() {
     // Settings are read at start, and again when the settings window saves (a Viewer reads
     // its own on open). The key is needed before the hook goes in.
     let loaded = super::load_settings();
+    set_sandbox(loaded.settings.sandbox);
+    super::decoder_broker::start();
     apply_hook_settings(&loaded.settings.keys());
     let key_name = loaded.settings.preview_key.name();
     debug::emit(|| DebugEvent::PreviewKey { name: &key_name });
@@ -566,6 +583,35 @@ impl ViewerProcess for Win32 {
 
     fn start(&mut self, path: &Path, failed: bool) {
         let Ok(exe) = std::env::current_exe() else { return };
+        if SANDBOX.load(Ordering::Relaxed) {
+            // Sandboxed: at low integrity from the start (`low_spawn`). Should that fail, the
+            // Viewer is started as below and lowers itself.
+            let mut args: Vec<&std::ffi::OsStr> = vec![path.as_os_str()];
+            if failed {
+                args.push("--failed".as_ref());
+            }
+            if debug::on() {
+                args.push("--debug".as_ref());
+            }
+            let settings = qlite::settings::default_path();
+            let env: Vec<(&str, &std::ffi::OsStr)> =
+                settings.iter().map(|s| (qlite::settings::SETTINGS_ENV, s.as_os_str())).collect();
+            let started = Instant::now();
+            match super::low_spawn::start(&exe, &args, &env, None, false) {
+                Ok(child) => {
+                    let pid = child.pid;
+                    debug::emit(|| DebugEvent::ViewerSpawn {
+                        viewer_pid: pid,
+                        file: path,
+                        failed,
+                        spawn_ms: started.elapsed().as_secs_f64() * 1000.0,
+                    });
+                    self.watch(pid, child.process);
+                    return;
+                }
+                Err(e) => debug::emit(|| DebugEvent::ViewerSpawnError { error: &e }),
+            }
+        }
         let mut cmd = Command::new(exe);
         cmd.arg(path);
         if failed {

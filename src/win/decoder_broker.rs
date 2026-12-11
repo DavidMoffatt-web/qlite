@@ -1,0 +1,229 @@
+//! Photo decoders for sandboxed Viewers, started by the Helper. A sandboxed Viewer may start
+//! no process at all (so a file that takes it over can't either); when it needs a decoder it
+//! makes the two pipes and asks the Helper, which starts `qlite.exe --decode-photo...` at low
+//! integrity on those pipes and gives the Viewer a handle that can only end or wait for it.
+//!
+//! The Helper's end is a message-only window on a thread of its own, so a slow process start
+//! never holds up the keyboard hook.
+
+use std::{
+    ffi::OsStr,
+    fs::File,
+    io,
+    os::windows::{ffi::OsStrExt, io::FromRawHandle},
+    path::Path,
+};
+
+use qlite::{
+    handover::{DECODER_BROKER_CLASS, SPAWN_DECODER},
+    photo_pipe::{PhotoInput, Pipes, Process},
+};
+use windows::{
+    core::{PCWSTR, PWSTR},
+    Win32::{
+        Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, HWND, LPARAM, LRESULT, WPARAM},
+        System::{
+            DataExchange::COPYDATASTRUCT,
+            LibraryLoader::GetModuleHandleW,
+            Pipes::CreatePipe,
+            Threading::{
+                GetCurrentProcess, GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+                PROCESS_DUP_HANDLE, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+            },
+        },
+        UI::WindowsAndMessaging::{
+            ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, GetMessageW, RegisterClassW,
+            SendMessageTimeoutW, TranslateMessage, HWND_MESSAGE, MSG, MSGFLT_ALLOW, SMTO_ABORTIFHUNG, WINDOW_EX_STYLE, WINDOW_STYLE,
+            WM_COPYDATA, WNDCLASSW,
+        },
+    },
+};
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+// ---- the Helper's end ---------------------------------------------------------------------
+
+/// Starts the broker's thread and window. Called once by the Helper.
+pub fn start() {
+    let _ = std::thread::Builder::new().name("decoder-broker".into()).spawn(|| unsafe {
+        let class = wide(DECODER_BROKER_CLASS);
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hinst.into(), lpszClassName: PCWSTR(class.as_ptr()), ..Default::default() };
+        RegisterClassW(&wc);
+        let Ok(h) = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(class.as_ptr()),
+            PCWSTR::null(),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            None,
+            hinst,
+            None,
+        ) else {
+            return;
+        };
+        // Viewers are at low integrity: WM_COPYDATA from them is dropped unless allowed.
+        let _ = ChangeWindowMessageFilterEx(h, WM_COPYDATA, MSGFLT_ALLOW, None);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
+}
+
+extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_COPYDATA {
+        let received = unsafe { super::instance::received(lparam) };
+        if let Some((SPAWN_DECODER, Some(data))) = received {
+            let handle = qlite::handover::parse_decoder_request(&data.to_string_lossy()).and_then(|r| unsafe { serve(&r) });
+            return LRESULT(handle.unwrap_or(0));
+        }
+        return LRESULT(0);
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// Whether process `pid` runs this same qlite.exe: only a Viewer may have decoders started.
+unsafe fn is_qlite(process: HANDLE) -> bool {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    if QueryFullProcessImageNameW(process, PROCESS_NAME_FORMAT(0), PWSTR(buf.as_mut_ptr()), &mut len).is_err() {
+        return false;
+    }
+    let theirs = String::from_utf16_lossy(&buf[..len as usize]);
+    let ours = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    !ours.is_empty() && theirs.eq_ignore_ascii_case(&ours)
+}
+
+/// Starts a decoder on the Viewer's pipe ends; the decoder's handle in the Viewer, or None.
+unsafe fn serve(r: &qlite::handover::DecoderRequest) -> Option<isize> {
+    let viewer = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, false, r.pid).ok()?;
+    let out = (|| {
+        if !is_qlite(viewer) {
+            return None;
+        }
+        let me = GetCurrentProcess();
+        let mut input = HANDLE::default();
+        let mut output = HANDLE::default();
+        DuplicateHandle(viewer, HANDLE(r.stdin as *mut _), me, &mut input, 0, true, DUPLICATE_SAME_ACCESS).ok()?;
+        if DuplicateHandle(viewer, HANDLE(r.stdout as *mut _), me, &mut output, 0, true, DUPLICATE_SAME_ACCESS).is_err() {
+            let _ = CloseHandle(input);
+            return None;
+        }
+        let exe = std::env::current_exe().ok();
+        let mut args: Vec<&OsStr> = Vec::new();
+        match &r.path {
+            Some(path) => {
+                args.push(OsStr::new("--decode-photo"));
+                args.push(path.as_os_str());
+            }
+            None => args.push(OsStr::new("--decode-photo-stdin")),
+        }
+        let started = exe.ok_or_else(String::new).and_then(|exe| {
+            super::low_spawn::start(&exe, &args, &[(super::sandbox::DECODER_ENV, OsStr::new("1"))], Some((input, output)), true)
+        });
+        let _ = CloseHandle(input);
+        let _ = CloseHandle(output);
+        let started = started.ok()?;
+        // The Viewer's handle may only end the decoder and wait for it.
+        let mut theirs = HANDLE::default();
+        let given = DuplicateHandle(
+            me,
+            started.process,
+            viewer,
+            &mut theirs,
+            (PROCESS_TERMINATE | PROCESS_SYNCHRONIZE).0,
+            false,
+            Default::default(),
+        );
+        if given.is_err() {
+            let _ = TerminateProcess(started.process, 1);
+        }
+        let _ = CloseHandle(started.process);
+        given.ok().map(|()| theirs.0 as isize)
+    })();
+    let _ = CloseHandle(viewer);
+    out
+}
+
+// ---- the Viewer's end ---------------------------------------------------------------------
+
+/// The Helper's broker window, if a Helper is running.
+pub fn window() -> Option<HWND> {
+    let class = wide(DECODER_BROKER_CLASS);
+    unsafe { FindWindowExW(HWND_MESSAGE, None, PCWSTR(class.as_ptr()), PCWSTR::null()).ok().filter(|h| !h.0.is_null()) }
+}
+
+/// A decoder the Helper started for this Viewer. Our handle can end it and wait for it.
+struct Brokered(HANDLE);
+
+impl Process for Brokered {
+    fn end(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = TerminateProcess(self.0, 1);
+                WaitForSingleObject(self.0, 5000);
+                let _ = CloseHandle(self.0);
+            }
+            self.0 = HANDLE::default();
+        }
+    }
+}
+
+impl Drop for Brokered {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// Asks the Helper for a decoder for `input`, on two new pipes.
+pub fn spawn(broker: HWND, input: &PhotoInput) -> io::Result<Pipes> {
+    unsafe {
+        // The decoder reads child_in and writes child_out; this Viewer keeps the other ends.
+        let (mut child_in, mut to_child) = (HANDLE::default(), HANDLE::default());
+        let (mut from_child, mut child_out) = (HANDLE::default(), HANDLE::default());
+        CreatePipe(&mut child_in, &mut to_child, None, 0).map_err(io::Error::other)?;
+        if let Err(e) = CreatePipe(&mut from_child, &mut child_out, None, 0) {
+            let _ = CloseHandle(child_in);
+            let _ = CloseHandle(to_child);
+            return Err(io::Error::other(e));
+        }
+        let path: Option<&Path> = match input {
+            PhotoInput::File(p) => Some(p),
+            PhotoInput::Stdin => None,
+        };
+        let request = qlite::handover::decoder_request(GetCurrentProcessId(), child_in.0 as isize, child_out.0 as isize, path);
+        let data: Vec<u16> = OsStr::new(&request).encode_wide().collect();
+        let cds = COPYDATASTRUCT { dwData: SPAWN_DECODER, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as *mut _ };
+        let mut result = 0usize;
+        let ok = SendMessageTimeoutW(
+            broker,
+            WM_COPYDATA,
+            WPARAM(0),
+            LPARAM(&cds as *const COPYDATASTRUCT as isize),
+            SMTO_ABORTIFHUNG,
+            10_000,
+            Some(&mut result),
+        );
+        // The decoder has its own copies of these now (or none was started).
+        let _ = CloseHandle(child_in);
+        let _ = CloseHandle(child_out);
+        if ok.0 == 0 || result == 0 {
+            let _ = CloseHandle(to_child);
+            let _ = CloseHandle(from_child);
+            return Err(io::Error::other("the Helper didn't start a photo decoder"));
+        }
+        Ok(Pipes {
+            stdin: Box::new(File::from_raw_handle(to_child.0)),
+            stdout: Box::new(File::from_raw_handle(from_child.0)),
+            process: Box::new(Brokered(HANDLE(result as *mut _))),
+        })
+    }
+}

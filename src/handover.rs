@@ -11,6 +11,8 @@
 //! - A file is handed over as a `WM_COPYDATA` tagged [`SHOW_PATH`], carrying the UTF-16 path.
 //! - The Helper watches the Viewer's process and reads its exit code: see [`ViewerExit`].
 
+use std::path::{Path, PathBuf};
+
 use crate::documents::ViewMode;
 use crate::settings::{Change, WindowRect, VIEWS};
 
@@ -162,6 +164,53 @@ pub fn virustotal_url(hex: &str) -> Option<String> {
 /// Helper only ever re-reads its own settings file, so any sender can do no more than that.
 pub const RELOAD_SETTINGS: usize = 0x716c_726c; // "qlrl"
 
+/// Class of the Helper's message-only window that starts photo decoders for sandboxed
+/// Viewers, which may start no process themselves (`win::decoder_broker`).
+pub const DECODER_BROKER_CLASS: &str = "qlite_decoder_broker";
+
+/// Viewer -> the decoder broker: start a photo decoder on these pipe ends. The data is
+/// [`decoder_request`]; the answer is the decoder's process handle in the Viewer, or 0.
+pub const SPAWN_DECODER: usize = 0x716c_6463; // "qldc"
+
+/// What a [`SPAWN_DECODER`] message asks for: the Viewer's process id, the handle values (in
+/// the Viewer) of the pipe ends the decoder reads and writes, and the photo's path, or none
+/// for a photo sent on the pipe.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DecoderRequest {
+    pub pid: u32,
+    pub stdin: isize,
+    pub stdout: isize,
+    pub path: Option<PathBuf>,
+}
+
+/// The data of a [`SPAWN_DECODER`] message: `pid|stdin|stdout|path`. A Windows path can't
+/// hold `|`.
+pub fn decoder_request(pid: u32, stdin: isize, stdout: isize, path: Option<&Path>) -> String {
+    let path = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    format!("{pid}|{stdin}|{stdout}|{path}")
+}
+
+/// The request in a [`SPAWN_DECODER`] message. A sandboxed Viewer sends it, so anything
+/// malformed is refused: a path must be absolute.
+pub fn parse_decoder_request(data: &str) -> Option<DecoderRequest> {
+    let mut parts = data.splitn(4, '|');
+    let pid = parts.next()?.parse().ok()?;
+    let stdin = parts.next()?.parse().ok()?;
+    let stdout = parts.next()?.parse().ok()?;
+    let path = parts.next()?;
+    let path = if path.is_empty() {
+        None
+    } else {
+        let p = PathBuf::from(path);
+        let absolute = p.is_absolute() || path.starts_with("\\\\") || path.as_bytes().get(1) == Some(&b':');
+        if !absolute || path.contains('|') {
+            return None;
+        }
+        Some(p)
+    };
+    (pid != 0 && stdin != 0 && stdout != 0).then_some(DecoderRequest { pid, stdin, stdout, path })
+}
+
 /// The data of a [`SAVE_SETTING`] message, or `None` for a change a Viewer never asks for
 /// (the theme is the tray's).
 pub fn save_message(change: &Change) -> Option<String> {
@@ -230,4 +279,27 @@ pub fn unpin(live_open: bool) -> Unpin {
 /// Whether two file paths name the same file, as Windows compares them (case-insensitive).
 pub fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     a == b || a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
+}
+
+#[cfg(test)]
+mod decoder_request_tests {
+    use super::*;
+
+    #[test]
+    fn round_trips() {
+        let path = Path::new(r"C:\Photos\IMG 1.heic");
+        let data = decoder_request(42, 0x1a4, 0x1b0, Some(path));
+        assert_eq!(
+            parse_decoder_request(&data),
+            Some(DecoderRequest { pid: 42, stdin: 0x1a4, stdout: 0x1b0, path: Some(path.to_path_buf()) })
+        );
+        assert_eq!(parse_decoder_request(&decoder_request(7, 4, 8, None)).unwrap().path, None);
+    }
+
+    #[test]
+    fn refuses_nonsense() {
+        for bad in ["", "1|2", "x|2|3|", "0|2|3|", "1|0|3|", "1|2|3|relative\\file.heic", "1|2|3|C:\\a|b"] {
+            assert_eq!(parse_decoder_request(bad), None, "{bad}");
+        }
+    }
 }
