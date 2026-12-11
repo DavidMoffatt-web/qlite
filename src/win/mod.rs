@@ -4,6 +4,7 @@ pub mod debug;
 mod admin_update;
 mod admin_window;
 mod copy_path;
+mod decoder_broker;
 mod cursor;
 mod file_managers;
 mod fonts;
@@ -12,6 +13,7 @@ mod heif_mf;
 mod helper;
 mod icon;
 mod instance;
+mod low_spawn;
 mod media;
 mod mfplat;
 mod package;
@@ -120,7 +122,8 @@ pub fn run(role: Role) {
         Role::Helper => helper::run(),
         Role::Viewer(args) => {
             // With the log open and the panic hook set, and before any file is read.
-            if settings.sandbox {
+            // Started at low integrity by the Helper: sandboxed whatever the settings say.
+            if settings.sandbox || sandbox::already_low() {
                 sandbox::viewer(job);
             }
             viewer::run(args, settings)

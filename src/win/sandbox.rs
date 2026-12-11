@@ -15,8 +15,15 @@
 //! - Job limits: no reading the clipboard, no changing the display or system settings, no
 //!   logging off, no other desktops.
 //!
-//! The photo decoder a Viewer starts inherits low integrity, applies the same process rules
-//! itself and may not start processes of its own.
+//! - No child processes, when a Helper is running: the Viewer's photo decoders are started
+//!   by the Helper instead (`decoder_broker`).
+//!
+//! The Helper starts a sandboxed Viewer at low integrity from the start (`low_spawn`): only
+//! then does the window system treat it as low, so that it can't send messages or keystrokes
+//! to the user's other windows. A Viewer started some other way lowers itself here.
+//!
+//! The photo decoder starts at low integrity, applies the same process rules itself, may not
+//! start processes of its own, and may not read the clipboard.
 //!
 //! `[security] sandbox = false` in the settings file turns all of it off.
 
@@ -35,9 +42,9 @@ use windows::{
         Security::{
             Authorization::{
                 ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SetNamedSecurityInfoW,
-                SDDL_REVISION_1, SE_FILE_OBJECT,
+                SetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
             },
-            CreateWellKnownSid, GetSecurityDescriptorSacl, SetTokenInformation, TokenIntegrityLevel, WinLowLabelSid, ACL,
+            CreateWellKnownSid, GetSecurityDescriptorSacl, GetTokenInformation, SetTokenInformation, TokenIntegrityLevel, WinLowLabelSid, ACL,
             LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT,
             TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
         },
@@ -57,8 +64,8 @@ use windows::{
     },
 };
 
-/// Set by a sandboxed Viewer for the photo decoders it starts, which read no settings.
-const DECODER_ENV: &str = "QLITE_SANDBOX";
+/// Set for the photo decoders of a sandboxed Viewer, which read no settings.
+pub const DECODER_ENV: &str = "QLITE_SANDBOX";
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -94,6 +101,10 @@ pub fn viewer(job: Option<HANDLE>) {
         step("strict_handles", policy(ProcessStrictHandleCheckPolicy, 3));
         step("image_load", policy(ProcessImageLoadPolicy, image_load_flags()));
         step("dynamic_code", policy(ProcessDynamicCodePolicy, 1));
+        // Decoders come from the Helper; with none running, this Viewer starts its own.
+        if super::decoder_broker::window().is_some() {
+            step("no_child", policy(ProcessChildProcessPolicy, 1));
+        }
         step("ui_limits", ui_limits(job));
         let low = low_integrity();
         ACTIVE.store(low.is_ok(), Ordering::Relaxed);
@@ -110,11 +121,63 @@ pub fn decoder() {
         return;
     }
     unsafe {
+        // First, before the memory cap's job: a job a process joins second can't have UI limits.
+        let _ = ui_limits(None);
         let _ = policy(ProcessExtensionPointDisablePolicy, 1);
         let _ = policy(ProcessStrictHandleCheckPolicy, 3);
         let _ = policy(ProcessImageLoadPolicy, image_load_flags());
         let _ = policy(ProcessDynamicCodePolicy, 1);
         let _ = policy(ProcessChildProcessPolicy, 1);
+    }
+}
+
+/// Whether this process started at low integrity (a Viewer the Helper started sandboxed).
+pub fn already_low() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut buf = [0u8; 96];
+        let mut len = 0u32;
+        let got = GetTokenInformation(token, TokenIntegrityLevel, Some(buf.as_mut_ptr().cast()), buf.len() as u32, &mut len);
+        let _ = CloseHandle(token);
+        if got.is_err() {
+            return false;
+        }
+        let label = &*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        let sid = label.Label.Sid.0.cast::<u8>();
+        let subs = *sid.add(1) as usize;
+        if subs == 0 {
+            return false;
+        }
+        let level = sid.add(8 + 4 * (subs - 1)).cast::<u32>().read_unaligned();
+        level <= 0x1000
+    }
+}
+
+/// The Helper's share: labels the log folder Low, as a Viewer otherwise does for itself, so
+/// a Viewer started at low integrity finds it writable.
+pub fn prepare_folder() {
+    unsafe {
+        let _ = label_folder();
+    }
+}
+
+/// Labels a kernel object made by this process Low, so a sandboxed Viewer may change it (the
+/// Helper's Viewer-ready event).
+pub fn label_low_object(handle: HANDLE) {
+    unsafe {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(w!("S:(ML;;NW;;;LW)"), SDDL_REVISION_1, &mut sd, None).is_err() {
+            return;
+        }
+        let (mut present, mut defaulted) = (BOOL(0), BOOL(0));
+        let mut sacl: *mut ACL = std::ptr::null_mut();
+        if GetSecurityDescriptorSacl(sd, &mut present, &mut sacl, &mut defaulted).is_ok() {
+            let _ = SetSecurityInfo(handle, SE_KERNEL_OBJECT, LABEL_SECURITY_INFORMATION, PSID::default(), PSID::default(), None, Some(sacl.cast_const()));
+        }
+        let _ = LocalFree(HLOCAL(sd.0));
     }
 }
 
@@ -184,6 +247,17 @@ unsafe fn ui_limits(job: Option<HANDLE>) -> Step {
 /// that is where an email's attachments are copied to be previewed. The label is on the
 /// folder and what is made in it from then on; nothing else of the user's is touched.
 unsafe fn writable_folder() -> Step {
+    let tmp = label_folder()?;
+    // Before any other thread exists. Windows' own decoders use these too.
+    std::env::set_var("TMP", &tmp);
+    std::env::set_var("TEMP", &tmp);
+    Ok(())
+}
+
+/// Makes the log folder and its `tmp`, labels them Low (see [`writable_folder`]), and gives
+/// the `tmp` folder's path. A process already at low integrity can't label, but finds the
+/// folder labelled if the Helper or an earlier Viewer did it.
+unsafe fn label_folder() -> Result<std::path::PathBuf, String> {
     let dir = qlite::settings::log_dir().ok_or("no LOCALAPPDATA")?;
     let tmp = dir.join("tmp");
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
@@ -201,10 +275,7 @@ unsafe fn writable_folder() -> Step {
             }
         }
     }
-    // Before any other thread exists. Windows' own decoders use these too.
-    std::env::set_var("TMP", &tmp);
-    std::env::set_var("TEMP", &tmp);
-    Ok(())
+    Ok(tmp)
 }
 
 fn wide(path: &Path) -> Vec<u16> {
