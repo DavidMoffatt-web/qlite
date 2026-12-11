@@ -1,6 +1,6 @@
 //! One exe, two roles: Helper without a file (or with --helper), Viewer with a path.
 
-use qlite::cli::{debug_flag, parse, restart_flag, restart_pid, AdminUpdate, Role};
+use qlite::cli::{debug_flag, parse, restart_flag, restart_pid, AdminUpdate, Remote, Role};
 use qlite::photo_pipe::PhotoInput;
 use std::path::PathBuf;
 
@@ -87,6 +87,17 @@ fn toggle_is_for_other_file_managers() {
         Role::Viewer(v) => assert!(!v.toggle),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn switch_and_close_message_the_open_preview_and_never_open_one() {
+    let x = || PathBuf::from("C:\\x.pdf");
+    assert_eq!(parse(args(&["--switch", "C:\\x.pdf"])), Role::Remote(Remote::Switch(x())));
+    assert_eq!(parse(args(&["C:\\x.pdf", "--switch", "--debug"])), Role::Remote(Remote::Switch(x())));
+    assert_eq!(parse(args(&["--close"])), Role::Remote(Remote::Close));
+    assert_eq!(parse(args(&["--close", "C:\\x.pdf"])), Role::Remote(Remote::Close), "a path doesn't make it a Viewer");
+    // No path: nothing to show, and no second Helper either.
+    assert_eq!(parse(args(&["--switch"])), Role::Remote(Remote::Nothing));
 }
 
 #[test]

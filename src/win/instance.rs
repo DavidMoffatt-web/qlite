@@ -226,3 +226,17 @@ pub fn close(hwnd: HWND) {
         let _ = SendMessageTimeoutW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 2000, Some(&mut result));
     }
 }
+
+/// `qlite.exe --switch <path>` and `--close`: tell the live Preview, if one is open in this
+/// session, and never open one. Pinned windows are left alone.
+pub fn remote(remote: &qlite::cli::Remote) {
+    use qlite::cli::Remote;
+    let Some(hwnd) = viewer_window() else { return };
+    match remote {
+        Remote::Switch(path) => {
+            let _ = send(hwnd, qlite::handover::SWITCH_PATH, Some(path));
+        }
+        Remote::Close => close(hwnd),
+        Remote::Nothing => {}
+    }
+}

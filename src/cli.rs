@@ -16,6 +16,8 @@
 //!                                 id <pid> (see `qlite::cli::restart_flag`); a bare --restart still works
 //!   qlite.exe --toggle <path>     as `qlite.exe <path>`, but closes the Preview if it already
 //!                                 shows <path> (for other file managers' custom commands)
+//!   qlite.exe --switch <path>     move the open Preview to <path>; nothing if none is open
+//!   qlite.exe --close             close the open Preview, if any (pinned windows stay)
 //!   qlite.exe <path> --failed     a Viewer showing a File card: the last Viewer died on <path>
 //!   qlite.exe --decode-photo <path>   a Viewer's short-lived photo decoder (see `qlite::photo_pipe`)
 //!   qlite.exe --decode-photo-stdin    the same for a photo the Viewer sends on stdin
@@ -33,6 +35,9 @@ pub enum Role {
     DecodePhoto(PhotoInput),
     /// An administrator updating (or rolling back) the copy this exe is in; no window.
     AdminUpdate(AdminUpdate),
+    /// `--switch <path>` or `--close`: a message to the open Preview, from an app that can't use
+    /// QuickLook's pipe (another program holds it). Opens no window of its own.
+    Remote(Remote),
     /// The administrator's update window: the same update as `--admin-update`, with buttons.
     AdminWindow,
     /// The settings window: edits the settings file, then asks the Helper to read it again.
@@ -40,6 +45,17 @@ pub enum Role {
         /// `--updated-from <version>`: the window of an update opens on the About tab.
         updated_from: Option<String>,
     },
+}
+
+/// What `--switch` and `--close` ask of the open Preview. With none open, both do nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Remote {
+    /// Show this file instead (QuickLook's pipe Switch), so the Preview follows a selection.
+    Switch(PathBuf),
+    /// Close it (QuickLook's pipe Close).
+    Close,
+    /// `--switch` with no path: nothing to do.
+    Nothing,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +88,7 @@ pub struct ViewerArgs {
 pub fn parse(args: Vec<String>) -> Role {
     let (mut file, mut bench, mut trace, mut pdfium, mut helper) = (None, false, false, None, false);
     let (mut failed, mut bench_scroll, mut toggle) = (false, false, false);
+    let (mut switch, mut close) = (false, false);
     let mut decode = None;
     let mut settings = false;
     let mut updated_from = None;
@@ -86,6 +103,8 @@ pub fn parse(args: Vec<String>) -> Role {
             "--trace" => trace = true,
             "--failed" => failed = true,
             "--toggle" => toggle = true,
+            "--switch" => switch = true,
+            "--close" => close = true,
             "--debug" => {}
             // Followed by the old Helper's process id (a bare `--restart` is the older form).
             "--restart" => {
@@ -119,6 +138,13 @@ pub fn parse(args: Vec<String>) -> Role {
     }
     if settings {
         return Role::Settings { updated_from };
+    }
+    // Never a Viewer or a second Helper: with no file, `--switch` has nothing to show.
+    if close {
+        return Role::Remote(Remote::Close);
+    }
+    if switch {
+        return Role::Remote(file.map_or(Remote::Nothing, Remote::Switch));
     }
     match file {
         Some(file) if !helper => {
