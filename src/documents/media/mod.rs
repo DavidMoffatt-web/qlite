@@ -87,7 +87,8 @@ pub enum PlayKey {
 fn decoder_hint(path: &Path) -> Option<&'static str> {
     let ext = super::extension(path);
     Some(match ext.as_str() {
-        "ogg" | "oga" | "ogv" | "opus" => "Ogg and Opus play once the free Web Media Extensions from the Microsoft Store are installed",
+        // The Web Media Extensions handler is registered for Store apps only; desktop apps never see it.
+        "ogg" | "oga" | "ogv" | "opus" => "Windows plays Ogg and Opus only in Store apps, not in desktop programs like qlite",
         "mpg" | "mpeg" | "m2ts" | "mts" | "m2t" | "ts" => "MPEG-2 video plays once the MPEG-2 Video Extension from the Microsoft Store is installed",
         "flv" => "Windows has no player for Flash video",
         _ => return None,
