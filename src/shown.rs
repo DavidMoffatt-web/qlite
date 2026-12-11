@@ -45,7 +45,11 @@ impl ShownFile {
         ctx.copy_files = false;
         let doc = if failed { file_card::couldnt_preview(path) } else { Self::open_doc(path, &ctx) };
         ShownFile {
-            preview: Preview::new(doc),
+            preview: {
+                let mut p = Preview::new(doc);
+                p.set_pinned(Some(false));
+                p
+            },
             path: path.to_path_buf(),
             title: title_of(path),
             ctx,
@@ -137,6 +141,7 @@ impl ShownFile {
             return Pin::Refused;
         }
         self.pinned = true;
+        self.preview.set_pinned(Some(true));
         self.ctx.copy_files = true;
         let reloaded = self.ctx.mapped.get();
         if reloaded {
@@ -153,6 +158,7 @@ impl ShownFile {
         let what = handover::unpin(live_open);
         if what == Unpin::BecomeLive {
             self.pinned = false;
+            self.preview.set_pinned(Some(false));
             self.ctx.copy_files = false;
         }
         what

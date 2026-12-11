@@ -316,6 +316,20 @@ mod fill_fit {
     }
 
     #[test]
+    fn the_pin_button_sits_left_of_the_toggle() {
+        let mut p = preview(ViewMode::Fill);
+        p.set_pinned(Some(false));
+        p.paint(1000, 700, &FixedMeasure);
+        assert!(p.over_toggle(1000 - 12, 12) && !p.over_pin(1000 - 12, 12));
+        // The toggle is 2 x 34 wide from 8 px in; the button ends 6 px left of it.
+        assert!(p.over_pin(1000 - 8 - 68 - 6 - 2, 12));
+        assert!(!p.over_toggle(1000 - 8 - 68 - 6 - 2, 12));
+        // The press goes to the window (it pins), and changes no view.
+        assert!(!p.press(1000 - 8 - 68 - 6 - 2, 12, false, &FixedMeasure));
+        assert_eq!(p.take_view_change(), None);
+    }
+
+    #[test]
     fn hovering_lights_the_toggle_once() {
         let mut p = preview(ViewMode::Fill);
         assert!(p.hover(1000 - 12, 12));
@@ -510,4 +524,62 @@ fn documents_without_a_view_choice_do_not_pan_on_a_left_drag_but_do_on_a_middle_
     p.pan_press(200, 200);
     assert!(p.drag(200, 100, &FixedMeasure));
     assert_eq!(p.viewport().scroll_y, 100);
+}
+
+/// The Pin button: drawn when the window shows one, beside the Fill / Fit toggle or in the
+/// corner, "Pinned" while pinned, with a hint naming the P key on hover.
+mod pin_button {
+    use super::*;
+    use qlite::documents::pin_button::{PIN_HINT, UNPIN_HINT};
+
+    fn texts(p: &mut Preview) -> Vec<String> {
+        p.paint(1000, 700, &FixedMeasure).0.texts().into_iter().map(str::to_string).collect()
+    }
+
+    fn pinnable() -> Preview {
+        let (doc, _) = Fake::plain(1000, 5000);
+        let mut p = Preview::new(doc);
+        p.set_pinned(Some(false));
+        p.paint(1000, 700, &FixedMeasure);
+        p
+    }
+
+    #[test]
+    fn no_button_unless_the_window_asks_for_one() {
+        let (doc, _) = Fake::plain(1000, 5000);
+        let mut p = Preview::new(doc);
+        assert!(!texts(&mut p).contains(&"Pin".to_string()));
+        assert!(!p.over_pin(1000 - 20, 12));
+    }
+
+    #[test]
+    fn the_button_sits_in_the_corner_and_shows_the_pinned_state() {
+        let mut p = pinnable();
+        assert!(texts(&mut p).contains(&"Pin".to_string()));
+        assert!(p.over_pin(1000 - 12, 12), "top-right corner");
+        assert!(!p.over_pin(500, 300));
+        p.set_pinned(Some(true));
+        assert!(texts(&mut p).contains(&"Pinned".to_string()));
+    }
+
+    #[test]
+    fn hovering_shows_a_hint_with_the_key() {
+        let mut p = pinnable();
+        assert!(!texts(&mut p).contains(&PIN_HINT.to_string()));
+        assert!(p.hover(1000 - 12, 12));
+        assert!(texts(&mut p).contains(&PIN_HINT.to_string()));
+        p.set_pinned(Some(true));
+        assert!(texts(&mut p).contains(&UNPIN_HINT.to_string()));
+        assert!(p.hover(-1, -1));
+        assert!(!texts(&mut p).contains(&UNPIN_HINT.to_string()));
+    }
+
+    #[test]
+    fn a_press_on_it_selects_nothing_and_drags_nothing() {
+        let mut p = pinnable();
+        assert!(!p.press(1000 - 12, 12, false, &FixedMeasure));
+        assert!(!p.drag(300, 400, &FixedMeasure));
+        assert_eq!(p.copy(&FixedMeasure), None);
+        assert!(!p.double_click(1000 - 12, 12, &FixedMeasure));
+    }
 }

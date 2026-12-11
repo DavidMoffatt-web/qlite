@@ -6,8 +6,17 @@
 //! timing, debug records and the bench report stay in the window.
 
 use crate::documents::select::{Kind, Selection, TextLayer};
+use crate::documents::pin_button::PinButton;
 use crate::documents::toggle::ViewToggle;
 use crate::documents::{view_with_tabs, Document, Frame, Measure, Nav, Rect, Size, Steps, TabStrip, ViewMode, Viewport};
+
+/// Which of the buttons drawn over the content the mouse is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Over {
+    Nothing,
+    Toggle,
+    Pin,
+}
 
 /// What the window shows the mouse as over a point of the Preview.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,9 +63,13 @@ pub struct Preview {
     selection: Selection,
     /// The Fill / Fit toggle as last drawn (empty for documents without one).
     toggle: ViewToggle,
-    /// True while the mouse is over the toggle.
-    hover: bool,
-    /// The last press was on the toggle: a drag from there selects nothing.
+    /// The Pin button as last drawn (empty when there is none).
+    pin_button: PinButton,
+    /// Whether this window is pinned, or `None` for no Pin button (tests, bench runs).
+    pin: Option<bool>,
+    /// Which button the mouse is over, lit while it is.
+    hover: Over,
+    /// The last press was on the toggle or the Pin button: a drag from there selects nothing.
     pressed_toggle: bool,
     /// A Fill/Fit choice the user made that the window has not saved yet.
     view_change: Option<(&'static str, ViewMode)>,
@@ -83,7 +96,9 @@ impl Preview {
             swapped: false,
             selection: Selection::None,
             toggle: ViewToggle::default(),
-            hover: false,
+            pin_button: PinButton::default(),
+            pin: None,
+            hover: Over::Nothing,
             pressed_toggle: false,
             view_change: None,
             pan: None,
@@ -169,10 +184,33 @@ impl Preview {
         self.toggle.hit(x, y).is_some()
     }
 
+    /// Shows the Pin button, saying whether the window is pinned, or hides it (`None`).
+    /// The window repaints.
+    pub fn set_pinned(&mut self, pinned: Option<bool>) {
+        self.pin = pinned;
+    }
+
+    /// True if window point (`x`, `y`) is on the Pin button: a press there pins or unpins the
+    /// window (the window does that, see [`press`](Self::press)).
+    pub fn over_pin(&self, x: i32, y: i32) -> bool {
+        self.pin.is_some() && self.pin_button.hit(x, y)
+    }
+
+    /// True if window point (`x`, `y`) is on a button drawn over the content.
+    fn over_button(&self, x: i32, y: i32) -> bool {
+        self.over_toggle(x, y) || self.over_pin(x, y)
+    }
+
     /// The mouse moved to (`x`, `y`) with no button down (or left the window: pass -1, -1).
-    /// True when the toggle lights up or dims (the window repaints).
+    /// True when the toggle or the Pin button lights up or dims (the window repaints).
     pub fn hover(&mut self, x: i32, y: i32) -> bool {
-        let over = self.over_toggle(x, y);
+        let over = if self.over_toggle(x, y) {
+            Over::Toggle
+        } else if self.over_pin(x, y) {
+            Over::Pin
+        } else {
+            Over::Nothing
+        };
         std::mem::replace(&mut self.hover, over) != over
     }
 
@@ -234,8 +272,15 @@ impl Preview {
     /// the start of a pan where [`pans_from`](Self::pans_from) (off the text of a page or picture
     /// bigger than the window), otherwise the start of a cell or text selection (`extend`: Shift
     /// held, so the selection grows to here). True when the window repaints.
+    ///
+    /// A press on the Pin button changes nothing here: the window checks
+    /// [`over_pin`](Self::over_pin) first and pins or unpins itself.
     pub fn press(&mut self, x: i32, y: i32, extend: bool, measure: &dyn Measure) -> bool {
         self.pressed_toggle = false;
+        if self.over_pin(x, y) {
+            self.pressed_toggle = true;
+            return false;
+        }
         if let Some(mode) = self.toggle.hit(x, y) {
             self.pressed_toggle = true;
             self.set_view(mode);
@@ -268,7 +313,7 @@ impl Preview {
     /// Ctrl+press at (`x`, `y`): the drag that follows moves the content, over text and cells
     /// too. On the Fill / Fit toggle it is a plain press instead. True when the window repaints.
     pub fn ctrl_press(&mut self, x: i32, y: i32, measure: &dyn Measure) -> bool {
-        if self.over_toggle(x, y) {
+        if self.over_button(x, y) {
             return self.press(x, y, false, measure);
         }
         self.pan_press(x, y);
@@ -291,7 +336,7 @@ impl Preview {
     pub fn pans_from(&mut self, x: i32, y: i32, measure: &dyn Measure) -> bool {
         self.doc.view_key().is_some()
             && self.can_pan()
-            && self.toggle.hit(x, y).is_none()
+            && !self.over_button(x, y)
             && !self.on_text(x, y, measure)
     }
 
@@ -321,7 +366,7 @@ impl Preview {
     pub fn pointer(&mut self, x: i32, y: i32, ctrl: bool, measure: &dyn Measure) -> Pointer {
         if self.pan.is_some() {
             Pointer::Grab
-        } else if self.over_toggle(x, y) {
+        } else if self.over_button(x, y) {
             Pointer::Arrow
         } else if ctrl && self.can_pan() {
             Pointer::Hand
@@ -370,6 +415,10 @@ impl Preview {
         // The second click of a quick double-click on the toggle.
         if let Some(mode) = self.toggle.hit(x, y) {
             return self.set_view(mode);
+        }
+        // The second click of a quick double-click on Pin does nothing more.
+        if self.over_pin(x, y) {
+            return false;
         }
         self.selection.double_click(self.doc.as_mut(), &self.vp, x, y, measure)
     }
@@ -420,7 +469,13 @@ impl Preview {
             Some(_) => ViewToggle::place(&self.vp),
             None => ViewToggle::default(),
         };
-        self.toggle.draw(&mut frame, &self.vp, self.vp.mode, self.hover);
+        self.toggle.draw(&mut frame, &self.vp, self.vp.mode, self.hover == Over::Toggle);
+        self.pin_button = match self.pin {
+            Some(_) => PinButton::place(&self.vp, self.toggle.left()),
+            None => PinButton::default(),
+        };
+        // Drawn last, so its hint lies over the toggle too.
+        self.pin_button.draw(&mut frame, &self.vp, self.pin == Some(true), self.hover == Over::Pin, measure);
         let kind = if !self.painted {
             PaintKind::First
         } else if self.swapped {
