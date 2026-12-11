@@ -153,6 +153,10 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     if let Some(key) = shown.preview().document().view_key() {
         shown.preview_mut().set_mode(settings.view_mode(key));
     }
+    if args.bench {
+        // A bench run cannot be pinned: no Pin button.
+        shown.preview_mut().set_pinned(None);
+    }
     let window = settings.window;
     STATE.with(|s| {
         *s.borrow_mut() = Some(Viewer {
@@ -404,7 +408,7 @@ fn pin(hwnd: HWND) {
         }
         Some(outcome)
     });
-    let Some(Pin::Pinned { reloaded }) = pinned else {
+    let Some(Pin::Pinned { .. }) = pinned else {
         if pinned == Some(Pin::Refused) {
             if let Some(helper) = win_instance::helper_window() {
                 win_instance::send(helper, PIN_REFUSED, None);
@@ -435,9 +439,8 @@ fn pin(hwnd: HWND) {
     unsafe {
         set_title(hwnd);
         check_pin_item(hwnd, true);
-        if reloaded {
-            let _ = InvalidateRect(hwnd, None, false);
-        }
+        // The Pin button now says Pinned (and the document may have been reopened as a copy).
+        let _ = InvalidateRect(hwnd, None, false);
     }
 }
 
@@ -479,6 +482,7 @@ fn unpin(hwnd: HWND) {
         let _ = KillTimer(hwnd, RELOAD_TIMER);
         set_title(hwnd);
         check_pin_item(hwnd, false);
+        let _ = InvalidateRect(hwnd, None, false);
         raise(hwnd);
     }
 }
@@ -839,6 +843,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
+                // The Pin button: the same as P.
+                if STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.preview().over_pin(x, y))) {
+                    toggle_pin(hwnd);
+                    return LRESULT(0);
+                }
                 // Keep getting the mouse while the button is down, so a drag can leave the window.
                 SetCapture(hwnd);
                 if wparam.0 & MK_CONTROL != 0 {

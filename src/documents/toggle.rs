@@ -50,6 +50,11 @@ impl ViewToggle {
         self.fill.w == 0
     }
 
+    /// The toggle's left edge, or `None` when there is no toggle.
+    pub fn left(&self) -> Option<i32> {
+        (!self.is_empty()).then_some(self.fill.x)
+    }
+
     /// Draws the toggle on top of `f`, `mode` lit, brighter while `hover`.
     pub fn draw(&self, f: &mut Frame, vp: &Viewport, mode: ViewMode, hover: bool) {
         if self.is_empty() {
