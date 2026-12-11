@@ -20,9 +20,17 @@
 use std::cell::Cell;
 
 use super::Color;
+use crate::host_frame::{mix, HostColours};
 
 thread_local! {
     static DARK: Cell<bool> = const { Cell::new(false) };
+    static HOST: Cell<Option<HostColours>> = const { Cell::new(None) };
+}
+
+/// A hosted Preview's colours (see `crate::host_frame`), on top of light or dark; None again
+/// when the Preview is no longer hosted.
+pub fn set_host_colours(colours: Option<HostColours>) {
+    HOST.with(|h| h.set(colours));
 }
 
 /// The user's choice in the settings file and the tray menu.
@@ -113,11 +121,17 @@ const LIGHT_SURROUND: Surround = Surround {
 
 /// The surround's colours in this thread's mode.
 pub fn surround() -> Surround {
-    if is_dark() {
-        DARK_SURROUND
-    } else {
-        LIGHT_SURROUND
+    let mut s = if is_dark() { DARK_SURROUND } else { LIGHT_SURROUND };
+    if let Some(host) = HOST.with(Cell::get) {
+        s.bg = host.bg.unwrap_or(s.bg);
+        if let Some(text) = host.text {
+            s.title = text;
+            s.text = text;
+            s.soft = mix(text, s.bg, 0.25);
+            s.dim = mix(text, s.bg, 0.4);
+        }
     }
+    s
 }
 
 /// The colours plain content is drawn in, by what each one is for. [`palette`] gives this
@@ -253,11 +267,20 @@ impl Default for Palette {
 
 /// The palette of this thread's mode.
 pub fn palette() -> Palette {
-    if is_dark() {
-        Palette::DARK
-    } else {
-        Palette::LIGHT
+    let mut p = if is_dark() { Palette::DARK } else { Palette::LIGHT };
+    if let Some(host) = HOST.with(Cell::get) {
+        p.paper = host.bg.unwrap_or(p.paper);
+        if let Some(text) = host.text {
+            p.text = text;
+            p.soft = mix(text, p.paper, 0.35);
+            p.muted = p.soft;
+        }
+        if let Some(accent) = host.accent {
+            p.accent = accent;
+            p.link = accent;
+        }
     }
+    p
 }
 
 /// [`palette`] for plain content, [`Palette::LIGHT`] for an authored page.

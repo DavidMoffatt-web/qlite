@@ -18,6 +18,8 @@
 //!                                 shows <path> (for other file managers' custom commands)
 //!   qlite.exe --switch <path>     move the open Preview to <path>; nothing if none is open
 //!   qlite.exe --close             close the open Preview, if any (pinned windows stay)
+//!   ... --host "<spec>"           with --toggle, --switch or a path: show the Preview inside
+//!                                 another program's frame (see `qlite::host_frame`)
 //!   qlite.exe <path> --failed     a Viewer showing a File card: the last Viewer died on <path>
 //!   qlite.exe --decode-photo <path>   a Viewer's short-lived photo decoder (see `qlite::photo_pipe`)
 //!   qlite.exe --decode-photo-stdin    the same for a photo the Viewer sends on stdin
@@ -51,7 +53,8 @@ pub enum Role {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Remote {
     /// Show this file instead (QuickLook's pipe Switch), so the Preview follows a selection.
-    Switch(PathBuf),
+    /// With `--host`, also take that frame and styling.
+    Switch(PathBuf, Option<String>),
     /// Close it (QuickLook's pipe Close).
     Close,
     /// `--switch` with no path: nothing to do.
@@ -82,6 +85,8 @@ pub struct ViewerArgs {
     pub failed: bool,
     /// `--toggle`: if the open Preview already shows `file`, close it instead.
     pub toggle: bool,
+    /// `--host <spec>`: inside another program's frame ([`crate::host_frame::HostSpec`]).
+    pub host: Option<String>,
 }
 
 /// `args` without the program name.
@@ -89,6 +94,7 @@ pub fn parse(args: Vec<String>) -> Role {
     let (mut file, mut bench, mut trace, mut pdfium, mut helper) = (None, false, false, None, false);
     let (mut failed, mut bench_scroll, mut toggle) = (false, false, false);
     let (mut switch, mut close) = (false, false);
+    let mut host = None;
     let mut decode = None;
     let mut settings = false;
     let mut updated_from = None;
@@ -105,6 +111,12 @@ pub fn parse(args: Vec<String>) -> Role {
             "--toggle" => toggle = true,
             "--switch" => switch = true,
             "--close" => close = true,
+            "--host" => {
+                // A missing value is no spec; the next flag stays a flag.
+                if it.peek().is_some_and(|v| !v.starts_with("--")) {
+                    host = it.next();
+                }
+            }
             "--debug" => {}
             // Followed by the old Helper's process id (a bare `--restart` is the older form).
             "--restart" => {
@@ -144,12 +156,12 @@ pub fn parse(args: Vec<String>) -> Role {
         return Role::Remote(Remote::Close);
     }
     if switch {
-        return Role::Remote(file.map_or(Remote::Nothing, Remote::Switch));
+        return Role::Remote(file.map_or(Remote::Nothing, |f| Remote::Switch(f, host)));
     }
     match file {
         Some(file) if !helper => {
             let bench = bench || bench_scroll;
-            Role::Viewer(ViewerArgs { file, bench, bench_scroll, trace: trace || bench, pdfium, failed, toggle })
+            Role::Viewer(ViewerArgs { file, bench, bench_scroll, trace: trace || bench, pdfium, failed, toggle, host })
         }
         _ => Role::Helper,
     }

@@ -40,6 +40,10 @@ pub const TOGGLE_PATH: usize = 0x716c_7467; // "qltg"
 /// Helper does.)
 pub const SWITCH_PATH: usize = 0x716c_7377; // "qlsw"
 
+/// `COPYDATASTRUCT::dwData` tag for "sit in this host's frame" (the bytes are the UTF-16
+/// `--host` spec, see [`crate::host_frame`]), sent just before the path it goes with.
+pub const HOST: usize = 0x716c_6873; // "qlhs"
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewerStart {
     /// Open a Preview window.

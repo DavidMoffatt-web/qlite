@@ -20,6 +20,7 @@ use std::{
 use qlite::{
     bench::Run,
     cli::ViewerArgs,
+    host_frame::HostSpec,
     documents::{self, select::Kind, theme::Choice, Nav},
     preview::{PaintKind, Pointer},
     shown::{Pin, ShownFile},
@@ -108,6 +109,146 @@ unsafe fn key_action(vk: VIRTUAL_KEY) -> Option<qlite::hotkey::Action> {
 
 thread_local! {
     static STATE: RefCell<Option<Viewer>> = const { RefCell::new(None) };
+    /// Set while the Preview sits in another program's frame (`--host`, see `qlite::host_frame`).
+    static HOSTED: RefCell<Option<HostSpec>> = const { RefCell::new(None) };
+    /// A `--host` spec sent just before its path (HOST, then SHOW/TOGGLE/SWITCH): applied only
+    /// if that path is shown, so a closed or refused hand-over leaves no hosted window behind.
+    static PENDING_HOST: RefCell<Option<HostSpec>> = const { RefCell::new(None) };
+    /// Where the window was before a host moved it, to go back there when it closes.
+    static BEFORE_HOST: std::cell::Cell<Option<RECT>> = const { std::cell::Cell::new(None) };
+}
+
+/// What a path message does to hosting: with a spec just before it, the Preview goes into
+/// that frame; without one, a hosted Preview becomes an ordinary one again (Explorer's Space
+/// on another file must not land in the host's frame).
+unsafe fn host_for_next_show(hwnd: HWND) {
+    match PENDING_HOST.with(|p| p.borrow_mut().take()) {
+        Some(spec) => {
+            let theme = STATE.with(|s| s.borrow().as_ref().map_or(Choice::System, |v| v.settings.theme));
+            apply_host(hwnd, spec, theme);
+        }
+        None => leave_host(hwnd),
+    }
+}
+
+fn hosted() -> bool {
+    HOSTED.with(|h| h.borrow().is_some())
+}
+
+/// Puts the Preview in the host's frame: no title bar or border, the host's corners and
+/// colours. Works on a window that is open, hidden (lingering) or about to be shown.
+unsafe fn apply_host(hwnd: HWND, spec: HostSpec, user_theme: Choice) {
+    let dark = spec.dark.unwrap_or_else(|| win_theme::resolve(user_theme));
+    documents::theme::set_dark(dark);
+    documents::theme::set_host_colours(Some(spec.colours));
+    win_theme::title_bar(hwnd, dark);
+    let visible = IsWindowVisible(hwnd).as_bool();
+    if !hosted() {
+        let mut was = RECT::default();
+        if GetWindowRect(hwnd, &mut was).is_ok() {
+            BEFORE_HOST.with(|b| b.set(Some(was)));
+        }
+    }
+    let style = WS_POPUP.0 | WS_CLIPCHILDREN.0 | if visible { WS_VISIBLE.0 } else { 0 };
+    SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+    let (corners, frame) = (spec.corners, spec.frame);
+    HOSTED.with(|h| *h.borrow_mut() = Some(spec));
+    host_corners(hwnd, corners);
+    let flags = SWP_NOACTIVATE | SWP_FRAMECHANGED;
+    match frame {
+        Some(f) => {
+            // No bigger than all the screens together: the back buffer follows the window size.
+            let (w, h) = (GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1), GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1));
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, f.x, f.y, f.width.min(w), f.height.min(h), flags);
+        }
+        None => {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags | SWP_NOMOVE | SWP_NOSIZE);
+        }
+    }
+    // The host owns the frame: no Pin button inside it.
+    STATE.with(|s| {
+        if let Some(v) = s.borrow_mut().as_mut() {
+            v.shown.preview_mut().set_pinned(None);
+        }
+    });
+    let _ = InvalidateRect(hwnd, None, false);
+}
+
+/// Back to an ordinary Preview where the user last left one (the host's frame is not saved).
+unsafe fn leave_host(hwnd: HWND) {
+    if HOSTED.with(|h| h.borrow_mut().take()).is_none() {
+        return;
+    }
+    documents::theme::set_host_colours(None);
+    let (choice, saved) = STATE.with(|s| s.borrow().as_ref().map_or((Choice::System, None), |v| (v.settings.theme, v.settings.window)));
+    let dark = win_theme::resolve(choice);
+    documents::theme::set_dark(dark);
+    win_theme::title_bar(hwnd, dark);
+    let visible = IsWindowVisible(hwnd).as_bool();
+    let style = WS_OVERLAPPEDWINDOW.0 | if visible { WS_VISIBLE.0 } else { 0 };
+    SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+    host_corners(hwnd, qlite::host_frame::Corners::Round);
+    STATE.with(|s| {
+        if let Some(v) = s.borrow_mut().as_mut() {
+            if !v.bench {
+                v.shown.preview_mut().set_pinned(Some(false));
+            }
+        }
+    });
+    let flags = SWP_NOACTIVATE | SWP_FRAMECHANGED;
+    match BEFORE_HOST.with(|b| b.take()) {
+        // Where it was before the host moved it.
+        Some(r) => {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
+        }
+        // Opened hosted: where an ordinary Preview would open.
+        None => {
+            let at = placement::initial_rect(saved);
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, at.x, at.y, at.width, at.height, flags);
+        }
+    }
+}
+
+/// Windows 11 corners (attribute 33) and no coloured border (34); older Windows ignores both.
+unsafe fn host_corners(hwnd: HWND, corners: qlite::host_frame::Corners) {
+    use qlite::host_frame::Corners;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+    let pref: u32 = match corners {
+        Corners::Round => 2,
+        Corners::Small => 3,
+        Corners::Square => 1,
+    };
+    let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(33), (&pref as *const u32).cast(), 4);
+    let border: u32 = if hosted() || corners != Corners::Round { 0xFFFF_FFFE } else { 0xFFFF_FFFF };
+    let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(34), (&border as *const u32).cast(), 4);
+}
+
+/// Tells the host the Preview now shows its file in the frame (`ready=` in the spec), once
+/// Windows has composed that frame, so it is on screen when the host hands over.
+fn host_ready() {
+    let Some(name) = HOSTED.with(|h| h.borrow().as_ref().and_then(|s| s.ready.clone())) else { return };
+    // Waits for the next composition pass (one refresh at most).
+    let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };
+    set_host_event(&name);
+    trace("host ready");
+}
+
+/// Tells the host the Preview closed (`closed=` in the spec), so it can animate back.
+fn host_closed() {
+    let Some(name) = HOSTED.with(|h| h.borrow().as_ref().and_then(|s| s.closed.clone())) else { return };
+    set_host_event(&name);
+    trace("host closed");
+}
+
+fn set_host_event(name: &str) {
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+        if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(wide.as_ptr())) {
+            let _ = SetEvent(event);
+            let _ = windows::Win32::Foundation::CloseHandle(event);
+        }
+    }
 }
 
 pub fn run(args: ViewerArgs, settings: Settings) {
@@ -119,6 +260,9 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     let (mutex, another) = win_instance::claim(handover::VIEWER_MUTEX);
     if handover::viewer_start(another, args.bench) == handover::ViewerStart::HandOver {
         if let Some(hwnd) = win_instance::viewer_window() {
+            if let Some(spec) = &args.host {
+                win_instance::send(hwnd, handover::HOST, Some(Path::new(spec)));
+            }
             let tag = if args.toggle { handover::TOGGLE_PATH } else { SHOW_PATH };
             if win_instance::send(hwnd, tag, Some(&args.file)) {
                 return;
@@ -158,6 +302,8 @@ pub fn run(args: ViewerArgs, settings: Settings) {
         shown.preview_mut().set_pinned(None);
     }
     let window = settings.window;
+    let host = args.host.as_deref().map(HostSpec::parse);
+    let user_theme = settings.theme;
     STATE.with(|s| {
         *s.borrow_mut() = Some(Viewer {
             shown,
@@ -173,7 +319,7 @@ pub fn run(args: ViewerArgs, settings: Settings) {
         })
     });
 
-    unsafe { run_window(&title, window) };
+    unsafe { run_window(&title, window, host, user_theme) };
 
     // The window is gone: the next Space may start a fresh Viewer right away.
     if let Some(m) = STATE.with(|s| s.borrow_mut().as_mut().and_then(|v| v.mutex.take())) {
@@ -249,6 +395,10 @@ fn swap_to(hwnd: HWND, path: &Path) -> bool {
             return false;
         }
         was_hidden = std::mem::take(&mut v.hidden);
+        if hosted() {
+            // The host owns the frame: no Pin button inside it.
+            v.shown.preview_mut().set_pinned(None);
+        }
         if let Some(key) = v.shown.preview().document().view_key() {
             // As last saved: a change in a pinned window or the settings window is sent here.
             v.shown.preview_mut().set_mode(v.settings.view_mode(key));
@@ -268,6 +418,10 @@ fn swap_to(hwnd: HWND, path: &Path) -> bool {
                 let _ = KillTimer(hwnd, LINGER_TIMER);
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 let _ = UpdateWindow(hwnd);
+            }
+            if hosted() {
+                let _ = UpdateWindow(hwnd);
+                host_ready();
             }
         }
     }
@@ -345,7 +499,7 @@ unsafe fn dismiss(hwnd: HWND) {
     // Placement is remembered as it would be on exit.
     STATE.with(|s| {
         if let Some(v) = s.borrow_mut().as_mut() {
-            if v.shown.remembers_place() {
+            if v.shown.remembers_place() && !hosted() {
                 placement::save(hwnd);
             }
             v.shown.retire();
@@ -353,6 +507,9 @@ unsafe fn dismiss(hwnd: HWND) {
         }
     });
     let _ = ShowWindow(hwnd, SW_HIDE);
+    host_closed();
+    // The next file may come from Explorer: an ordinary Preview again.
+    leave_host(hwnd);
     let _ = EmptyWorkingSet(GetCurrentProcess());
     let _ = SetTimer(hwnd, LINGER_TIMER, handover::LINGER_MS, None);
     debug::emit(|| Event::Retired);
@@ -385,6 +542,10 @@ fn reload(hwnd: HWND) {
 
 /// P or the window menu's Pin: pins the live Preview, or unpins a pinned one.
 fn toggle_pin(hwnd: HWND) {
+    // A hosted Preview belongs to its host's frame.
+    if hosted() {
+        return;
+    }
     let (pinned, bench) = STATE.with(|s| s.borrow().as_ref().map_or((false, true), |v| (v.shown.pinned(), v.bench)));
     if bench {
         return;
@@ -555,7 +716,7 @@ extern "system" fn warm_up_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-unsafe fn run_window(title: &str, saved: Option<WindowRect>) {
+unsafe fn run_window(title: &str, saved: Option<WindowRect>, host: Option<HostSpec>, user_theme: Choice) {
     let hinst: HINSTANCE = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
     let class_name: Vec<u16> = VIEWER_WINDOW_CLASS.encode_utf16().chain(Some(0)).collect();
     let class = PCWSTR(class_name.as_ptr());
@@ -597,6 +758,9 @@ unsafe fn run_window(title: &str, saved: Option<WindowRect>) {
     };
     // Title bar to match, before the window is first shown.
     win_theme::title_bar(hwnd, documents::theme::is_dark());
+    if let Some(spec) = host {
+        apply_host(hwnd, spec, user_theme);
+    }
     // Pictures decoded off the paint path repaint this window when they are ready.
     super::platform::set_wake_window(hwnd);
     // The window exists: a Helper waiting to hand over a file can do it now.
@@ -617,6 +781,7 @@ unsafe fn run_window(title: &str, saved: Option<WindowRect>) {
     raise(hwnd);
     // Sends WM_PAINT straight to wndproc: the first frame is drawn before the loop starts.
     let _ = UpdateWindow(hwnd);
+    host_ready();
     // The icon after the first frame, so loading it never delays the first pixel.
     set_icons(hwnd);
     add_pin_item(hwnd);
@@ -787,6 +952,10 @@ fn set_pointer(hwnd: HWND) {
 /// bar included. Repaints only if that changed.
 fn apply_theme(hwnd: HWND) {
     let Some(choice) = STATE.with(|s| s.borrow().as_ref().map(|v| v.settings.theme)) else { return };
+    // A hosted Preview keeps the host's theme; closing it goes back to the user's.
+    if hosted() {
+        return;
+    }
     let dark = win_theme::resolve(choice);
     if dark == documents::theme::is_dark() {
         return;
@@ -966,20 +1135,42 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_COPYDATA => {
                 match win_instance::received(lparam) {
                     // A pinned window keeps its file: it never takes a hand-over.
-                    Some((SHOW_PATH, Some(path))) => LRESULT(swap_to(hwnd, &path) as isize),
+                    Some((SHOW_PATH, Some(path))) => {
+                        host_for_next_show(hwnd);
+                        LRESULT(swap_to(hwnd, &path) as isize)
+                    }
                     Some((handover::TOGGLE_PATH, Some(path))) => {
                         let same = STATE
                             .with(|s| s.borrow().as_ref().is_some_and(|v| !v.hidden && same_path(v.shown.path(), &path)));
                         if same {
+                            // Closing: the frame stays as it was, and the host hears `closed`.
+                            PENDING_HOST.with(|p| p.borrow_mut().take());
                             close_on_preview_key(hwnd);
                             LRESULT(1)
                         } else {
+                            host_for_next_show(hwnd);
                             LRESULT(swap_to(hwnd, &path) as isize)
                         }
                     }
+                    // Kept for the path message that follows it (see `host_for_next_show`).
+                    Some((handover::HOST, Some(spec))) => {
+                        let spec = spec.to_string_lossy();
+                        let parsed = (spec.len() <= qlite::host_frame::MAX_SPEC).then(|| HostSpec::parse(&spec));
+                        PENDING_HOST.with(|p| *p.borrow_mut() = parsed);
+                        LRESULT(1)
+                    }
                     Some((handover::SWITCH_PATH, Some(path))) => {
                         let open = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| !v.hidden));
-                        LRESULT(if open { swap_to(hwnd, &path) as isize } else { 1 })
+                        if open {
+                            // Switching keeps the frame unless the switch brings a new spec.
+                            if PENDING_HOST.with(|p| p.borrow().is_some()) {
+                                host_for_next_show(hwnd);
+                            }
+                            LRESULT(swap_to(hwnd, &path) as isize)
+                        } else {
+                            PENDING_HOST.with(|p| p.borrow_mut().take());
+                            LRESULT(1)
+                        }
                     }
                     Some((RAISE_IF_SHOWING, Some(path))) => {
                         let mine = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.shows_pinned(&path)));
@@ -1075,11 +1266,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_DESTROY => {
+                // A hosted Preview that ends instead of lingering (audio, video) closes here.
+                host_closed();
                 debug::emit(|| Event::Exit {
                     previews: STATE.with(|s| s.borrow().as_ref().map_or(0, |v| v.shown.previews())),
                 });
                 // Only the live Preview's place is remembered; a pinned window's isn't.
-                let keep = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| !v.bench && v.shown.remembers_place()));
+                let keep = !hosted() && STATE.with(|s| s.borrow().as_ref().is_some_and(|v| !v.bench && v.shown.remembers_place()));
                 if keep {
                     placement::save(hwnd);
                 }

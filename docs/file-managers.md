@@ -160,3 +160,8 @@ qlite.exe --close
 `--switch` moves an open preview to another file, and `--close` closes it. Neither opens a
 preview, so an app can run `--switch` every time its selection changes. Pinned previews are left
 alone.
+
+A launcher can also show the preview inside a frame of its own, with no title bar and in its
+own colours, by adding `--host "<spec>"` to `--toggle` or `--switch`. The spec's keys (frame,
+corners, theme, colours, and `ready` and `closed` events) are described at the top of
+`src/host_frame.rs`. Without `--host`, nothing changes.

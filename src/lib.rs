@@ -13,6 +13,7 @@ pub mod file_managers;
 pub mod file_dialog;
 pub mod handover;
 pub mod helper;
+pub mod host_frame;
 pub mod hotkey;
 pub mod photo_pipe;
 pub mod placement;
