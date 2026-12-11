@@ -92,12 +92,36 @@ fn toggle_is_for_other_file_managers() {
 #[test]
 fn switch_and_close_message_the_open_preview_and_never_open_one() {
     let x = || PathBuf::from("C:\\x.pdf");
-    assert_eq!(parse(args(&["--switch", "C:\\x.pdf"])), Role::Remote(Remote::Switch(x())));
-    assert_eq!(parse(args(&["C:\\x.pdf", "--switch", "--debug"])), Role::Remote(Remote::Switch(x())));
+    assert_eq!(parse(args(&["--switch", "C:\\x.pdf"])), Role::Remote(Remote::Switch(x(), None)));
+    assert_eq!(parse(args(&["C:\\x.pdf", "--switch", "--debug"])), Role::Remote(Remote::Switch(x(), None)));
     assert_eq!(parse(args(&["--close"])), Role::Remote(Remote::Close));
     assert_eq!(parse(args(&["--close", "C:\\x.pdf"])), Role::Remote(Remote::Close), "a path doesn't make it a Viewer");
     // No path: nothing to show, and no second Helper either.
     assert_eq!(parse(args(&["--switch"])), Role::Remote(Remote::Nothing));
+    assert_eq!(
+        parse(args(&["--switch", "C:\\x.pdf", "--host", "theme=dark"])),
+        Role::Remote(Remote::Switch(x(), Some("theme=dark".into())))
+    );
+}
+
+#[test]
+fn host_without_a_value_takes_no_flag() {
+    match parse(args(&["C:\\x.pdf", "--host", "--toggle"])) {
+        Role::Viewer(v) => assert!(v.toggle && v.host.is_none()),
+        other => panic!("{other:?}"),
+    }
+    match parse(args(&["C:\\x.pdf", "--host"])) {
+        Role::Viewer(v) => assert!(v.host.is_none()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn host_spec_reaches_the_viewer_and_is_not_a_file() {
+    match parse(args(&["--toggle", "C:\\x.pdf", "--host", "frame=1,2,3,4"])) {
+        Role::Viewer(v) => assert!(v.toggle && v.file == PathBuf::from("C:\\x.pdf") && v.host.as_deref() == Some("frame=1,2,3,4")),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]

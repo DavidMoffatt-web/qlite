@@ -233,7 +233,10 @@ pub fn remote(remote: &qlite::cli::Remote) {
     use qlite::cli::Remote;
     let Some(hwnd) = viewer_window() else { return };
     match remote {
-        Remote::Switch(path) => {
+        Remote::Switch(path, host) => {
+            if let Some(spec) = host {
+                let _ = send(hwnd, qlite::handover::HOST, Some(Path::new(spec)));
+            }
             let _ = send(hwnd, qlite::handover::SWITCH_PATH, Some(path));
         }
         Remote::Close => close(hwnd),
