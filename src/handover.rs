@@ -34,6 +34,12 @@ pub const SHOW_PATH: usize = 0x716c_7368; // "qlsh"
 /// key, so the same key opens and closes the Preview.
 pub const TOGGLE_PATH: usize = 0x716c_7467; // "qltg"
 
+/// `COPYDATASTRUCT::dwData` tag for "show this path if you are showing something" (the bytes
+/// are the UTF-16 path): `qlite.exe --switch <path>`, sent as an app's selection changes. A
+/// closed Preview whose Viewer still lingers stays closed. (`--close` sends WM_CLOSE, as the
+/// Helper does.)
+pub const SWITCH_PATH: usize = 0x716c_7377; // "qlsw"
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewerStart {
     /// Open a Preview window.

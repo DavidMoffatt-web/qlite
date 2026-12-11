@@ -977,6 +977,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                             LRESULT(swap_to(hwnd, &path) as isize)
                         }
                     }
+                    Some((handover::SWITCH_PATH, Some(path))) => {
+                        let open = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| !v.hidden));
+                        LRESULT(if open { swap_to(hwnd, &path) as isize } else { 1 })
+                    }
                     Some((RAISE_IF_SHOWING, Some(path))) => {
                         let mine = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.shows_pinned(&path)));
                         if mine {

@@ -148,3 +148,15 @@ to a key. The same key opens the preview and, pressed again on the same file, cl
 on another file, it moves the preview to that file.
 
 Previews opened this way always keep a debug log.
+
+Two more commands help an app that wants the preview to follow its selection, when it can't use
+QuickLook's pipe (for example because QuickLook is running and holds it):
+
+```
+qlite.exe --switch "<file>"
+qlite.exe --close
+```
+
+`--switch` moves an open preview to another file, and `--close` closes it. Neither opens a
+preview, so an app can run `--switch` every time its selection changes. Pinned previews are left
+alone.

@@ -61,6 +61,11 @@ pub fn run(role: Role) {
     if let Role::AdminUpdate(args) = &role {
         std::process::exit(admin_update::run(args));
     }
+    // `--switch` and `--close` only pass a message to the open Preview: no settings, window or log.
+    if let Role::Remote(remote) = &role {
+        instance::remote(remote);
+        return;
+    }
     let job = if matches!(role, Role::Viewer(_)) { cap_memory(qlite::handover::VIEWER_MEMORY_CAP) } else { None };
     // A photo decoder only decodes: no settings, DPI or debug log of its own.
     if let Role::DecodePhoto(input) = &role {
@@ -121,7 +126,7 @@ pub fn run(role: Role) {
             viewer::run(args, settings)
         }
         Role::Settings { updated_from } => settings_window::run(updated_from.as_deref()),
-        Role::DecodePhoto(_) | Role::AdminUpdate(_) | Role::AdminWindow => {}
+        Role::DecodePhoto(_) | Role::AdminUpdate(_) | Role::AdminWindow | Role::Remote(_) => {}
     }
 }
 
