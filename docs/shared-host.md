@@ -45,7 +45,7 @@ qlite then starts for every user at their next sign-in. The tray's **Start with 
 shows a user's own entry, so it stays unticked in this setup. Use one way or the other, not both.
 
 On a copy users can't write to, **Update now** in the settings window can't update qlite, so you'll
-usually want the update check off for everyone (next step).
+usually want the update check off for everyone (next step). You update it yourself (step 5).
 
 ## 4. Settings for everyone
 
@@ -151,6 +151,30 @@ file.
 
 ## 5. Updating
 
+### From the settings window
+
+Sign in to the host as an administrator and open qlite's settings (tray > **Settings**). On a copy
+users can't change, the **About** tab shows **Update for everyone...** with the UAC shield. Press it
+and approve the prompt, and the "Update qlite for everyone" window opens:
+
+- **Update from GitHub** downloads the newest release and its `SHA256SUMS.txt`, checks them, and
+  installs it. It only installs a release newer than this one. It asks GitHub even when
+  `[updates] check = false`, because you pressed the button; users still make no network requests.
+- **Install from zip...** installs a zip you pick, with its `SHA256SUMS.txt` beside it (for hosts
+  without internet, or to go back to a particular release).
+- **Roll back** swaps the previous version back in. It shows only when there is one.
+
+Above the steps, the window says which users are running qlite and, after an update or rollback,
+how many have moved over and who is still waiting for their previews to close. Each step is listed in the window, and each run adds a line to the update log, exactly as
+`--admin-update` does (it is the same update). Your own open previews close first. You can also
+right-click `qlite.exe` and choose **Run as administrator**: on a shared copy that opens the same
+window instead of starting qlite.
+
+Users who aren't administrators see no button, just "Updates are managed by your administrator"
+when update checks are off.
+
+### From the command line
+
 Download the new release zip and its `SHA256SUMS.txt` into the same folder (local or a share), then
 run from an administrator command prompt:
 
@@ -207,11 +231,11 @@ copies follow it the same way.
   afterwards.
 - An administrator's update leaves the `.old` files for `--rollback`. qlite deletes them only after
   a user's own **Update now** on a copy of their own.
-- Running qlite elevated on a shared copy isn't supported.
+- Running qlite elevated on a shared copy opens the update window above, not a second qlite.
 
 ## Update log
 
-Every `--admin-update` and `--rollback` adds one tab-separated line to
+Every update and rollback (from the window or `--admin-update`) adds one tab-separated line to
 `C:\ProgramData\qlite\update.log` when that folder is already owned by Administrators (see above) or
 the update runs elevated and creates it. Otherwise it writes `qlite-update.log` beside `qlite.exe`.
 A line holds the UTC time, the user name, `update` or `rollback`, `from -> to`, the zip path or

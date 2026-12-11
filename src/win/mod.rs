@@ -2,6 +2,7 @@
 
 pub mod debug;
 mod admin_update;
+mod admin_window;
 mod copy_path;
 mod cursor;
 mod file_managers;
@@ -88,8 +89,12 @@ pub fn run(role: Role) {
         qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>()),
         settings.debug_on() || toggled,
     );
+    // An administrator who starts a shared copy elevated ("Run as administrator") gets the
+    // update window: an elevated tray process isn't what a shared copy is for.
+    let admin_window = matches!(role, Role::AdminWindow) || (matches!(role, Role::Helper) && admin_start());
     debug::init(
         match role {
+            _ if admin_window => "admin",
             Role::Helper => "helper",
             Role::Settings { .. } => "settings",
             _ => "viewer",
@@ -106,6 +111,7 @@ pub fn run(role: Role) {
         debug::emit(|| Event::Panic { message: info });
     }));
     match role {
+        _ if admin_window => admin_window::run(),
         Role::Helper => helper::run(),
         Role::Viewer(args) => {
             // With the log open and the panic hook set, and before any file is read.
@@ -115,8 +121,20 @@ pub fn run(role: Role) {
             viewer::run(args, settings)
         }
         Role::Settings { updated_from } => settings_window::run(updated_from.as_deref()),
-        Role::DecodePhoto(_) | Role::AdminUpdate(_) => {}
+        Role::DecodePhoto(_) | Role::AdminUpdate(_) | Role::AdminWindow => {}
     }
+}
+
+/// Whether this plain start is an administrator's elevated one of a shared copy (a folder
+/// the same user can't change without elevation). Not a Helper restarting itself, which is
+/// never elevated anyway. One token query for everyone else.
+fn admin_start() -> bool {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if qlite::cli::restart_flag(&args) || !trust::elevated() {
+        return false;
+    }
+    let shared = std::env::current_exe().ok().and_then(|exe| qlite::update::run::copy_dir(&exe).and_then(trust::shared_folder));
+    shared == Some(true)
 }
 
 static TRACE_ON: AtomicBool = AtomicBool::new(false);

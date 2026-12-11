@@ -3,6 +3,8 @@
 //! only used there when the folder and the file are an administrator's (the decision is
 //! `qlite::settings::admin_file_trusted`, with the SIDs in `ADMIN_OWNERS`) and neither is a
 //! link. Read-only apart from the one call that makes the folder for an elevated update.
+//! Also: whether this copy is a shared one (its folder isn't the user's to change) and whether
+//! the user is an administrator who could elevate, for the administrator's update window.
 
 use std::{
     ffi::c_void,
@@ -19,9 +21,13 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS, HANDLE, HLOCAL},
         Security::{
+            AccessCheck, DuplicateToken,
             Authorization::{ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT},
-            GetTokenInformation, TokenElevation, TokenUser, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+            GetTokenInformation, SecurityIdentification, TokenElevation, TokenElevationType, TokenElevationTypeLimited, TokenLinkedToken, TokenUser,
+            DACL_SECURITY_INFORMATION, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PSECURITY_DESCRIPTOR, PSID,
+            TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_USER,
         },
+        Storage::FileSystem::{FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE},
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     },
 };
@@ -133,4 +139,81 @@ pub fn elevated() -> bool {
         let _ = CloseHandle(token);
         got.is_ok() && info.TokenIsElevated != 0
     }
+}
+
+/// Whether this user is an administrator whose rights are held back until they say yes to a
+/// UAC prompt (a split token, not elevated now). Such a user is offered the administrator's
+/// update; anyone else isn't, and sees nothing new.
+pub fn can_elevate() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut kind = TOKEN_ELEVATION_TYPE::default();
+        let mut len = 0u32;
+        let got = GetTokenInformation(token, TokenElevationType, Some(std::ptr::from_mut(&mut kind).cast::<c_void>()), std::mem::size_of::<TOKEN_ELEVATION_TYPE>() as u32, &mut len);
+        let _ = CloseHandle(token);
+        got.is_ok() && kind == TokenElevationTypeLimited
+    }
+}
+
+/// Whether the folder `dir` is one the user's everyday (not elevated) rights can't add files
+/// to: a shared copy, such as one in Program Files. Asked of the folder's permissions, so no
+/// file is made. In an elevated process it asks for the same user's unelevated token. None
+/// when it can't tell.
+pub fn shared_folder(dir: &Path) -> Option<bool> {
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let token = everyday_token()?;
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        let info = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        let status = GetNamedSecurityInfoW(PCWSTR(wide.as_ptr()), SE_FILE_OBJECT, info, None, None, None, None, &mut descriptor);
+        if status != ERROR_SUCCESS || descriptor.0.is_null() {
+            let _ = CloseHandle(token);
+            return None;
+        }
+        let mapping = GENERIC_MAPPING {
+            GenericRead: FILE_GENERIC_READ.0,
+            GenericWrite: FILE_GENERIC_WRITE.0,
+            GenericExecute: FILE_GENERIC_EXECUTE.0,
+            GenericAll: FILE_ALL_ACCESS.0,
+        };
+        // PRIVILEGE_SET with room for a few entries: AccessCheck fills it in.
+        let mut privileges = [0u64; 8];
+        let mut privileges_len = std::mem::size_of_val(&privileges) as u32;
+        let (mut granted, mut allowed) = (0u32, windows::Win32::Foundation::BOOL(0));
+        let checked = AccessCheck(
+            descriptor,
+            token,
+            FILE_ADD_FILE.0,
+            &mapping,
+            Some(privileges.as_mut_ptr().cast::<PRIVILEGE_SET>()),
+            &mut privileges_len,
+            &mut granted,
+            &mut allowed,
+        );
+        let _ = CloseHandle(token);
+        let _ = LocalFree(HLOCAL(descriptor.0));
+        checked.ok()?;
+        Some(!allowed.as_bool())
+    }
+}
+
+/// A token AccessCheck takes, for this user without elevation: the linked (filtered) token
+/// when this process is elevated, else a copy of its own.
+unsafe fn everyday_token() -> Option<HANDLE> {
+    let mut token = HANDLE::default();
+    OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token).ok()?;
+    let out = if elevated() {
+        let mut linked = TOKEN_LINKED_TOKEN::default();
+        let mut len = 0u32;
+        let got = GetTokenInformation(token, TokenLinkedToken, Some(std::ptr::from_mut(&mut linked).cast::<c_void>()), std::mem::size_of::<TOKEN_LINKED_TOKEN>() as u32, &mut len);
+        got.ok().map(|()| linked.LinkedToken)
+    } else {
+        let mut copy = HANDLE::default();
+        DuplicateToken(token, SecurityIdentification, &mut copy).ok().map(|()| copy)
+    };
+    let _ = CloseHandle(token);
+    out
 }

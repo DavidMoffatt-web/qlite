@@ -147,3 +147,16 @@ fn restart_takes_the_old_helpers_process_id_and_a_bare_one_still_works() {
     // A path after a bare --restart is still a file for a Viewer.
     assert!(matches!(parse(args(&["--restart", "C:\\a.txt"])), Role::Viewer(_)));
 }
+
+#[test]
+fn admin_window_is_its_own_role() {
+    assert_eq!(parse(args(&["--admin-window"])), Role::AdminWindow);
+    assert_eq!(parse(args(&["--admin-window", "--debug"])), Role::AdminWindow);
+    assert_eq!(parse(args(&["--admin-update", "--admin-window"])), Role::AdminWindow, "the window wins over the console update");
+}
+
+#[test]
+fn unknown_flags_are_skipped_not_previewed() {
+    assert_eq!(parse(args(&["--some-future-flag"])), Role::Helper);
+    assert!(matches!(parse(args(&["C:\\a.txt", "--some-future-flag"])), Role::Viewer(v) if v.file == PathBuf::from("C:\\a.txt")));
+}
