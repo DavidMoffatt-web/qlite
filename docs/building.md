@@ -38,6 +38,37 @@ Windows installs it only once it is signed (the Store signs its own copy). To tr
 app without a certificate, turn on Developer Mode and register the files in place; the script's
 header has the steps.
 
+### Sending it to the Store from the workflow
+
+On a version tag the workflow's store job can submit the msix to the Store itself, using the
+Microsoft Store CLI (`msstore publish`). It is off until it is set up once in the repository that
+owns the Store listing:
+
+1. Partner Center needs a Microsoft Entra tenant. If Account settings, Organization profile,
+   Tenants lists none (usual for a personal Microsoft account), create a new one there; it is
+   free and gives you an admin sign-in for it.
+2. In [Microsoft Entra admin center](https://entra.microsoft.com), signed in to that tenant:
+   App registrations, New registration, any name (for example "qlite store upload"), single
+   tenant, no redirect URI. Note its Application (client) ID and Directory (tenant) ID. Under
+   Certificates & secrets add a client secret and copy its Value (it is shown once; the longest
+   expiry is 24 months).
+3. In [Partner Center](https://partner.microsoft.com/dashboard), Account settings, User
+   management, Microsoft Entra applications: add that app with the Manager role. The Seller ID is
+   under Account settings, Legal info, Developer tab.
+4. In the GitHub repository, Settings, Environments, New environment `microsoft-store`. Under
+   Deployment branches and tags choose Selected branches and tags and add the tag rule `v*`. Add
+   the environment secrets `PARTNER_CENTER_TENANT_ID`, `PARTNER_CENTER_SELLER_ID`,
+   `PARTNER_CENTER_CLIENT_ID` and `PARTNER_CENTER_CLIENT_SECRET`.
+5. Under Settings, Secrets and variables, Actions, Variables, add `STORE_SUBMIT`: `submit` sends
+   each new version straight to certification, `draft` uploads it and leaves the submission for
+   you to check and submit in Partner Center. A fork with its own listing also sets
+   `STORE_APP_ID` to its Store ID.
+
+The submission keeps the listing text of the last one, so a "What's new" note has to be edited in
+Partner Center (use `draft` if you want one for every version). Each submission still goes through
+Microsoft's certification before it reaches users. When the client secret expires, add a new one
+and replace `PARTNER_CENTER_CLIENT_SECRET`.
+
 ## Measuring it yourself
 
     cd dist
