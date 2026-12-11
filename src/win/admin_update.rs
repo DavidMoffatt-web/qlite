@@ -4,6 +4,9 @@
 //! uses (`update.rs`), through the same update run (`qlite::update::run`). No window, no self-elevation, and no touching a running Helper: each one
 //! sees qlite.exe change and moves over by itself (`self_watch.rs`).
 //!
+//! The administrator's update window (`admin_window.rs`) runs the same [`act`], writing its
+//! lines into the window instead of a console, and closing this session's Previews first.
+//!
 //! qlite.exe is a GUI-subsystem program, so it has no console of its own: it attaches to the
 //! one it was started from and writes there (or to the file or pipe its output was redirected
 //! to). Note cmd.exe doesn't wait for such a program; the README says how to.
@@ -22,6 +25,15 @@ use windows::Win32::{
     Storage::FileSystem::{GetFileType, WriteFile, FILE_TYPE_UNKNOWN},
     System::Console::{AttachConsole, GetConsoleMode, GetStdHandle, WriteConsoleW, ATTACH_PARENT_PROCESS, CONSOLE_MODE, STD_OUTPUT_HANDLE},
 };
+
+/// Where a run's lines go: a console, or the administrator's update window.
+pub trait Say {
+    fn line(&self, text: &str);
+    /// The window: its buttons stand in for the command line's flags in what is said.
+    fn window(&self) -> bool {
+        false
+    }
+}
 
 /// Where the output goes.
 struct Out {
@@ -49,6 +61,9 @@ impl Out {
         }
     }
 
+}
+
+impl Say for Out {
     fn line(&self, text: &str) {
         let Some(h) = self.handle else { return };
         let text = format!("{text}\r\n");
@@ -67,7 +82,11 @@ impl Out {
 
 /// Runs the update or rollback; the exit code (see `qlite::update::exit`).
 pub fn run(args: &AdminUpdate) -> i32 {
-    let out = Out::open();
+    act(&Out::open(), args)
+}
+
+/// Runs the update or rollback, saying how it goes on `out`, and logs it; the exit code.
+pub fn act(out: &dyn Say, args: &AdminUpdate) -> i32 {
     if super::package::packaged() {
         // The Store owns the package's files and updates them; this copy never goes online.
         out.line("This copy of qlite comes from the Microsoft Store, which updates it. Nothing was changed.");
@@ -79,7 +98,7 @@ pub fn run(args: &AdminUpdate) -> i32 {
         out.line("Use either --admin-update <zip> or --admin-update --rollback, not both.");
         return exit::USAGE;
     }
-    let (outcome, source) = act(&out, args);
+    let (outcome, source) = steps(out, args);
     let (to, result) = outcome.log(args.rollback);
     // One line in the update log for every attempt, however it ended.
     let line = update::log_line(&LogEntry {
@@ -124,10 +143,20 @@ fn log_target(exe_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     }
 }
 
-/// Shows a run's progress on the console.
-struct Console<'a>(&'a Out);
+/// Shows a run's progress on the console (or in the window, which also closes this
+/// session's Previews just before the swap, as Update now does: a Preview runs from the old
+/// files).
+struct Console<'a>(&'a dyn Say);
 
 impl FrontEnd for Console<'_> {
+    fn before_swap(&mut self) {
+        if self.0.window() {
+            for hwnd in super::instance::viewer_window().into_iter().chain(super::instance::pinned_windows()) {
+                super::instance::close(hwnd);
+            }
+        }
+    }
+
     fn progress(&mut self, step: Progress) {
         let out = self.0;
         match step {
@@ -145,7 +174,7 @@ impl FrontEnd for Console<'_> {
 }
 
 /// The run, and what it ended in on the console. Returns the outcome and the log's source.
-fn act(out: &Out, args: &AdminUpdate) -> (Outcome, String) {
+fn steps(out: &dyn Say, args: &AdminUpdate) -> (Outcome, String) {
     let exe = std::env::current_exe().unwrap_or_default();
     let mut console = Console(out);
     if args.rollback {
@@ -163,7 +192,7 @@ fn act(out: &Out, args: &AdminUpdate) -> (Outcome, String) {
     (outcome, source.name())
 }
 
-fn say_install(out: &Out, outcome: &Outcome, dir: Option<&std::path::Path>) {
+fn say_install(out: &dyn Say, outcome: &Outcome, dir: Option<&std::path::Path>) {
     let dir = dir.map_or_else(String::new, |d| d.display().to_string());
     match outcome {
         Outcome::NotQliteCopy => out.line("Can't find qlite.exe's folder, or this copy isn't named qlite.exe, so it can't be updated."),
@@ -171,36 +200,56 @@ fn say_install(out: &Out, outcome: &Outcome, dir: Option<&std::path::Path>) {
         Outcome::UpToDate(v) => out.line(&format!("qlite {v} is already installed: nothing to do.")),
         Outcome::Older(v) => {
             out.line(&format!("Not installed: the latest release on GitHub, qlite {v}, is older than the {} installed here.", update::CURRENT));
-            out.line("To go back on purpose, use --admin-update --rollback or --admin-update <zip of that release>.");
+            out.line(if out.window() {
+                "To go back on purpose, use Roll back or Install from zip with that release."
+            } else {
+                "To go back on purpose, use --admin-update --rollback or --admin-update <zip of that release>."
+            });
         }
-        Outcome::NotWritable { .. } => out.line(&format!("Can't write to {dir}. Run this from an administrator command prompt.")),
+        Outcome::NotWritable { .. } => out.line(&format!("Can't write to {dir}. {}", run_as_admin(out))),
         Outcome::Installed { to, left_alone } => {
             out.line(&format!("Done. qlite {to} is in {dir}."));
             for note in left_alone {
                 out.line(&format!("Note: {note}."));
             }
-            out.line("The previous version is kept as qlite.exe.old and pdfium.dll.old; --admin-update --rollback goes back to it.");
+            out.line(if out.window() {
+                "The previous version is kept as qlite.exe.old and pdfium.dll.old; Roll back goes back to it."
+            } else {
+                "The previous version is kept as qlite.exe.old and pdfium.dll.old; --admin-update --rollback goes back to it."
+            });
             out.line("Running copies move over by themselves once their previews are closed.");
         }
         Outcome::NoPrevious(_) | Outcome::RolledBack => {}
     }
 }
 
-fn say_rollback(out: &Out, outcome: &Outcome) {
+fn say_rollback(out: &dyn Say, outcome: &Outcome) {
     match outcome {
         Outcome::NotQliteCopy => out.line("Can't find qlite.exe's folder, or this copy isn't named qlite.exe, so it can't be rolled back."),
         Outcome::RolledBack => {
             out.line("Done. qlite.exe and pdfium.dll are the previous version again.");
-            out.line("What you rolled back from is kept as .old; --admin-update --rollback again returns to it.");
+            out.line(if out.window() {
+                "What you rolled back from is kept as .old; Roll back again returns to it."
+            } else {
+                "What you rolled back from is kept as .old; --admin-update --rollback again returns to it."
+            });
             out.line("Running copies move over by themselves once their previews are closed.");
         }
         Outcome::NoPrevious(why) => out.line(&format!("Nothing to roll back to: {why}.")),
         Outcome::NotWritable { .. } => {
             let dir = this_copy().map_or_else(String::new, |d| d.display().to_string());
-            out.line(&format!("Can't write to {dir}. Run this from an administrator command prompt."));
+            out.line(&format!("Can't write to {dir}. {}", run_as_admin(out)));
         }
         Outcome::Failed { why, .. } => out.line(&format!("Not rolled back: {why}")),
         _ => {}
+    }
+}
+
+fn run_as_admin(out: &dyn Say) -> &'static str {
+    if out.window() {
+        "Close this window and open it again with Run as administrator."
+    } else {
+        "Run this from an administrator command prompt."
     }
 }
 

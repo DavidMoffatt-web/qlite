@@ -9,6 +9,9 @@
 //!   qlite.exe --admin-update [zip]   install a release over this copy (an administrator's, from a
 //!                                 zip with its SHA256SUMS.txt beside it, else from GitHub)
 //!   qlite.exe --admin-update --rollback   swap the previous version back in
+//!   qlite.exe --admin-window      the administrator's "Update qlite for everyone" window (the
+//!                                 About tab starts it elevated; so does an elevated plain start
+//!                                 of a shared copy)
 //!   qlite.exe --helper --restart <pid>   the Helper started by the one it replaces, which has process
 //!                                 id <pid> (see `qlite::cli::restart_flag`); a bare --restart still works
 //!   qlite.exe --toggle <path>     as `qlite.exe <path>`, but closes the Preview if it already
@@ -30,6 +33,8 @@ pub enum Role {
     DecodePhoto(PhotoInput),
     /// An administrator updating (or rolling back) the copy this exe is in; no window.
     AdminUpdate(AdminUpdate),
+    /// The administrator's update window: the same update as `--admin-update`, with buttons.
+    AdminWindow,
     /// The settings window: edits the settings file, then asks the Helper to read it again.
     Settings {
         /// `--updated-from <version>`: the window of an update opens on the About tab.
@@ -70,7 +75,7 @@ pub fn parse(args: Vec<String>) -> Role {
     let mut decode = None;
     let mut settings = false;
     let mut updated_from = None;
-    let (mut admin, mut rollback) = (false, false);
+    let (mut admin, mut rollback, mut admin_window) = (false, false, false);
     let mut it = args.into_iter().peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -89,16 +94,25 @@ pub fn parse(args: Vec<String>) -> Role {
                 }
             }
             "--admin-update" => admin = true,
+            "--admin-window" => admin_window = true,
             "--rollback" => rollback = true,
             "--updated-from" => updated_from = it.next(),
             "--pdfium" => pdfium = it.next().map(PathBuf::from),
             "--decode-photo" => decode = it.next().map(|p| PhotoInput::File(PathBuf::from(p))),
             "--decode-photo-stdin" => decode = Some(PhotoInput::Stdin),
+            // A flag this version doesn't know (one a newer qlite.exe passes, such as an
+            // About tab starting `--admin-window` just after an update put an older
+            // version in place) is skipped, never previewed as a file. Paths from a file
+            // manager are absolute, so none starts with `--`.
+            _ if a.starts_with("--") => {}
             _ => file = Some(PathBuf::from(a)),
         }
     }
     if let Some(input) = decode {
         return Role::DecodePhoto(input);
+    }
+    if admin_window {
+        return Role::AdminWindow;
     }
     if admin {
         return Role::AdminUpdate(AdminUpdate { zip: file, rollback });

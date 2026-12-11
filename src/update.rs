@@ -869,3 +869,38 @@ pub fn append_log(path: &Path, line: &str) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
     file.write_all(format!("{line}\n").as_bytes())
 }
+
+/// One user's qlite on a shared host, for the administrator's update window: who, and
+/// whether any of their qlite processes still runs the files an update or rollback renamed
+/// aside (their tray waits for their open previews to close, then moves over).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Running {
+    pub user: String,
+    pub on_old: bool,
+}
+
+/// What the administrator's update window says about the users running qlite. `swapped`:
+/// an update or rollback has run in this window, so "on the old files" means waiting to move.
+pub fn running_text(users: &[Running], swapped: bool) -> String {
+    let names = |list: &[&Running]| list.iter().map(|r| r.user.as_str()).collect::<Vec<_>>().join(", ");
+    let n = users.len();
+    let people = |n: usize| if n == 1 { "1 user".to_string() } else { format!("{n} users") };
+    if n == 0 {
+        return "qlite isn't running for anyone right now.".to_string();
+    }
+    let all: Vec<&Running> = users.iter().collect();
+    if !swapped {
+        return format!("qlite is running for {}: {}.", people(n), names(&all));
+    }
+    let waiting: Vec<&Running> = users.iter().filter(|r| r.on_old).collect();
+    if waiting.is_empty() {
+        return format!("qlite is running for {}, all on the new version.", people(n));
+    }
+    format!(
+        "qlite is running for {}: {} moved over, {} waiting for their previews to close ({}).",
+        people(n),
+        n - waiting.len(),
+        waiting.len(),
+        names(&waiting)
+    )
+}

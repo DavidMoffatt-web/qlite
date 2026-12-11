@@ -82,6 +82,7 @@ const ID_CHECKNOW: i32 = 271;
 const ID_UPDATENOW: i32 = 272;
 const ID_NOTES: i32 = 273;
 const ID_LICENCES: i32 = 274;
+const ID_FOREVERYONE: i32 = 275;
 // Notes the window rewrites. Ids of their own, apart from every range above (the key box's
 // note once shared 210 with the Pictures box, so Pictures read as unticked).
 const ID_KEYNOTE: i32 = 900;
@@ -90,6 +91,7 @@ const ID_DEBUGNOTE: i32 = 902;
 const ID_UPDSTATUS: i32 = 903;
 const ID_UPDNOTE: i32 = 904;
 const ID_NETNOTE: i32 = 905;
+const ID_EVERYONENOTE: i32 = 907;
 const ID_WINDOWPOS: i32 = 906;
 /// One note per tab (General to Advanced): `+ page`.
 const ID_ADMINNOTE: i32 = 910;
@@ -178,6 +180,9 @@ struct About {
     updated_from: Option<Version>,
     /// The administrator turned update checks off: nothing here goes online.
     managed: bool,
+    /// A shared copy (its folder isn't the user's to change) and a user who is an
+    /// administrator: "Update for everyone" opens the elevated update window.
+    for_everyone: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -235,6 +240,7 @@ pub fn run(updated_from: Option<&str>) {
         let managed = locked.contains(&("updates", "check")) && !saved.update_check;
         let startup_saved = tray::startup_on();
         let check_on_open = saved.update_check;
+        let for_everyone = everyone_offer();
 
         // Centred on the monitor under the pointer (where the tray menu was).
         let mut pt = POINT::default();
@@ -282,7 +288,7 @@ pub fn run(updated_from: Option<&str>) {
             font: HFONT::default(),
             dpi,
             loading: true,
-            about: About { latest: None, busy: Busy::Idle, packaged: update::packaged(), cant_update: false, updated_from: None, managed },
+            about: About { latest: None, busy: Busy::Idle, packaged: update::packaged(), cant_update: false, updated_from: None, managed, for_everyone },
             locked_ids: lock_ids(&locked),
             locked,
         };
@@ -315,7 +321,7 @@ pub fn run(updated_from: Option<&str>) {
 
 /// Turns on Common Controls 6 for this process and registers the tab control. Failing that
 /// (it never should), the window still works with the plain controls.
-unsafe fn common_controls(hinst: HINSTANCE) {
+pub(super) unsafe fn common_controls(hinst: HINSTANCE) {
     let ctx = ACTCTXW {
         cbSize: std::mem::size_of::<ACTCTXW>() as u32,
         dwFlags: ACTCTX_FROM_RESOURCE,
@@ -535,6 +541,16 @@ unsafe fn build(hinst: HINSTANCE) {
     group(about, "More", (8, 224, 452, 128));
     button(about, ID_NOTES, "Release notes", (22, 250, 130, 28));
     button(about, ID_LICENCES, "Licences", (162, 250, 130, 28));
+    // An administrator on a shared copy: in Update now's place (Check now's too, when checks
+    // are off), since a user's own update can't change a shared folder.
+    let (managed, everyone) = with(|s| (s.about.managed, s.about.for_everyone)).unwrap_or_default();
+    if everyone {
+        let x = if managed { 22 } else { 142 };
+        let b = button(about, ID_FOREVERYONE, "Update for everyone...", (x, 118, 190, 28));
+        // The UAC shield on the button (BCM_SETSHIELD): it asks for administrator rights.
+        SendMessageW(b, 0x160C, WPARAM(0), LPARAM(1));
+        note(about, ID_EVERYONENOTE, "Opens an administrator window that updates qlite for every user here. Settings closes.", (22, 152, 424, 20));
+    }
     note(
         about,
         ID_NETNOTE,
@@ -983,6 +999,15 @@ fn command(hwnd: HWND, id: i32, code: u32) {
             update::open_url(&url);
         }
         ID_LICENCES => update::open_url(upd::LICENCES_URL),
+        // The update window takes over: this window belongs to the version it replaces, so it
+        // closes (unless it holds changes not yet applied) rather than go on showing it.
+        ID_FOREVERYONE => {
+            if super::admin_window::start_elevated(hwnd) && !unapplied() {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+        }
         ID_OK => {
             if apply() {
                 unsafe {
@@ -1066,13 +1091,15 @@ fn about_status(text: &str, error: bool) {
 /// The update buttons, from what the checks and the update have found.
 fn about_refresh() {
     let Some((latest, busy, packaged, cant, managed)) = with(|s| (s.about.latest, s.about.busy, s.about.packaged, s.about.cant_update, s.about.managed)) else { return };
+    let everyone = with(|s| s.about.for_everyone).unwrap_or(false);
     if managed {
         for id in [ID_CHECKNOW, ID_UPDATENOW, ID_UPDNOTE, ID_UPDCHECK] {
             show(id, false);
         }
         return;
     }
-    let available = latest.is_some_and(upd::is_newer) && !cant;
+    // A user's own update can't change a shared copy: the administrator's button stands in.
+    let available = latest.is_some_and(upd::is_newer) && !cant && !everyone;
     let idle = busy == Busy::Idle;
     for id in [ID_CHECKNOW, ID_UPDCHECK] {
         show(id, !packaged);
@@ -1105,6 +1132,17 @@ fn about_start(check_on_open: bool, updated_from: Option<Version>) {
         about_status("Not checked. Press Check now to look for a newer version.", false);
         about_refresh();
     }
+}
+
+/// Whether to offer "Update for everyone": not a Store copy, a user who is an administrator
+/// (rights held back until a UAC prompt), and a copy in a folder that user can't change
+/// without elevation. Asked once as the window opens; no file is made.
+fn everyone_offer() -> bool {
+    if update::packaged() || !super::trust::can_elevate() {
+        return false;
+    }
+    let shared = std::env::current_exe().ok().and_then(|exe| upd::run::copy_dir(&exe).and_then(super::trust::shared_folder));
+    shared == Some(true)
 }
 
 /// Whether the administrator's file turned update checks off.

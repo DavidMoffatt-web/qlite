@@ -586,3 +586,17 @@ fn a_release_is_offered_only_once_its_zip_and_checksums_are_attached() {
     assert_eq!(asset_present(200), None);
     assert_eq!(asset_present(503), None);
 }
+
+#[test]
+fn running_text_counts_users_and_who_is_waiting() {
+    use update::{running_text, Running};
+    let r = |user: &str, on_old| Running { user: user.to_string(), on_old };
+    assert_eq!(running_text(&[], false), "qlite isn't running for anyone right now.");
+    assert_eq!(running_text(&[r("ann", false)], false), "qlite is running for 1 user: ann.");
+    assert_eq!(running_text(&[r("ann", false), r("bob", false)], false), "qlite is running for 2 users: ann, bob.");
+    assert_eq!(running_text(&[r("ann", false), r("bob", false)], true), "qlite is running for 2 users, all on the new version.");
+    assert_eq!(
+        running_text(&[r("ann", false), r("bob", true), r("cy", true)], true),
+        "qlite is running for 3 users: 1 moved over, 2 waiting for their previews to close (bob, cy)."
+    );
+}
