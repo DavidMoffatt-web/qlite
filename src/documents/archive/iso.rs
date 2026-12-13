@@ -1,5 +1,5 @@
 //! Disc images (.iso, and .img when it holds one): the files on the disc, read through the
-//! map. Nothing is extracted.
+//! map. A file is copied out only when it is opened from the listing ([`extract`]).
 //!
 //! Three directory formats, best first:
 //!
@@ -12,7 +12,7 @@
 //! Directories are walked depth first, one at a time, each read only when the walk reaches
 //! it; a directory seen before (a loop in a damaged image) is not read again.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, io};
 
 use super::{listing, u16_at, u32_at, End, Entry, FileBytes};
 use crate::documents::locale::CivilTime;
@@ -42,7 +42,7 @@ pub fn entries(map: FileBytes) -> Result<Entries, String> {
             Fs::Iso { root, joliet }
         }
     };
-    let mut e = Entries { map, fs, stack: Vec::new(), seen: HashSet::new(), damaged: false, held: 0 };
+    let mut e = Entries { map, fs, stack: Vec::new(), seen: HashSet::new(), damaged: false, held: 0, last: None };
     e.enter(String::new(), e.root(), 0);
     Ok(e)
 }
@@ -90,6 +90,15 @@ pub struct Entries {
     damaged: bool,
     /// Bytes of [`Records::Owned`] on the stack.
     held: usize,
+    /// Where the last file returned is on the disc.
+    last: Option<Loc>,
+}
+
+/// Where a file's data is: an ISO 9660 extent and size, or a UDF file entry's block.
+#[derive(Clone, Copy)]
+enum Loc {
+    Iso(u64, u64),
+    Udf(u64),
 }
 
 impl listing::Entries for Entries {
@@ -185,6 +194,7 @@ impl Entries {
                 return Some(Err((path, Dir(extent, size))));
             }
             let local = iso_time(&r[18..25]);
+            self.last = Some(Loc::Iso(extent, size));
             return Some(Ok(Entry { name: path, is_dir: false, size: Some(size), modified: None, local }));
         }
     }
@@ -212,6 +222,7 @@ impl Entries {
                 return Some(Err((path, Dir(icb, 0))));
             }
             let fe = udf_file(&self.map, part, block, icb);
+            self.last = Some(Loc::Udf(icb));
             let size = fe.as_ref().map(|f| f.size);
             let local = fe.as_ref().and_then(|f| f.time);
             return Some(Ok(Entry { name: path, is_dir: false, size, modified: None, local }));
@@ -351,27 +362,105 @@ fn udf_file(b: &[u8], part: u64, block: usize, lbn: u64) -> Option<UdfFile> {
 
 /// A file's contents (a directory's records), up to `max` bytes.
 fn udf_data(b: &[u8], part: u64, block: usize, f: &UdfFile, max: usize) -> Vec<u8> {
+    let pieces = udf_pieces(b, part, block, f, max);
+    let mut out = Vec::with_capacity(pieces.iter().map(|p| p.len()).sum::<usize>().min(1 << 20));
+    for p in pieces {
+        out.extend_from_slice(p);
+    }
+    out
+}
+
+/// The parts of the map a file's contents are in, in order, up to `max` bytes in all.
+fn udf_pieces<'a>(b: &'a [u8], part: u64, block: usize, f: &'a UdfFile, max: usize) -> Vec<&'a [u8]> {
     let want = (f.size as usize).min(max);
     if f.kind == 3 {
-        return f.ads[..want.min(f.ads.len())].to_vec();
+        return vec![&f.ads[..want.min(f.ads.len())]];
     }
     let step = if f.kind == 1 { 16 } else { 8 };
-    let mut out = Vec::with_capacity(want.min(1 << 20));
+    let (mut pieces, mut got) = (Vec::new(), 0);
     for ad in f.ads.chunks_exact(step) {
         let (raw_len, lbn) = (u32_at(ad, 0).unwrap_or(0), u32_at(ad, 4).unwrap_or(0) as u64);
         let len = (raw_len & 0x3FFF_FFFF) as usize;
         // Recorded extents only; an extent that continues the list elsewhere is not followed.
-        if raw_len >> 30 != 0 || len == 0 || out.len() >= want {
+        if raw_len >> 30 != 0 || len == 0 || got >= want {
             break;
         }
         let Some(at) = usize::try_from(part + lbn).ok().and_then(|s| s.checked_mul(block)) else { break };
-        let take = len.min(want - out.len());
+        let take = len.min(want - got);
         match b.get(at..at.saturating_add(take)) {
-            Some(bytes) => out.extend_from_slice(bytes),
+            Some(bytes) => {
+                pieces.push(bytes);
+                got += take;
+            }
             None => break,
         }
     }
-    out
+    pieces
+}
+
+/// Copies the files `wanted` (as [`Entries`] names them) off the disc image at `path`: one
+/// walk of the directories to find them, then each read from the map.
+pub fn extract(path: &std::path::Path, wanted: &[String], limit: u64, sink: listing::Sink<'_>) -> Result<(), String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("This disc image can't be read: {e}"))?;
+    let map = crate::documents::map_file(&file, &crate::documents::OpenContext::default())
+        .map_err(|e| format!("This disc image can't be read: {e}"))?;
+    let mut entries = entries(map)?;
+    let mut found: Vec<(String, Loc)> = Vec::new();
+    while found.len() < wanted.len() {
+        let Some(e) = entries.next() else { break };
+        if let (true, Some(loc)) = (wanted.contains(&e.name), entries.last) {
+            if !found.iter().any(|(n, _)| *n == e.name) {
+                found.push((e.name, loc));
+            }
+        }
+    }
+    let b: &[u8] = &entries.map;
+    for (name, loc) in found {
+        match loc {
+            Loc::Iso(extent, size) => {
+                if size > limit {
+                    sink(&name, Err(listing::too_large(limit)))?;
+                    continue;
+                }
+                let at = usize::try_from(extent).ok().and_then(|e| e.checked_mul(SECTOR));
+                match at.and_then(|at| b.get(at..at.checked_add(size as usize)?)) {
+                    Some(mut data) => sink(&name, Ok(&mut data))?,
+                    None => sink(&name, Err("The disc image ends partway through this file".to_string()))?,
+                }
+            }
+            Loc::Udf(icb) => {
+                let Fs::Udf { part, block, .. } = entries.fs else { continue };
+                let Some(f) = udf_file(b, part, block, icb) else {
+                    sink(&name, Err("This disc image is damaged".to_string()))?;
+                    continue;
+                };
+                if f.size > limit {
+                    sink(&name, Err(listing::too_large(limit)))?;
+                    continue;
+                }
+                let pieces = udf_pieces(b, part, block, &f, f.size as usize);
+                let mut data = Pieces(pieces);
+                sink(&name, Ok(&mut data))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Slices of the map read one after another.
+struct Pieces<'a>(Vec<&'a [u8]>);
+
+impl io::Read for Pieces<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while let Some(first) = self.0.first_mut() {
+            if first.is_empty() {
+                self.0.remove(0);
+                continue;
+            }
+            return first.read(buf);
+        }
+        Ok(0)
+    }
 }
 
 /// A UDF file identifier: compression id 8 (one byte a character) or 16 (UTF-16BE).

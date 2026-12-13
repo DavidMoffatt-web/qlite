@@ -11,6 +11,7 @@
 use std::{fmt, io, path::Path};
 
 use super::{image::Source, later, media::Engine, Bitmap, Color, Rect, Size};
+use crate::handover::CopyOutcome;
 use crate::photo_pipe::{Pipes, PhotoInput};
 
 /// What Windows says about a file's signature.
@@ -65,6 +66,11 @@ pub struct Platform {
     /// Opens VirusTotal's page for a SHA-256 (64 hex digits) in the user's browser. Nothing
     /// is uploaded or sent from qlite: the browser asks VirusTotal for the page.
     pub look_up_hash: fn(&str),
+    /// "Copy to...": asks the user for a folder and copies everything in `staging` (a folder
+    /// of unpacked files, see [`crate::copy_out`]) into it, never replacing a file. `items`
+    /// is how many files and folders were picked, for the dialog. Returns at once; `done`
+    /// is called (from any thread) when it is over, and the staging folder may go then.
+    pub copy_out: fn(staging: &Path, items: usize, done: Box<dyn FnOnce(CopyOutcome) + Send>),
     /// True if the file is on a network drive or share (a program's hash then waits to be
     /// asked for, rather than reading the whole file across the network).
     pub on_network: fn(&std::path::Path) -> bool,
@@ -87,6 +93,7 @@ pub const PORTABLE: Platform = Platform {
     pfx_certificates: |_| None,
     copy_text: |_| {},
     look_up_hash: |_| {},
+    copy_out: |_, _, done| done(CopyOutcome::Failed("Copying files out needs Windows".to_string())),
     on_network: |_| false,
 };
 

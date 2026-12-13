@@ -84,7 +84,7 @@ fn iso(joliet: bool) -> Vec<u8> {
 }
 
 #[test]
-fn iso_9660_and_joliet_images_list_their_files_with_folders_in_the_path() {
+fn iso_9660_and_joliet_images_list_their_files_under_their_folders() {
     let dir = TempDir::new("iso");
     for (joliet, readme, wim) in [(false, "README.TXT", "SOURCES/INSTALL.WIM"), (true, "Read me first.txt", "sources/install.wim")] {
         let p = dir.join(if joliet { "joliet.iso" } else { "plain.iso" });
@@ -93,7 +93,9 @@ fn iso_9660_and_joliet_images_list_their_files_with_folders_in_the_path() {
         assert_eq!(doc.kind(), "iso");
         let t = texts(&mut doc);
         assert!(t.iter().any(|x| x == readme), "{t:?}");
-        assert!(t.iter().any(|x| x == wim), "{t:?}");
+        let (folder, file) = wim.split_once('/').unwrap();
+        let at = |name: &str| t.iter().position(|x| x == name).unwrap_or_else(|| panic!("{name}: {t:?}"));
+        assert!(at(folder) < at(file), "{t:?}");
         assert!(t.iter().any(|x| x == "2024-05-17 09:30"), "{t:?}");
     }
 }
@@ -182,7 +184,7 @@ fn a_udf_image_is_listed_from_its_udf_side() {
     let mut doc = open(&p);
     assert_eq!(doc.kind(), "iso");
     let t = texts(&mut doc);
-    assert!(t.iter().any(|x| x == "sources/install.wim"), "{t:?}");
+    assert!(t.iter().any(|x| x == "sources") && t.iter().any(|x| x == "install.wim"), "{t:?}");
     assert!(t.iter().any(|x| x == "5.6 GB"), "sizes over 4 GB come from the file entry: {t:?}");
     assert!(!t.iter().any(|x| x == "README.TXT"), "{t:?}");
     assert_eq!(t.iter().filter(|x| x.as_str() == "Read me first.txt").count(), 1, "the loop is not followed: {t:?}");

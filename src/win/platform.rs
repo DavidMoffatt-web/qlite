@@ -46,6 +46,7 @@ pub static WINDOWS: Platform = Platform {
     pfx_certificates: super::signature::pfx_certificates,
     copy_text,
     look_up_hash,
+    copy_out: super::copy_out::start,
     on_network: |p| super::on_network(p.as_os_str()),
 };
 
@@ -112,6 +113,11 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 /// The window that [`wake`] repaints (one Preview per Viewer process).
 pub fn set_wake_window(hwnd: HWND) {
     WINDOW.store(hwnd.0 as isize, Ordering::Release);
+}
+
+/// The Preview window of this process (null before it exists).
+pub fn wake_window() -> HWND {
+    HWND(WINDOW.load(Ordering::Acquire) as *mut _)
 }
 
 /// Repaints the Preview window, from any thread: InvalidateRect only marks it for a WM_PAINT.

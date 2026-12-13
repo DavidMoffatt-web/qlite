@@ -1152,6 +1152,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                             LRESULT(swap_to(hwnd, &path) as isize)
                         }
                     }
+                    // The Helper finished a "Copy to...".
+                    Some((handover::COPY_DONE, Some(data))) => LRESULT(super::copy_out::finished(&data.to_string_lossy()) as isize),
                     // Kept for the path message that follows it (see `host_for_next_show`).
                     Some((handover::HOST, Some(spec))) => {
                         let spec = spec.to_string_lossy();

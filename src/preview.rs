@@ -251,6 +251,11 @@ impl Preview {
     /// to that sheet, scrolled to its top-left corner; off the tab strip, the document decides
     /// (an email's attachment name scrolls to that attachment). True when the window repaints.
     pub fn click(&mut self, x: i32, y: i32, measure: &dyn Measure) -> bool {
+        self.click_with(x, y, false, false, measure)
+    }
+
+    /// [`click`](Self::click) with Ctrl and/or Shift held.
+    fn click_with(&mut self, x: i32, y: i32, ctrl: bool, shift: bool, measure: &dyn Measure) -> bool {
         match self.tabs.hit(x, y) {
             Some(i) if i != self.doc.active_tab() && self.doc.select_tab(i) => {
                 self.vp = self.vp.scrolled(0, 0);
@@ -258,7 +263,7 @@ impl Preview {
                 true
             }
             Some(_) => false,
-            None => match self.doc.click(&self.vp, measure, x, y) {
+            None => match self.doc.click_with(&self.vp, measure, x, y, ctrl, shift) {
                 Some(vp) => {
                     self.vp = vp;
                     true
@@ -289,7 +294,7 @@ impl Preview {
         if self.tabs.hit(x, y).is_some() || self.tabs.below(y) {
             return self.click(x, y, measure);
         }
-        if self.click(x, y, measure) {
+        if self.click_with(x, y, false, extend, measure) {
             self.selection.clear();
             return true;
         }
@@ -315,6 +320,10 @@ impl Preview {
     pub fn ctrl_press(&mut self, x: i32, y: i32, measure: &dyn Measure) -> bool {
         if self.over_button(x, y) {
             return self.press(x, y, false, measure);
+        }
+        // A row of an archive's listing: Ctrl+click picks it.
+        if self.doc.clickable_at(&self.vp, measure, x, y) {
+            return self.click_with(x, y, true, false, measure);
         }
         self.pan_press(x, y);
         false
@@ -366,7 +375,7 @@ impl Preview {
     pub fn pointer(&mut self, x: i32, y: i32, ctrl: bool, measure: &dyn Measure) -> Pointer {
         if self.pan.is_some() {
             Pointer::Grab
-        } else if self.over_button(x, y) {
+        } else if self.over_button(x, y) || self.doc.clickable_at(&self.vp, measure, x, y) {
             Pointer::Arrow
         } else if ctrl && self.can_pan() {
             Pointer::Hand

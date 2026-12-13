@@ -21,6 +21,7 @@
 
 use std::{
     cmp::Ordering,
+    collections::HashMap,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::Relaxed},
         Arc, Mutex,
@@ -28,15 +29,26 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use std::{
+    fs::File,
+    io::{BufWriter, Write as _},
+    path::{Path, PathBuf},
+};
+
 use super::{
-    file_card::{date_text, size_text},
+    file_card::{self, date_text, size_text},
     platform::Host,
     locale::CivilTime,
-    theme, Align, Document, Frame, Measure, OpenContext, Rect, Size, Steps, TextStyle, Viewport,
+    theme, Align, Color, Document, Frame, Measure, OpenContext, Rect, Selectable, Size, Steps, TextStyle, Viewport,
 };
+use crate::handover::CopyOutcome;
+use crate::host_frame::mix;
 
 /// Most entries shown; the rest are counted.
 pub const CAP: usize = 500;
+
+/// A listing with up to this many rows opens with every folder open.
+pub const OPEN_ALL_UP_TO: usize = 60;
 
 /// One item of a listing.
 #[derive(Clone, Debug)]
@@ -100,9 +112,22 @@ pub type SizeJob = Box<dyn FnOnce(&AtomicBool) -> Result<u64, ()> + Send>;
 /// A listing of `entries`. `kind` names the document, and `empty` is the note shown when there
 /// are none. Nothing is read until the first view (or, for [`Cost::Slow`], the thread).
 pub fn new(entries: impl Entries + 'static, cost: Cost, kind: &'static str, empty: &'static str, ctx: &OpenContext) -> Box<dyn Document> {
+    new_with(entries, cost, kind, empty, ctx, None)
+}
+
+/// [`new`] for an archive whose files can be copied out: a click on a file previews it in
+/// the same window (see [`Extract`]).
+pub fn new_with(
+    entries: impl Entries + 'static,
+    cost: Cost,
+    kind: &'static str,
+    empty: &'static str,
+    ctx: &OpenContext,
+    extract: Option<Extract>,
+) -> Box<dyn Document> {
     let bg = host(ctx);
-    let shared = Arc::new(Shared::default());
-    let mut doc = Listing { source: None, rows: Vec::new(), read: 0, shared: Arc::clone(&shared), kind, empty, bg, late_size: false };
+    let mut doc = Listing::blank(kind, empty, bg, ctx, extract);
+    let shared = Arc::clone(&doc.shared);
     match cost {
         Cost::Cheap => doc.source = Some(Box::new(entries)),
         Cost::Slow => start(bg, move || read(entries, &shared, &mut News::new(bg.wake))),
@@ -113,11 +138,16 @@ pub fn new(entries: impl Entries + 'static, cost: Cost, kind: &'static str, empt
 /// A listing of one file (what a compressed file that holds no tar holds). With `size`, the
 /// size column shows "…" until the job has found it.
 pub fn single(entry: Entry, size: Option<SizeJob>, kind: &'static str, ctx: &OpenContext) -> Box<dyn Document> {
+    single_with(entry, size, kind, ctx, None)
+}
+
+/// [`single`] whose one file can be copied out and previewed.
+pub fn single_with(entry: Entry, size: Option<SizeJob>, kind: &'static str, ctx: &OpenContext, extract: Option<Extract>) -> Box<dyn Document> {
     let bg = host(ctx);
-    let shared = Arc::new(Shared::default());
-    let late_size = size.is_some();
+    let mut doc = Listing::blank(kind, "", bg, ctx, extract);
+    doc.late_size = size.is_some();
+    let shared = Arc::clone(&doc.shared);
     shared.first.lock().unwrap_or_else(|p| p.into_inner()).push(entry);
-    let doc = Listing { source: None, rows: Vec::new(), read: 0, shared: Arc::clone(&shared), kind, empty: "", bg, late_size };
     match size {
         Some(job) => {
             shared.phase.store(COUNTING, Relaxed);
@@ -134,6 +164,68 @@ pub fn single(entry: Entry, size: Option<SizeJob>, kind: &'static str, ctx: &Ope
         None => shared.phase.store(DONE, Relaxed),
     }
     Box::new(doc)
+}
+
+/// Where [`Extract`] hands each file it finds: its name, and its data or why it can't be
+/// read. An error back stops the extract.
+pub type Sink<'a> = &'a mut dyn FnMut(&str, Result<&mut dyn std::io::Read, String>) -> Result<(), String>;
+
+/// Copies files out of an archive: those `wanted` names (as [`Entry::name`] gives them), each
+/// handed to the sink as it is reached, in the archive's order. A name not handed over isn't
+/// in the archive (any more). An error means the archive itself can't be read. Called on the
+/// window's thread for a click on a file, and on a thread of its own for "Copy to...".
+/// A file over `limit` bytes is handed over as [`too_large`] rather than read.
+pub type Extract = Arc<dyn Fn(&[String], u64, Sink<'_>) -> Result<(), String> + Send + Sync>;
+
+/// Copies the one file `name` out into `out`, no more than [`INSIDE_CAP`].
+pub fn extract_one(extract: &Extract, name: &str, out: &mut dyn std::io::Write) -> Result<(), String> {
+    let mut found = false;
+    extract(&[name.to_string()], INSIDE_CAP, &mut |_, data| {
+        found = true;
+        let mut out = Capped { out: &mut *out, written: 0, cap: INSIDE_CAP };
+        std::io::copy(data?, &mut out).map(|_| ()).map_err(|e| unpack_error(&e))
+    })?;
+    if found { Ok(()) } else { Err("This file isn't in the archive any more".to_string()) }
+}
+
+/// Largest file copied out of an archive to preview.
+pub const INSIDE_CAP: u64 = 256 << 20;
+
+/// Too large to copy out, said the same way by every archive.
+pub fn too_large(limit: u64) -> String {
+    if limit >= 1 << 30 {
+        format!("Too large to copy out of the archive (over {} GB)", limit >> 30)
+    } else {
+        format!("Too large to preview from inside the archive (over {} MB)", limit >> 20)
+    }
+}
+
+/// The message for a failed unpack: the cap's own message when [`Capped`] stopped it.
+pub fn unpack_error(e: &std::io::Error) -> String {
+    let text = e.to_string();
+    if text.starts_with("Too large") { text } else { format!("This file can't be unpacked: {text}") }
+}
+
+/// A writer that refuses to go past [`INSIDE_CAP`], so a file that says it is small but
+/// decompresses to more (a zip bomb) stops there.
+pub struct Capped<'a> {
+    pub out: &'a mut dyn std::io::Write,
+    pub written: u64,
+    pub cap: u64,
+}
+
+impl std::io::Write for Capped<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.written + buf.len() as u64 > self.cap {
+            return Err(std::io::Error::other(too_large(self.cap)));
+        }
+        let n = self.out.write(buf)?;
+        self.written += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
 }
 
 /// Inside another document (an email) nothing repaints the listing as it fills in, so it is
@@ -191,6 +283,9 @@ struct Shared {
     first: Mutex<Vec<Entry>>,
     /// Entries beyond [`CAP`].
     more: AtomicUsize,
+    /// Of those, the folders, and the bytes of the files whose size is known.
+    more_dirs: AtomicUsize,
+    more_bytes: AtomicU64,
     /// An [`End`], once done.
     end: AtomicU8,
     /// A [`single`] file's size, once found ([`u64::MAX`] until then).
@@ -205,6 +300,8 @@ impl Default for Shared {
             phase: AtomicU8::new(READING),
             first: Mutex::new(Vec::new()),
             more: AtomicUsize::new(0),
+            more_dirs: AtomicUsize::new(0),
+            more_bytes: AtomicU64::new(0),
             end: AtomicU8::new(End::Complete as u8),
             size: AtomicU64::new(u64::MAX),
             stop: AtomicBool::new(false),
@@ -213,6 +310,16 @@ impl Default for Shared {
 }
 
 impl Shared {
+    /// Counts `e`, one of the entries beyond [`CAP`]; returns how many there are now.
+    fn tally(&self, e: &Entry) -> usize {
+        if e.is_dir {
+            self.more_dirs.fetch_add(1, Relaxed);
+        } else if let Some(n) = e.size {
+            self.more_bytes.fetch_add(n, Relaxed);
+        }
+        self.more.fetch_add(1, Relaxed) + 1
+    }
+
     fn finish(&self, end: End) {
         self.end.store(end as u8, Relaxed);
         self.phase.store(DONE, Relaxed);
@@ -254,12 +361,12 @@ fn read(mut entries: impl Entries, shared: &Shared, news: &mut News) {
 
 /// Counts what is left of `entries` into `shared`, stopping early if the document goes away.
 fn count(entries: &mut dyn Entries, shared: &Shared, news: &mut News) {
-    while entries.next().is_some() {
+    while let Some(e) = entries.next() {
         if shared.stop.load(Relaxed) {
             return;
         }
         // The clock is read once every 256 entries, not for each.
-        if shared.more.fetch_add(1, Relaxed) % 256 == 255 {
+        if shared.tally(&e) % 256 == 0 {
             news.tell();
         }
     }
@@ -267,17 +374,53 @@ fn count(entries: &mut dyn Entries, shared: &Shared, news: &mut News) {
     news.now();
 }
 
+/// One line of the listing: a folder or a file, indented under the folders that hold it.
 struct Row {
+    /// The last part of the entry's path.
     name: String,
+    depth: usize,
     is_dir: bool,
+    /// A file's size; for a folder, what the files under it add up to, when every entry was
+    /// read (else empty).
     size: String,
     date: String,
+    /// A folder's path inside the archive ("a/b"), which keeps it open or closed when the rows
+    /// are rebuilt; a file's name as the archive gives it, to copy it out by.
+    path: String,
+}
+
+impl Row {
+    /// What keeps a row picked while rows are rebuilt.
+    fn key(&self) -> (bool, String) {
+        (self.is_dir, self.path.clone())
+    }
+}
+
+/// What the rows add up to: the line above the column names.
+#[derive(Clone, Copy, Default)]
+struct Tally {
+    files: usize,
+    dirs: usize,
+    /// The sizes of the files that have one.
+    bytes: u64,
 }
 
 struct Listing {
     /// A [`Cost::Cheap`] source, until the first view reads it.
     source: Option<Box<dyn Entries>>,
     rows: Vec<Row>,
+    /// The rows shown: indexes into `rows` not inside a closed folder. Made by [`Listing::shown`].
+    shown: Vec<usize>,
+    /// Folders the user opened (true) or closed (false) by clicking, by path. The rest follow
+    /// [`Listing::open_by_default`].
+    toggled: HashMap<String, bool>,
+    /// For each row, whether it is an open folder (its arrow points down).
+    opens: Vec<bool>,
+    tally: Tally,
+    /// `rows` were made from every entry, so folders show their sizes.
+    whole: bool,
+    /// `rows` came from a [`Cost::Cheap`] source, read by the first view.
+    cheap: bool,
     /// How many of [`Shared::first`] `rows` were made from (a cheap source's rows are made
     /// from the source itself, and this stays 0).
     read: usize,
@@ -287,41 +430,491 @@ struct Listing {
     bg: Host,
     /// A [`single`] listing whose size is still being found.
     late_size: bool,
+    /// Copies a file out of the archive; `None` for a folder or an archive that can't.
+    extract: Option<Extract>,
+    /// What a copied-out file is opened with.
+    ctx: Option<OpenContext>,
+    /// The file being previewed in the listing's place.
+    inside: Option<Inside>,
+    /// This preview's folder for copied-out files.
+    temp: Option<PathBuf>,
+    /// Files copied out so far, for their names.
+    copies: usize,
+    /// Rows picked with Ctrl or Shift+click for "Copy to...", by [`Row::key`] (row numbers
+    /// change as rows are rebuilt).
+    selected: std::collections::BTreeSet<(bool, String)>,
+    /// Where a Shift+click range starts.
+    anchor: Option<(bool, String)>,
+    /// The "Copy to..." under way or last done.
+    copy: Option<Arc<CopyJob>>,
+    /// The bar's buttons as last drawn: Copy to..., Clear, and the whole bar.
+    bar: Option<(Rect, Rect, Rect)>,
 }
+
+/// A "Copy to..." in progress: the files are unpacked into a staging folder on a thread,
+/// then copied out by the platform ([`super::platform::Platform::copy_out`]), which says
+/// when it is done; the staging folder is deleted then.
+struct CopyJob {
+    state: Mutex<CopyState>,
+    /// What the job made in the staging folder, deleted once the copy is over.
+    made: Mutex<Made>,
+    /// The listing is gone: the job also removes the listing's own temporary folder.
+    gone: AtomicBool,
+    temp: PathBuf,
+    wake: fn(),
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum CopyState {
+    Unpacking(usize),
+    /// Unpacked; the folder dialog and the copy are the platform's now.
+    Waiting,
+    Finished(String),
+    /// The selection was cleared after a finished copy, whose message stays up.
+    Shown(String),
+    Cancelled,
+}
+
+impl CopyJob {
+    fn set(&self, state: CopyState) {
+        *self.state.lock().unwrap_or_else(|p| p.into_inner()) = state;
+        (self.wake)();
+    }
+
+    fn state(&self) -> CopyState {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The copy is over: deletes what it unpacked, and the listing's folder if it is gone.
+    fn finish(&self, state: CopyState) {
+        self.made.lock().unwrap_or_else(|p| p.into_inner()).clean();
+        if self.gone.load(Relaxed) {
+            let _ = std::fs::remove_dir(&self.temp);
+        }
+        self.set(state);
+    }
+}
+
+/// Files and folders a "Copy to..." made, all inside its own new staging folder: the only
+/// things it deletes, files first, then folders deepest first, and only when empty.
+#[derive(Default)]
+struct Made {
+    files: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+}
+
+impl Made {
+    fn clean(&mut self) {
+        for f in self.files.drain(..) {
+            let _ = std::fs::remove_file(f);
+        }
+        for d in self.dirs.drain(..).rev() {
+            let _ = std::fs::remove_dir(d);
+        }
+    }
+}
+
+/// Bytes unpacked for one "Copy to..." at most.
+pub const COPY_CAP: u64 = 4 << 30;
 
 impl Drop for Listing {
     fn drop(&mut self) {
         self.shared.stop.store(true, Relaxed);
+        self.close_inside();
+        // A copy still under way removes its staging folder (and then this one) when done.
+        if let Some(job) = &self.copy {
+            job.gone.store(true, Relaxed);
+        }
+        // Only its own folder, and only once empty: never a recursive delete.
+        if let Some(t) = &self.temp {
+            let _ = std::fs::remove_dir(t);
+        }
     }
 }
 
-fn order(a: &Entry, b: &Entry) -> Ordering {
-    b.is_dir
-        .cmp(&a.is_dir)
-        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        .then_with(|| a.name.cmp(&b.name))
+/// A file from the archive, previewed in the listing's place.
+struct Inside {
+    doc: Box<dyn Document>,
+    /// The copy it was opened from, deleted when it closes.
+    file: PathBuf,
+    /// Where the listing was scrolled, to go back to.
+    back: Viewport,
+    /// The Back button, as last drawn.
+    button: Rect,
 }
 
-fn rows(mut entries: Vec<Entry>) -> Vec<Row> {
-    entries.sort_by(order);
-    entries
-        .into_iter()
-        .map(|e| Row {
-            size: match e.size {
-                Some(n) if !e.is_dir => size_text(n),
-                _ => String::new(),
-            },
-            date: match (e.modified, e.local) {
-                (Some(t), _) => date_text(t),
-                (None, Some(c)) => {
-                    format!("{:04}-{:02}-{:02} {:02}:{:02}", c.year, c.month, c.day, c.hour, c.minute)
+impl Listing {
+    fn blank(kind: &'static str, empty: &'static str, bg: Host, ctx: &OpenContext, extract: Option<Extract>) -> Listing {
+        // Inside an email a click doesn't reach the listing: nothing is copied out there.
+        let extract = extract.filter(|_| ctx.embedded_rows.is_none());
+        Listing {
+            source: None,
+            rows: Vec::new(),
+            shown: Vec::new(),
+            toggled: HashMap::new(),
+            opens: Vec::new(),
+            tally: Tally::default(),
+            whole: false,
+            cheap: false,
+            read: 0,
+            shared: Arc::new(Shared::default()),
+            kind,
+            empty,
+            bg,
+            late_size: false,
+            ctx: extract.as_ref().map(|_| ctx.clone()),
+            extract,
+            inside: None,
+            temp: None,
+            copies: 0,
+            selected: Default::default(),
+            anchor: None,
+            copy: None,
+            bar: None,
+        }
+    }
+
+    /// Closes the file being previewed, if any, and deletes its copy.
+    fn close_inside(&mut self) {
+        if let Some(inside) = self.inside.take() {
+            // The document (and any map of the file) goes first, then the file it was opened from.
+            drop(inside.doc);
+            if std::fs::remove_file(&inside.file).is_ok() {
+                if let Some(folder) = inside.file.parent() {
+                    let _ = std::fs::remove_dir(folder);
                 }
-                (None, None) => String::new(),
-            },
-            name: e.name,
-            is_dir: e.is_dir,
-        })
-        .collect()
+            }
+        }
+    }
+
+    /// The row shown at window height `y`, if any.
+    fn row_at(&self, vp: &Viewport, m: &dyn Measure, y: i32) -> Option<usize> {
+        let Layout { row_h, top, .. } = self.layout(vp, m);
+        let y = y + vp.scroll_y - top;
+        if y < 0 {
+            return None;
+        }
+        self.shown.get((y / row_h) as usize).copied()
+    }
+
+    /// True if a click on a file row opens it.
+    fn opens_files(&self) -> bool {
+        self.extract.is_some() && !self.late_size
+    }
+
+    /// A folder of this preview's own in the temporary folder, made on first use.
+    fn temp_dir(&mut self) -> Result<PathBuf, String> {
+        if let Some(t) = &self.temp {
+            return Ok(t.clone());
+        }
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let mut err = None;
+        for _ in 0..16 {
+            let dir = std::env::temp_dir().join(format!("qlite-archive-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => {
+                    self.temp = Some(dir.clone());
+                    return Ok(dir);
+                }
+                Err(e) => err = Some(e),
+            }
+        }
+        Err(format!("Couldn't copy the file out: {}", err.map(|e| e.to_string()).unwrap_or_default()))
+    }
+
+    /// Copies file row `at` out and opens it in the listing's place. A file that can't be
+    /// copied opens as its File card, saying why.
+    fn open_inside(&mut self, at: usize, vp: &Viewport) {
+        let row = &self.rows[at];
+        let (name, path) = (row.name.clone(), row.path.clone());
+        self.copies += 1;
+        let result = self.temp_dir().and_then(|dir| {
+            // Each copy in a folder of its own, under (a safe form of) its own name, so a File
+            // card or a window title shows the name it has in the archive.
+            let folder = dir.join(self.copies.to_string());
+            std::fs::create_dir(&folder).map_err(|e| format!("Couldn't copy the file out: {e}"))?;
+            let file = folder.join(safe_name(&name));
+            // create_new: never write over (or later delete) a file this preview did not make.
+            let f = File::options().write(true).create_new(true).open(&file).map_err(|e| format!("Couldn't copy the file out: {e}"))?;
+            let mut w = BufWriter::new(f);
+            let extract = self.extract.as_ref().ok_or("This archive's files can't be opened")?;
+            let copied = extract_one(extract, &path, &mut w).and_then(|()| w.flush().map_err(|e| format!("Couldn't copy the file out: {e}")));
+            drop(w);
+            match copied {
+                Ok(()) => Ok(file),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&file);
+                    let _ = std::fs::remove_dir(&folder);
+                    Err(e)
+                }
+            }
+        });
+        let ctx = self.ctx.as_ref().expect("a context wherever files can be copied out");
+        let (doc, file) = match result {
+            Ok(file) => (super::open(&file, ctx), file),
+            Err(reason) => (file_card::not_on_disk(Path::new(&name), &reason), PathBuf::new()),
+        };
+        self.inside = Some(Inside { doc, file, back: *vp, button: Rect::new(0, 0, 0, 0) });
+    }
+}
+
+impl Listing {
+    /// Ctrl+click (`range` false) adds or removes row `at`; Shift+click picks the rows shown
+    /// from the last one clicked to `at`.
+    fn pick(&mut self, at: usize, range: bool) {
+        let key = self.rows[at].key();
+        if let Some(CopyState::Shown(_) | CopyState::Cancelled) = self.copy.as_ref().map(|j| j.state()) {
+            self.copy = None;
+        }
+        let from = self.anchor.as_ref().and_then(|a| self.shown.iter().position(|&i| self.rows[i].key() == *a));
+        match (range, from, self.shown.iter().position(|&i| i == at)) {
+            (true, Some(from), Some(to)) => {
+                self.selected.clear();
+                for &i in &self.shown[from.min(to)..=from.max(to)] {
+                    self.selected.insert(self.rows[i].key());
+                }
+            }
+            _ => {
+                if !self.selected.remove(&key) {
+                    self.selected.insert(key.clone());
+                }
+                self.anchor = Some(key);
+            }
+        }
+    }
+
+    /// What "Copy to..." unpacks: each picked file under its own name, and every file listed
+    /// under each picked folder under its path from that folder (the folder's name first).
+    fn copy_plan(&self) -> Vec<(String, Vec<String>)> {
+        let mut plan = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (i, r) in self.rows.iter().enumerate() {
+            if !self.selected.contains(&r.key()) {
+                continue;
+            }
+            if !r.is_dir {
+                if seen.insert(r.path.clone()) {
+                    plan.push((r.path.clone(), vec![safe_name(&r.name)]));
+                }
+                continue;
+            }
+            // A folder's rows follow it, deeper, up to the next row as shallow as it.
+            for c in self.rows[i + 1..].iter().take_while(|c| c.depth > r.depth).filter(|c| !c.is_dir) {
+                if seen.insert(c.path.clone()) {
+                    let rel: Vec<String> = parts(&c.path).get(r.depth..).unwrap_or_default().iter().map(|p| safe_name(p)).collect();
+                    if !rel.is_empty() {
+                        plan.push((c.path.clone(), rel));
+                    }
+                }
+            }
+        }
+        plan
+    }
+
+    /// "Copy to...": unpacks the picked files into a new staging folder on a thread, then
+    /// hands them to the platform to copy where the user says.
+    fn start_copy(&mut self) {
+        let Some(extract) = self.extract.clone() else { return };
+        let plan = self.copy_plan();
+        let items = self.selected.len();
+        let staging = self.temp_dir().and_then(|dir| {
+            self.copies += 1;
+            let staging = dir.join(format!("out-{}", self.copies));
+            std::fs::create_dir(&staging).map(|()| (dir, staging)).map_err(|e| format!("Couldn't unpack the files: {e}"))
+        });
+        let (temp, staging) = match staging {
+            Ok(s) => s,
+            Err(e) => {
+                let job = CopyJob::new(PathBuf::new(), self.bg.wake, Made::default());
+                job.set(CopyState::Shown(e));
+                self.copy = Some(Arc::new(job));
+                return;
+            }
+        };
+        let job = Arc::new(CopyJob::new(temp, self.bg.wake, Made { files: Vec::new(), dirs: vec![staging.clone()] }));
+        job.set(CopyState::Unpacking(plan.len()));
+        self.copy = Some(Arc::clone(&job));
+        let platform = self.bg.platform;
+        start(self.bg, move || {
+            let (files, skipped) = match unpack(&extract, &plan, &staging, &job) {
+                Ok(done) => done,
+                Err(e) => return job.finish(CopyState::Finished(format!("Couldn't unpack the files: {e}"))),
+            };
+            let note = match skipped.as_slice() {
+                [] => String::new(),
+                [one] => format!(". Not copied: {one}"),
+                [first, rest @ ..] => format!(". {} not copied, such as {first}", rest.len() + 1),
+            };
+            if files == 0 {
+                return job.finish(CopyState::Finished(format!("Nothing was copied{note}")));
+            }
+            job.set(CopyState::Waiting);
+            (platform.copy_out)(&staging, items, Box::new(move |outcome| match outcome {
+                CopyOutcome::Done(text) => job.finish(CopyState::Finished(format!("{text}{note}"))),
+                CopyOutcome::Failed(text) => job.finish(CopyState::Finished(text)),
+                CopyOutcome::Cancelled => job.finish(CopyState::Cancelled),
+            }));
+        });
+    }
+}
+
+impl CopyJob {
+    fn new(temp: PathBuf, wake: fn(), made: Made) -> CopyJob {
+        CopyJob { state: Mutex::new(CopyState::Waiting), made: Mutex::new(made), gone: AtomicBool::new(false), temp, wake }
+    }
+}
+
+/// Unpacks the files of `plan` into `staging`, each at its path there. Returns how many were
+/// unpacked, and the ones that couldn't be, with why.
+fn unpack(extract: &Extract, plan: &[(String, Vec<String>)], staging: &Path, job: &CopyJob) -> Result<(usize, Vec<String>), String> {
+    let names: Vec<String> = plan.iter().map(|(n, _)| n.clone()).collect();
+    let (mut files, mut total, mut skipped) = (0usize, 0u64, Vec::new());
+    extract(&names, COPY_CAP, &mut |name, data| {
+        let Some((_, rel)) = plan.iter().find(|(n, _)| n == name) else { return Ok(()) };
+        let shown = rel.join("/");
+        let data = match data {
+            Ok(d) => d,
+            Err(why) => {
+                skipped.push(format!("{shown} ({why})"));
+                return Ok(());
+            }
+        };
+        let Some((leaf, folders)) = rel.split_last() else { return Ok(()) };
+        let mut dir = staging.to_path_buf();
+        for part in folders {
+            dir = dir.join(part);
+            // The staging folder is new: a folder already there was made by this copy.
+            match std::fs::create_dir(&dir) {
+                Ok(()) => job.made.lock().unwrap_or_else(|p| p.into_inner()).dirs.push(dir.clone()),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        // create_new: never over a file this copy did not make (two files of one name get " (2)").
+        let made = (1..100).find_map(|n| {
+            let p = dir.join(crate::copy_out::numbered(leaf, n));
+            File::options().write(true).create_new(true).open(&p).ok().map(|f| (p, f))
+        });
+        let Some((path, f)) = made else { return Err(format!("Couldn't unpack {shown}")) };
+        job.made.lock().unwrap_or_else(|p| p.into_inner()).files.push(path);
+        let mut w = BufWriter::new(f);
+        let mut out = Capped { out: &mut w, written: 0, cap: COPY_CAP - total.min(COPY_CAP) };
+        let copied = std::io::copy(data, &mut out).and_then(|_| out.flush());
+        total += out.written;
+        match copied {
+            Ok(()) => files += 1,
+            Err(e) => skipped.push(format!("{shown} ({})", unpack_error(&e))),
+        }
+        Ok(())
+    })?;
+    Ok((files, skipped))
+}
+
+/// `name` made safe to create on Windows: letters, digits and a few marks kept, anything
+/// else (`:`, `\`, control characters) turned into `_`, no trailing dots or spaces, and no
+/// device name (CON, NUL, COM1...).
+fn safe_name(name: &str) -> String {
+    let mut s: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || " -_.()[],+&'!#$%@~".contains(c) { c } else { '_' })
+        .take(120)
+        .collect();
+    while s.ends_with(['.', ' ']) {
+        s.pop();
+    }
+    let stem = s.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+    if s.is_empty() || s.starts_with(' ') || device {
+        s.insert(0, '_');
+    }
+    s
+}
+
+/// The parts of an entry's path. Archives made on Windows may use backslashes.
+fn parts(name: &str) -> Vec<&str> {
+    name.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect()
+}
+
+/// Tree order: at each level folders first, then by name ignoring case. A path that is a
+/// folder of the other comes first.
+fn order(a: &(Vec<&str>, bool), b: &(Vec<&str>, bool)) -> Ordering {
+    for i in 0.. {
+        match (a.0.get(i), b.0.get(i)) {
+            (None, None) => return b.1.cmp(&a.1),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x == y => {}
+            (Some(x), Some(y)) => {
+                let a_dir = i + 1 < a.0.len() || a.1;
+                let b_dir = i + 1 < b.0.len() || b.1;
+                return b_dir.cmp(&a_dir).then_with(|| x.to_lowercase().cmp(&y.to_lowercase())).then_with(|| x.cmp(y));
+            }
+        }
+    }
+    Ordering::Equal
+}
+
+fn date(e: &Entry) -> String {
+    match (e.modified, e.local) {
+        (Some(t), _) => date_text(t),
+        (None, Some(c)) => format!("{:04}-{:02}-{:02} {:02}:{:02}", c.year, c.month, c.day, c.hour, c.minute),
+        (None, None) => String::new(),
+    }
+}
+
+/// The rows of `entries` as a tree: each folder once, above what it holds, whether or not
+/// the archive has an entry of its own for it. `complete` (every entry was read) lets
+/// folders show the size of what they hold.
+fn rows(entries: &[Entry], complete: bool) -> (Vec<Row>, Tally) {
+    let mut keyed: Vec<((Vec<&str>, bool), &Entry)> = entries.iter().map(|e| ((parts(&e.name), e.is_dir), e)).collect();
+    keyed.sort_by(|a, b| order(&a.0, &b.0));
+    let mut rows: Vec<Row> = Vec::with_capacity(keyed.len());
+    let mut sizes: Vec<Option<u64>> = Vec::with_capacity(keyed.len());
+    let mut tally = Tally::default();
+    // The folders the last row is in: their path parts and row index.
+    let mut open: Vec<(&str, usize)> = Vec::new();
+    for ((p, is_dir), e) in &keyed {
+        if p.is_empty() {
+            continue; // "/" or "./": nothing to show
+        }
+        let folders = if *is_dir { &p[..] } else { &p[..p.len() - 1] };
+        let same = open.iter().zip(folders).take_while(|((a, _), b)| a == *b).count();
+        open.truncate(same);
+        for (k, part) in folders.iter().enumerate().skip(same) {
+            let own = *is_dir && k + 1 == folders.len();
+            open.push((part, rows.len()));
+            tally.dirs += 1;
+            sizes.push(Some(0));
+            let path = folders[..=k].join("/");
+            rows.push(Row { name: part.to_string(), depth: open.len() - 1, is_dir: true, size: String::new(), date: if own { date(e) } else { String::new() }, path });
+        }
+        if *is_dir {
+            continue;
+        }
+        tally.files += 1;
+        let size = e.size;
+        if let Some(n) = size {
+            tally.bytes += n;
+            for &(_, at) in &open {
+                if let Some(total) = &mut sizes[at] {
+                    *total += n;
+                }
+            }
+        } else {
+            for &(_, at) in &open {
+                sizes[at] = None;
+            }
+        }
+        sizes.push(size);
+        rows.push(Row { name: p[p.len() - 1].to_string(), depth: open.len(), is_dir: false, size: String::new(), date: date(e), path: e.name.clone() });
+    }
+    for (row, size) in rows.iter_mut().zip(sizes) {
+        if let Some(n) = size.filter(|_| complete || !row.is_dir) {
+            row.size = size_text(n);
+        }
+    }
+    (rows, tally)
 }
 
 impl Listing {
@@ -330,32 +923,97 @@ impl Listing {
     fn catch_up(&mut self) {
         if let Some(mut source) = self.source.take() {
             let first: Vec<Entry> = source.by_ref().take(CAP).collect();
-            let all_read = first.len() < CAP;
-            self.rows = rows(first);
+            let next = if first.len() < CAP { None } else { source.next() };
+            (self.rows, self.tally) = rows(&first, next.is_none() && source.end() == End::Complete);
+            self.shown();
+            self.cheap = true;
             let shared = &self.shared;
-            if all_read || source.next().is_none() {
-                shared.finish(source.end());
-            } else {
-                shared.more.store(1, Relaxed);
-                shared.phase.store(COUNTING, Relaxed);
-                let shared = Arc::clone(shared);
-                let wake = self.bg.wake;
-                start(self.bg, move || count(&mut *source, &shared, &mut News::new(wake)));
+            match next {
+                None => shared.finish(source.end()),
+                Some(e) => {
+                    shared.tally(&e);
+                    shared.phase.store(COUNTING, Relaxed);
+                    let shared = Arc::clone(shared);
+                    let wake = self.bg.wake;
+                    start(self.bg, move || count(&mut *source, &shared, &mut News::new(wake)));
+                }
             }
             return;
         }
-        let first = self.shared.first.lock().unwrap_or_else(|p| p.into_inner());
-        if first.len() != self.read {
+        if self.cheap {
+            return;
+        }
+        let shared = Arc::clone(&self.shared);
+        let first = shared.first.lock().unwrap_or_else(|p| p.into_inner());
+        let complete = shared.phase.load(Relaxed) == DONE && shared.more.load(Relaxed) == 0 && shared.end() == End::Complete;
+        // Rebuilt when entries came in, and once more at the end, for the folders' sizes.
+        if first.len() != self.read || complete != self.whole {
             self.read = first.len();
+            self.whole = complete;
             let first = first.clone();
-            self.rows = rows(first);
+            (self.rows, self.tally) = rows(&first, complete);
+            self.shown();
+        } else {
+            drop(first);
         }
         if self.late_size && self.shared.phase.load(Relaxed) == DONE {
             self.late_size = false;
-            if let (Some(row), n) = (self.rows.first_mut(), self.shared.size.load(Relaxed)) {
+            if let (Some(row), n) = (self.rows.iter_mut().find(|r| !r.is_dir), self.shared.size.load(Relaxed)) {
                 row.size = if n == u64::MAX { String::new() } else { size_text(n) };
+                self.tally.bytes = if n == u64::MAX { 0 } else { n };
             }
         }
+    }
+
+    /// Whether a folder starts open: every folder of a listing that fits on a screen or two;
+    /// in a longer one only the top level (and the one folder at the top, if everything is in
+    /// one), so a big archive opens as a short list of folders.
+    fn open_by_default(&self, row: &Row, roots: usize) -> bool {
+        self.rows.len() <= OPEN_ALL_UP_TO || (roots == 1 && row.depth == 0)
+    }
+
+    fn is_open(&self, row: &Row, roots: usize) -> bool {
+        self.toggled.get(&row.path).copied().unwrap_or_else(|| self.open_by_default(row, roots))
+    }
+
+    /// Recomputes [`Listing::shown`] from the rows and which folders are open.
+    fn shown(&mut self) {
+        let roots = self.rows.iter().filter(|r| r.depth == 0).count();
+        let mut shown = Vec::with_capacity(self.rows.len());
+        // Rows deeper than this are inside a closed folder.
+        let mut closed_below = usize::MAX;
+        for (i, r) in self.rows.iter().enumerate() {
+            if r.depth > closed_below {
+                continue;
+            }
+            closed_below = usize::MAX;
+            shown.push(i);
+            if r.is_dir && !self.is_open(r, roots) {
+                closed_below = r.depth;
+            }
+        }
+        self.shown = shown;
+        self.opens = self.rows.iter().map(|r| r.is_dir && self.is_open(r, roots)).collect();
+    }
+
+    /// The line above the column names: how many files and folders, and their size.
+    fn summary(&self) -> String {
+        let more = self.shared.more.load(Relaxed);
+        let more_dirs = self.shared.more_dirs.load(Relaxed).min(more);
+        let counting = self.shared.phase.load(Relaxed) != DONE;
+        let plus = if counting && more > 0 { "+" } else { "" };
+        let files = self.tally.files + more - more_dirs;
+        let dirs = self.tally.dirs + more_dirs;
+        let count = |n: usize, one: &str, many: &str| format!("{n}{plus} {}", if n == 1 { one } else { many });
+        let mut s = count(files, "file", "files");
+        if dirs > 0 {
+            s = format!("{s} in {}", count(dirs, "folder", "folders"));
+        }
+        let bytes = self.tally.bytes + self.shared.more_bytes.load(Relaxed);
+        if bytes > 0 && !self.late_size {
+            s = format!("{s}, {}{plus}", size_text(bytes));
+        }
+        s
     }
 
     /// The line after the entries, if any.
@@ -389,56 +1047,342 @@ fn and_more(more: usize) -> String {
     }
 }
 
+/// A folder in box `r`, from flat fills only (shapes would start GDI+ for every listing, about
+/// 10 ms on the first paint): a tab on the top left, then the body.
+fn folder_icon(f: &mut Frame, r: Rect, color: Color) {
+    let tab_h = (r.h / 5).max(1);
+    f.fill(Rect::new(r.x, r.y, r.w * 2 / 5, tab_h + 1), color);
+    f.fill(Rect::new(r.x, r.y + tab_h, r.w, r.h - tab_h), color);
+}
+
+/// A page in box `r`: its outline, `pen` thick, and two lines of "text".
+fn file_icon(f: &mut Frame, r: Rect, color: Color, pen: i32) {
+    f.fill(Rect::new(r.x, r.y, r.w, pen), color);
+    f.fill(Rect::new(r.x, r.bottom() - pen, r.w, pen), color);
+    f.fill(Rect::new(r.x, r.y, pen, r.h), color);
+    f.fill(Rect::new(r.right() - pen, r.y, pen, r.h), color);
+    let inner = r.w - 4 * pen;
+    if inner > 0 {
+        f.fill(Rect::new(r.x + 2 * pen, r.y + r.h / 3, inner, pen), color);
+        f.fill(Rect::new(r.x + 2 * pen, r.y + r.h * 2 / 3 - pen / 2, inner * 2 / 3, pen), color);
+    }
+}
+
 impl Document for Listing {
     fn kind(&self) -> &'static str {
-        self.kind
+        match &self.inside {
+            Some(i) => i.doc.kind(),
+            None => self.kind,
+        }
     }
 
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
+        if let Some(inside) = &mut self.inside {
+            let mut f = inside.doc.view(vp, m);
+            if !vp.text_only {
+                inside.button = back_button(&mut f, vp, m);
+            }
+            return f;
+        }
         self.catch_up();
         let footer = self.footer();
         let colors = theme::surround();
         let style = TextStyle::sized(vp.px(12)).colored(colors.text);
         let dir_style = TextStyle { bold: true, ..style };
         let dim = style.colored(colors.dim);
-        let pad = vp.px(16);
-        let row_h = m.line_height(&style) + vp.px(4);
+        let Layout { pad, row_h, top } = self.layout(vp, m);
         let date_w = m.text_width("0000-00-00 00:00", &dim) + vp.px(4);
         let size_w = m.text_width("000.0 KB", &dim) + vp.px(4);
         let gap = vp.px(16);
         let date_x = (vp.width - pad - date_w).max(pad);
         let size_x = (date_x - gap - size_w).max(pad);
         let name_w = (size_x - gap - pad).max(0);
+        let indent = vp.px(16);
+        let arrow_w = vp.px(14);
+        let icon_w = vp.px(14);
+        let icon_h = vp.px(11);
+        let icon_gap = vp.px(6);
+        let dark = theme::is_dark();
+        let folder_color = if dark { Color::hex(0xD8A545) } else { Color::hex(0xE0A93A) };
+        let stripe = mix(colors.bg, colors.text, if dark { 0.05 } else { 0.035 });
+        let rule = mix(colors.bg, colors.text, 0.18);
+        let picked = if dark { Color::hex(0x2E4A66) } else { Color::hex(0xCCE4F7) };
 
-        let count = self.rows.len() + usize::from(footer.is_some());
-        let extent = Size { width: vp.width, height: 2 * pad + count as i32 * row_h };
+        // A finished copy clears the picks; its message stays in the bar until the next click.
+        let state = self.copy.as_ref().map(|j| j.state());
+        if let (Some(CopyState::Finished(text)), Some(job)) = (&state, &self.copy) {
+            self.selected.clear();
+            self.anchor = None;
+            *job.state.lock().unwrap_or_else(|p| p.into_inner()) = CopyState::Shown(text.clone());
+        }
+        let state = self.copy.as_ref().map(|j| j.state());
+        let bar_text = match &state {
+            Some(CopyState::Unpacking(n)) => Some(format!("Unpacking {n} {}\u{2026}", if *n == 1 { "file" } else { "files" })),
+            Some(CopyState::Waiting) => Some("Pick a folder to copy to\u{2026}".to_string()),
+            Some(CopyState::Shown(text)) if self.selected.is_empty() => Some(text.clone()),
+            _ if !self.selected.is_empty() => Some(format!("{} selected", self.selected.len())),
+            _ => None,
+        };
+        let bar_h = if bar_text.is_some() && !vp.text_only { 2 * row_h } else { 0 };
+
+        let count = self.shown.len() + usize::from(footer.is_some());
+        let extent = Size { width: vp.width, height: top + pad + count as i32 * row_h + bar_h };
         let line = row_h;
         let steps = Steps { line_x: line, line_y: line, page_y: (vp.height - line).max(line), wheel_y: 3 * line };
         let mut f = Frame::new(colors.bg, extent, steps);
 
-        let first = ((vp.scroll_y - pad).max(0) / row_h) as usize;
-        let last = ((vp.scroll_y + vp.height - pad).max(0) / row_h) as usize + 1;
+        // A summary line and the column names above the rows, once there are rows.
+        if !self.rows.is_empty() && vp.scroll_y < top {
+            let y = pad - vp.scroll_y;
+            f.text(Rect::new(pad, y, (vp.width - 2 * pad).max(0), row_h), self.summary(), style.colored(colors.soft));
+            let y = y + row_h;
+            f.text(Rect::new(pad, y, name_w, row_h), "Name", dim);
+            f.text(Rect::new(size_x, y, size_w, row_h), "Size", TextStyle { align: Align::Right, ..dim });
+            f.text(Rect::new(date_x, y, date_w, row_h), "Modified", dim);
+            f.fill(Rect::new(pad, y + row_h + vp.px(2), (vp.width - 2 * pad).max(0), vp.px(1)), rule);
+        }
+
+        let first = ((vp.scroll_y - top).max(0) / row_h) as usize;
+        let last = ((vp.scroll_y + vp.height - top).max(0) / row_h) as usize + 1;
         for i in first..last.min(count) {
-            let y = pad + i as i32 * row_h - vp.scroll_y;
-            match self.rows.get(i) {
-                Some(r) => {
+            let y = top + i as i32 * row_h - vp.scroll_y;
+            match self.shown.get(i).map(|&at| (at, &self.rows[at])) {
+                Some((at, r)) => {
+                    if self.selected.contains(&r.key()) {
+                        f.fill(Rect::new(pad / 2, y, (vp.width - pad).max(0), row_h), picked);
+                    } else if i % 2 == 1 {
+                        f.fill(Rect::new(pad / 2, y, (vp.width - pad).max(0), row_h), stripe);
+                    }
+                    let x = pad + r.depth.min(32) as i32 * indent;
+                    if r.is_dir {
+                        arrow(&mut f, x + arrow_w / 2, y + row_h / 2, vp.px(4), self.opens[at], colors.dim);
+                    }
+                    let x = x + arrow_w;
+                    if r.is_dir {
+                        folder_icon(&mut f, Rect::new(x, y + (row_h - icon_h) / 2, icon_w, icon_h), folder_color);
+                    } else {
+                        let h = icon_h + vp.px(2);
+                        let w = (h as f32 * 0.78).round() as i32;
+                        file_icon(&mut f, Rect::new(x + (icon_w - w) / 2, y + (row_h - h) / 2, w, h), colors.dim, vp.px(1));
+                    }
+                    let text_x = x + icon_w + icon_gap;
                     let s = if r.is_dir { dir_style } else { style };
-                    f.text(Rect::new(pad, y, name_w, row_h), r.name.clone(), s);
-                    let size = if self.late_size { "\u{2026}" } else { r.size.as_str() };
+                    f.text(Rect::new(text_x, y + vp.px(3), (pad + name_w - text_x).max(0), row_h), r.name.clone(), s);
+                    let size = if self.late_size && !r.is_dir { "\u{2026}" } else { r.size.as_str() };
                     if !size.is_empty() {
-                        f.text(Rect::new(size_x, y, size_w, row_h), size.to_string(), TextStyle { align: Align::Right, ..dim });
+                        f.text(Rect::new(size_x, y + vp.px(3), size_w, row_h), size.to_string(), TextStyle { align: Align::Right, ..dim });
                     }
                     if !r.date.is_empty() {
-                        f.text(Rect::new(date_x, y, date_w, row_h), r.date.clone(), dim);
+                        f.text(Rect::new(date_x, y + vp.px(3), date_w, row_h), r.date.clone(), dim);
                     }
                 }
                 None => {
                     if let Some(text) = &footer {
-                        f.text(Rect::new(pad, y, (vp.width - 2 * pad).max(0), row_h), text.clone(), dim);
+                        f.text(Rect::new(pad, y + vp.px(3), (vp.width - 2 * pad).max(0), row_h), text.clone(), dim);
                     }
                 }
             }
         }
+        self.bar = None;
+        if let (Some(text), true) = (bar_text, bar_h > 0) {
+            let y = vp.height - bar_h;
+            f.fill(Rect::new(0, y, vp.width, bar_h), mix(colors.bg, colors.text, 0.08));
+            f.fill(Rect::new(0, y, vp.width, vp.px(1)), rule);
+            let busy = matches!(state, Some(CopyState::Unpacking(_) | CopyState::Waiting));
+            let button = |f: &mut Frame, right: i32, label: &str, dark_fill: bool| -> Rect {
+                let st = if dark_fill { style.colored(Color::hex(0xFFFFFF)) } else { style };
+                let w = m.text_width(label, &st) + vp.px(24);
+                let h = m.line_height(&st) + vp.px(10);
+                let r = Rect::new(right - w, y + (bar_h - h) / 2, w, h);
+                f.fill(r, if dark_fill { Color::hex(0x2B6CB0) } else { mix(colors.bg, colors.text, 0.16) });
+                f.text(Rect::new(r.x + vp.px(12), r.y + vp.px(5), w - vp.px(24), h), label.to_string(), st);
+                r
+            };
+            let none = Rect::new(0, 0, 0, 0);
+            let (copy, clear) = if busy {
+                (none, none)
+            } else if self.selected.is_empty() {
+                (none, button(&mut f, vp.width - pad, "OK", false))
+            } else {
+                let clear = button(&mut f, vp.width - pad, "Clear", false);
+                (button(&mut f, clear.x - vp.px(8), "Copy to\u{2026}", true), clear)
+            };
+            let text_right = if copy.w > 0 { copy.x } else if clear.w > 0 { clear.x } else { vp.width - pad };
+            f.text(Rect::new(pad, y + (bar_h - row_h) / 2 + vp.px(3), (text_right - pad - vp.px(8)).max(0), row_h), text, style);
+            self.bar = Some((copy, clear, Rect::new(0, y, vp.width, bar_h)));
+        }
         f
+    }
+
+    /// A click on a folder's row opens or closes it; on a file's, previews it in the
+    /// listing's place, where the Back button returns to the listing as it was.
+    fn click(&mut self, vp: &Viewport, m: &dyn Measure, x: i32, y: i32) -> Option<Viewport> {
+        if let Some(inside) = &mut self.inside {
+            let b = inside.button;
+            if x >= b.x && x < b.right() && y >= b.y && y < b.bottom() {
+                let back = inside.back;
+                self.close_inside();
+                return Some(back);
+            }
+            return inside.doc.click(vp, m, x, y);
+        }
+        if self.bar.is_some_and(|(_, _, bar)| inside(bar, x, y)) {
+            return None;
+        }
+        let at = self.row_at(vp, m, y)?;
+        let row = &self.rows[at];
+        if !row.is_dir {
+            if !self.opens_files() {
+                return None;
+            }
+            self.open_inside(at, vp);
+            return Some(vp.scrolled(0, 0));
+        }
+        let open = !self.opens[at];
+        self.toggled.insert(row.path.clone(), open);
+        self.shown();
+        Some(*vp)
+    }
+
+    /// Ctrl+click picks a row (or drops it), Shift+click picks a run of rows; the bar at the
+    /// bottom then offers "Copy to...".
+    fn click_with(&mut self, vp: &Viewport, m: &dyn Measure, x: i32, y: i32, ctrl: bool, shift: bool) -> Option<Viewport> {
+        if self.inside.is_some() || !self.opens_files() {
+            return self.click(vp, m, x, y);
+        }
+        if let Some((copy, clear, bar)) = self.bar {
+            if inside(bar, x, y) {
+                let state = self.copy.as_ref().map(|j| j.state());
+                let busy = matches!(state, Some(CopyState::Unpacking(_) | CopyState::Waiting));
+                if inside(copy, x, y) && !busy && !self.selected.is_empty() {
+                    self.start_copy();
+                } else if inside(clear, x, y) && !busy {
+                    self.selected.clear();
+                    self.anchor = None;
+                    self.copy = None;
+                }
+                return Some(*vp);
+            }
+        }
+        if !(ctrl || shift) {
+            return self.click(vp, m, x, y);
+        }
+        let at = self.row_at(vp, m, y)?;
+        self.pick(at, shift);
+        Some(*vp)
+    }
+
+    fn clickable_at(&mut self, vp: &Viewport, m: &dyn Measure, x: i32, y: i32) -> bool {
+        if let Some(inside) = &mut self.inside {
+            let b = inside.button;
+            return (x >= b.x && x < b.right() && y >= b.y && y < b.bottom()) || inside.doc.clickable_at(vp, m, x, y);
+        }
+        if self.bar.is_some_and(|(_, _, bar)| inside(bar, x, y)) {
+            return true;
+        }
+        self.row_at(vp, m, y).is_some_and(|at| self.rows[at].is_dir || self.opens_files())
+    }
+
+    fn tabs(&self) -> Vec<String> {
+        self.inside.as_ref().map_or_else(Vec::new, |i| i.doc.tabs())
+    }
+
+    fn active_tab(&self) -> usize {
+        self.inside.as_ref().map_or(0, |i| i.doc.active_tab())
+    }
+
+    fn select_tab(&mut self, index: usize) -> bool {
+        self.inside.as_mut().is_some_and(|i| i.doc.select_tab(index))
+    }
+
+    fn selectable(&mut self) -> Selectable<'_> {
+        match &mut self.inside {
+            Some(i) => i.doc.selectable(),
+            None => Selectable::Text,
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.inside.as_ref().is_some_and(|i| i.doc.busy())
+    }
+
+    fn capped(&self) -> bool {
+        self.inside.as_ref().is_some_and(|i| i.doc.capped())
+    }
+
+    fn view_key(&self) -> Option<&'static str> {
+        self.inside.as_ref().and_then(|i| i.doc.view_key())
+    }
+
+    fn stop_before_exit(&self) -> bool {
+        self.inside.as_ref().is_some_and(|i| i.doc.stop_before_exit())
+    }
+
+    fn page_at(&self, vp: &Viewport) -> Option<usize> {
+        self.inside.as_ref().and_then(|i| i.doc.page_at(vp))
+    }
+
+    fn page_scroll(&self, vp: &Viewport, page: usize) -> Option<i32> {
+        self.inside.as_ref().and_then(|i| i.doc.page_scroll(vp, page))
+    }
+
+    fn media_key(&mut self, key: super::media::PlayKey) -> bool {
+        self.inside.as_mut().is_some_and(|i| i.doc.media_key(key))
+    }
+
+    fn repaint_after(&self) -> Option<u32> {
+        self.inside.as_ref().and_then(|i| i.doc.repaint_after())
+    }
+}
+
+/// The "Back" button over a file previewed from the archive: top centre, like a tab, so it
+/// stays clear of a PDF's page label (top left), the Pin and Fill/Fit buttons (top right) and
+/// a workbook's sheet tabs (bottom). Returns where it was drawn.
+fn back_button(f: &mut Frame, vp: &Viewport, m: &dyn Measure) -> Rect {
+    let style = TextStyle::sized(vp.px(12)).colored(Color::hex(0xFFFFFF));
+    let text = "\u{2039}  Back to the archive";
+    let w = m.text_width(text, &style) + vp.px(20);
+    let h = m.line_height(&style) + vp.px(8);
+    let r = Rect::new((vp.width - w) / 2, vp.px(8), w, h);
+    f.fill(r, Color::hex(0x2B2B2B));
+    f.text(Rect::new(r.x + vp.px(10), r.y + vp.px(4), w - vp.px(20), h), text, style);
+    r
+}
+
+fn inside(r: Rect, x: i32, y: i32) -> bool {
+    x >= r.x && x < r.right() && y >= r.y && y < r.bottom()
+}
+
+/// Where the rows go in a viewport.
+struct Layout {
+    pad: i32,
+    row_h: i32,
+    /// The top of the first row, below the summary line and the column names.
+    top: i32,
+}
+
+impl Listing {
+    fn layout(&self, vp: &Viewport, m: &dyn Measure) -> Layout {
+        let style = TextStyle::sized(vp.px(12));
+        let pad = vp.px(16);
+        let row_h = m.line_height(&style) + vp.px(6);
+        let head_h = if self.rows.is_empty() { 0 } else { 2 * row_h + vp.px(4) };
+        Layout { pad, row_h, top: pad + head_h }
+    }
+}
+
+/// A small solid triangle centred on (`cx`, `cy`), `s` from centre to tip: pointing down for
+/// an open folder, right for a closed one. Drawn as one-pixel strips, so no shapes.
+fn arrow(f: &mut Frame, cx: i32, cy: i32, s: i32, open: bool, color: Color) {
+    if open {
+        for j in 0..=s {
+            let half = s - j;
+            f.fill(Rect::new(cx - half, cy - s / 2 + j, 2 * half + 1, 1), color);
+        }
+    } else {
+        for j in -s..=s {
+            let w = s - j.abs() + 1;
+            f.fill(Rect::new(cx - s / 2, cy + j, w, 1), color);
+        }
     }
 }

@@ -45,6 +45,12 @@ pub fn couldnt_preview(path: &Path) -> Box<dyn Document> {
     card(path, std::fs::metadata(path).ok(), "This file couldn't be previewed: the Viewer stopped while opening it".to_string())
 }
 
+/// The card for a file that isn't on disk to look at (one inside an archive that couldn't
+/// be copied out), saying why.
+pub fn not_on_disk(path: &Path, reason: &str) -> Box<dyn Document> {
+    card(path, None, reason.to_string())
+}
+
 /// The card a pinned window shows when its file is renamed, moved or deleted while pinned.
 pub fn moved_or_deleted(path: &Path) -> Box<dyn Document> {
     card(path, None, "This file was moved or deleted".to_string())
@@ -85,7 +91,7 @@ fn io_reason(e: &io::Error) -> String {
     }
 }
 
-pub(super) fn size_text(n: u64) -> String {
+pub fn size_text(n: u64) -> String {
     const KB: f64 = 1024.0;
     match n {
         1 => "1 byte".to_string(),

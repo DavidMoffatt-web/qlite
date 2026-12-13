@@ -159,6 +159,78 @@ pub fn virustotal_url(hex: &str) -> Option<String> {
         .then(|| format!("https://www.virustotal.com/gui/file/{}", hex.to_ascii_lowercase()))
 }
 
+/// Viewer -> Helper: "Copy to..." in an archive's listing. The Viewer has unpacked the
+/// picked files into a staging folder ([`crate::copy_out`]); the Helper asks the user for a
+/// folder and copies them there, which a sandboxed Viewer can't. The data is
+/// [`copy_out_request`]. Answered at once (1 if taken); the outcome comes back as
+/// [`COPY_DONE`].
+pub const COPY_OUT: usize = 0x716c_636f; // "qlco"
+
+/// Helper -> the Viewer that sent [`COPY_OUT`]: how the copy went ([`copy_done`]). The Viewer
+/// deletes its staging folder then.
+pub const COPY_DONE: usize = 0x716c_6364; // "qlcd"
+
+/// What a [`COPY_OUT`] message asks for.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CopyOutRequest {
+    /// The Viewer's window, to own the folder dialog and hear [`COPY_DONE`].
+    pub hwnd: isize,
+    /// How many files and folders were picked, for the dialog's title.
+    pub items: usize,
+    pub staging: PathBuf,
+}
+
+/// The data of a [`COPY_OUT`] message: `hwnd|items|staging`.
+pub fn copy_out_request(hwnd: isize, items: usize, staging: &Path) -> String {
+    format!("{hwnd}|{items}|{}", staging.display())
+}
+
+/// The request in a [`COPY_OUT`] message, or `None` if malformed. Where the staging folder
+/// is gets checked separately ([`crate::copy_out::is_staging`]).
+pub fn parse_copy_out(data: &str) -> Option<CopyOutRequest> {
+    let mut parts = data.splitn(3, '|');
+    let hwnd = parts.next()?.parse().ok().filter(|&h: &isize| h != 0)?;
+    let items = parts.next()?.parse().ok()?;
+    let staging = PathBuf::from(parts.next().filter(|p| !p.is_empty())?);
+    Some(CopyOutRequest { hwnd, items, staging })
+}
+
+/// How a "Copy to..." ended.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum CopyOutcome {
+    /// Copied: what to tell the user ("Copied 3 files (1.2 MB) to D:\Docs").
+    Done(String),
+    /// Went wrong: why.
+    Failed(String),
+    /// The user closed the folder dialog.
+    Cancelled,
+}
+
+/// The data of a [`COPY_DONE`] message: `staging|done|text`, `staging|failed|text` or
+/// `staging|cancelled|`. A path can't hold `|`.
+pub fn copy_done(staging: &Path, outcome: &CopyOutcome) -> String {
+    let (kind, text) = match outcome {
+        CopyOutcome::Done(t) => ("done", t.as_str()),
+        CopyOutcome::Failed(t) => ("failed", t.as_str()),
+        CopyOutcome::Cancelled => ("cancelled", ""),
+    };
+    format!("{}|{kind}|{text}", staging.display())
+}
+
+pub fn parse_copy_done(data: &str) -> Option<(PathBuf, CopyOutcome)> {
+    let mut parts = data.splitn(3, '|');
+    let staging = PathBuf::from(parts.next()?);
+    let kind = parts.next()?;
+    let text = parts.next().unwrap_or("").chars().take(500).collect::<String>();
+    let outcome = match kind {
+        "done" => CopyOutcome::Done(text),
+        "failed" => CopyOutcome::Failed(text),
+        "cancelled" => CopyOutcome::Cancelled,
+        _ => return None,
+    };
+    Some((staging, outcome))
+}
+
 /// Settings window -> Helper: the settings file was saved; read it again (the preview key,
 /// file types, `[apps]` switches, theme and debug mode change at once). No payload: the
 /// Helper only ever re-reads its own settings file, so any sender can do no more than that.

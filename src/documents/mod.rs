@@ -156,6 +156,18 @@ pub trait Document {
         None
     }
 
+    /// [`click`](Self::click) with Ctrl and/or Shift held (an archive's listing picks rows with
+    /// them). Most documents treat it as a plain click.
+    fn click_with(&mut self, vp: &Viewport, measure: &dyn Measure, x: i32, y: i32, _ctrl: bool, _shift: bool) -> Option<Viewport> {
+        self.click(vp, measure, x, y)
+    }
+
+    /// True if a click at window point (`x`, `y`) in `vp` does something (an archive listing's
+    /// rows), so the mouse shows an arrow there rather than the text I-beam.
+    fn clickable_at(&mut self, _vp: &Viewport, _measure: &dyn Measure, _x: i32, _y: i32) -> bool {
+        false
+    }
+
     /// What the user can select and copy in it: its text (the default), a grid's cells, or
     /// nothing. The Preview holds the selection (see [`select`]); the document only says this.
     fn selectable(&mut self) -> Selectable<'_> {

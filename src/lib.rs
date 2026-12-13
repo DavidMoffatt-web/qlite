@@ -7,6 +7,7 @@
 
 pub mod bench;
 pub mod cli;
+pub mod copy_out;
 pub mod debug;
 pub mod documents;
 pub mod file_managers;

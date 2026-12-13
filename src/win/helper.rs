@@ -329,6 +329,11 @@ extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             reload_settings();
             return LRESULT(1);
         }
+        // "Copy to..." in an archive's listing: checked there, then a folder dialog and the
+        // copy on a thread of their own.
+        if let Some((qlite::handover::COPY_OUT, Some(data))) = &received {
+            return LRESULT(super::copy_out::requested(&data.to_string_lossy()) as isize);
+        }
         // A program card's "Look up on VirusTotal": only ever VirusTotal's page for a hash,
         // opened off this (the keyboard hook's) thread, since starting a browser can be slow.
         if let Some((LOOK_UP_HASH, Some(data))) = &received {
