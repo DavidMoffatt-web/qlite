@@ -115,15 +115,21 @@ pub fn open(map: FileBytes, kind: Kind, path: &Path, ctx: &OpenContext) -> Resul
     drop(first);
     if head.len() >= 512 && tar::is_header(&head[..512]) {
         let entries = tar::Entries::new(packed.decoder());
-        return Ok(listing::new(entries, Cost::Slow, "tar", EMPTY, ctx));
+        let from = packed.clone();
+        let extract: listing::Extract = Arc::new(move |wanted, limit, sink| tar::extract(from.decoder(), wanted, limit, sink));
+        return Ok(listing::new_with(entries, Cost::Slow, "tar", EMPTY, ctx, Some(extract)));
     }
     let entry = single(&map, kind, path);
     if ctx.types.is_on("text") && crate::documents::looks_like_text(&head) {
         let ext = Path::new(&entry.name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         return Ok(Box::new(text::from_bytes(Some(text_of(&packed)), &ext)));
     }
-    let size = entry.size.is_none().then(|| count_size(packed));
-    Ok(listing::single(entry, size, "compressed", ctx))
+    let size = entry.size.is_none().then(|| count_size(packed.clone()));
+    let extract: listing::Extract = Arc::new(move |wanted, _limit, sink| match wanted.first() {
+        Some(name) => sink(name, Ok(&mut packed.decoder())),
+        None => Ok(()),
+    });
+    Ok(listing::single_with(entry, size, "compressed", ctx, Some(extract)))
 }
 
 /// Reads into `buf` until it is full or the data ends.

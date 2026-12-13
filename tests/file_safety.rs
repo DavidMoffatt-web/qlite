@@ -1,5 +1,6 @@
 //! qlite must never delete the user's files. The only deletes in the app are of the copies a
-//! mail preview writes to its own new temp folder (`documents/mail/stack.rs`), the two
+//! mail preview writes to its own new temp folder (`documents/mail/stack.rs`), the copy of a
+//! file opened from an archive listing (`documents/listing.rs`, likewise), the two
 //! `.old` files an update leaves beside qlite.exe (`update_cleanup.rs`, which deletes those
 //! names and no others), and the `.new-<pid>` temp copies a failed update made itself with
 //! `create_new` (`update.rs`). This guards against a recursive delete, or a delete anywhere else,
@@ -35,6 +36,9 @@ fn the_app_deletes_nothing_but_its_own_copies_and_stale_update_files() {
                 continue;
             }
             let allowed = (path == "src/documents/mail/stack.rs" && matches!(d, "remove_file" | "remove_dir("))
+                // The copy of a file opened from an archive, in its own new temp folder; see
+                // the test below.
+                || (path == "src/documents/listing.rs" && matches!(d, "remove_file" | "remove_dir("))
                 // Only `remove_file`, and only in the one function that deletes `STALE`.
                 || (path == "src/update_cleanup.rs" && d == "remove_file")
                 // Only `remove_file`, and only of the temp copies the same install created.
@@ -61,6 +65,27 @@ fn an_install_deletes_only_the_temp_copies_it_created() {
         text.contains(".create_new(true).open(&path)?;\n            made.0.push(path.clone());"),
         "a path joins Made only once create_new has made that file"
     );
+}
+
+#[test]
+fn an_archive_listing_deletes_only_the_copies_it_made() {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/documents/listing.rs")).unwrap();
+    // Every file is made with create_new in a folder made with create_dir, under a folder made
+    // with create_dir: none of them can be something that was there before.
+    assert_eq!(text.matches(".create_new(true).open(&file)").count(), 1, "a file opened from the listing");
+    assert_eq!(text.matches(".create_new(true).open(&p)").count(), 1, "a file unpacked for Copy to");
+    assert_eq!(text.matches("remove_file(").count(), 3, "the copy on Back, a copy that failed partway, and Made::clean");
+    assert!(text.contains("if std::fs::remove_file(&inside.file).is_ok() {"), "Back deletes the file it opened");
+    assert!(text.contains("Ok(()) => Ok(file),\n                Err(e) => {\n                    let _ = std::fs::remove_file(&file);"), "a failed copy deletes only itself");
+    // Copy to deletes only what it recorded in Made: the files it made with create_new and
+    // the folders it made with create_dir.
+    assert!(text.contains("fn clean(&mut self) {\n        for f in self.files.drain(..) {\n            let _ = std::fs::remove_file(f);"));
+    assert_eq!(text.matches(".files.push(").count(), 1, "one place records a made file");
+    assert!(text.contains("File::options().write(true).create_new(true).open(&p).ok().map(|f| (p, f))"), "and it made it with create_new");
+    assert_eq!(text.matches(".dirs.push(").count(), 1, "one place records a made folder");
+    assert!(text.contains("Ok(()) => job.made.lock().unwrap_or_else(|p| p.into_inner()).dirs.push(dir.clone()),"), "right after create_dir made it");
+    // Folders are removed only when empty (remove_dir, never remove_dir_all).
+    assert_eq!(text.matches("remove_dir(").count(), 5, "the copy's folder twice, the preview's folder twice, Made's folders once");
 }
 
 /// The files that may rename over, or write into, a path that might already exist, and what

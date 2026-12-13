@@ -63,11 +63,11 @@ fn sample_tar() -> Vec<u8> {
 }
 
 fn assert_sample_tar(t: &[String]) {
-    assert!(has(t, "proj/readme.txt"), "{t:?}");
+    assert!(has(t, "proj") && has(t, "readme.txt"), "{t:?}");
     assert!(has(t, "2.5 KB"), "{t:?}");
-    assert!(t.iter().any(|s| s.ends_with("/deep.rs") && s.len() > 120), "GNU long name: {t:?}");
-    assert!(has(t, "proj/pax-name-\u{e9}.txt"), "pax path: {t:?}");
-    assert!(!has(t, "proj/ignored-short-name") && !has(t, "proj/short"), "{t:?}");
+    assert!(has(t, &"d".repeat(120)) && has(t, "deep.rs"), "GNU long name: {t:?}");
+    assert!(has(t, "pax-name-\u{e9}.txt"), "pax path: {t:?}");
+    assert!(!has(t, "ignored-short-name") && !has(t, "short"), "{t:?}");
     assert!(!has(t, "proj/"), "folders are not listed on their own: {t:?}");
 }
 
@@ -271,7 +271,8 @@ fn zip_based_packages_are_listed_and_a_crx_header_is_skipped() {
         std::fs::write(&p, &zip).unwrap();
         let mut doc = open(&p);
         assert_eq!(doc.kind(), "zip", "{name}");
-        assert!(has(&texts(&mut doc), "com/x/App.class"), "{name}");
+        let t = texts(&mut doc);
+        assert!(has(&t, "com") && has(&t, "x") && has(&t, "App.class"), "{name}: {t:?}");
     }
     // A Chrome extension: "Cr24", version, header length, header, then the zip.
     let mut crx = b"Cr24".to_vec();
@@ -282,7 +283,8 @@ fn zip_based_packages_are_listed_and_a_crx_header_is_skipped() {
     let p = dir.join("ext.crx");
     std::fs::write(&p, crx).unwrap();
     let mut doc = open(&p);
-    assert!(has(&texts(&mut doc), "META-INF/MANIFEST.MF"));
+    let t = texts(&mut doc);
+    assert!(has(&t, "META-INF") && has(&t, "MANIFEST.MF"), "{t:?}");
 }
 
 #[test]
@@ -312,9 +314,9 @@ fn a_7z_lists_its_files_sizes_and_dates() {
     let mut doc = open(&p);
     assert_eq!(doc.kind(), "7z");
     let t = texts(&mut doc);
-    assert!(has(&t, "trip/notes.txt") && has(&t, "caf\u{e9}.md"), "{t:?}");
+    assert!(has(&t, "trip") && has(&t, "notes.txt") && has(&t, "caf\u{e9}.md"), "{t:?}");
     assert!(has(&t, "5.0 KB") && has(&t, "4 bytes"), "{t:?}");
-    assert!(!has(&t, "trip"), "folders are not listed on their own: {t:?}");
+    assert_eq!(t.iter().filter(|s| *s == "trip").count(), 1, "the folder once, though it has an entry of its own: {t:?}");
     assert!(t.iter().any(|s| s.starts_with("2020-09-1")), "a date: {t:?}");
 }
 
@@ -408,9 +410,9 @@ fn a_rar5_lists_its_files_without_decompressing() {
     let mut doc = open(&p);
     assert_eq!(doc.kind(), "rar");
     let t = texts(&mut doc);
-    assert!(has(&t, "docs/report.pdf") && has(&t, "\u{65e5}\u{672c}.txt"), "{t:?}");
+    assert!(has(&t, "docs") && has(&t, "report.pdf") && has(&t, "\u{65e5}\u{672c}.txt"), "{t:?}");
     assert!(has(&t, "2.9 KB") && has(&t, "10 bytes"), "{t:?}");
-    assert!(!has(&t, "docs"), "{t:?}");
+    assert_eq!(t.iter().filter(|s| *s == "docs").count(), 1, "{t:?}");
     assert_eq!(t.iter().filter(|s| s.starts_with("2020-09-1")).count(), 2, "both kinds of date: {t:?}");
 }
 
@@ -472,10 +474,10 @@ fn a_rar4_lists_oem_and_unicode_names() {
     let mut doc = open(&p);
     assert_eq!(doc.kind(), "rar");
     let t = texts(&mut doc);
-    assert!(has(&t, "old/notes.txt"), "backslashes shown as slashes: {t:?}");
+    assert!(has(&t, "old") && has(&t, "notes.txt"), "a backslash is a folder: {t:?}");
     assert!(has(&t, "caf\u{e9}.txt"), "{t:?}");
     assert!(has(&t, "2.0 KB") && has(&t, "2021-03-04 12:30"), "{t:?}");
-    assert!(!has(&t, "old"), "{t:?}");
+    assert_eq!(t.iter().filter(|s| *s == "old").count(), 1, "{t:?}");
 }
 
 #[test]

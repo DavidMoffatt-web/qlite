@@ -1,10 +1,12 @@
 //! Archives: the files inside, listed like a folder (path, size, date), capped the same way.
-//! Nothing is ever extracted to disk.
+//! Listing extracts nothing. A file clicked in the listing of a zip, 7z, tar (compressed or
+//! not) or disc image is copied to a temporary file, capped at [`listing::INSIDE_CAP`], and
+//! previewed in the listing's place until Back (see `listing::Extract`). RAR files only list.
 //!
 //! - Zip, and the packages that are zips under another name (jar, apk, nupkg, vsix, whl, cbz,
 //!   appx, msix...): only the central directory at the end of the file is read, straight from
 //!   a memory map and one entry at a time, so a zip of any size costs the pages of its
-//!   directory that are listed. Nothing is decompressed.
+//!   directory that are listed. Nothing is decompressed until a file is opened.
 //! - RAR (4 and 5): the block headers are walked through the map; file data is skipped,
 //!   never decompressed. See [`rar`].
 //! - 7z: the header at the end of the file is read (usually LZMA-packed, so it is
@@ -19,7 +21,7 @@
 //!
 //! The kind of archive is told by its first bytes, not its extension: a .cbr is often a zip.
 
-use std::{fs::File, path::Path};
+use std::{collections::HashMap, fs::File, path::Path, sync::Arc};
 
 use crate::documents::FileBytes;
 
@@ -114,11 +116,31 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
         return Ok(crate::documents::unclaimed(path, ctx));
     }
     match kind {
-        Some(Kind::Zip) => Ok(listing::new(Entries::new(map)?, Cost::Cheap, "zip", "This zip file is empty", ctx)),
-        Some(Kind::SevenZ) => Ok(listing::new(Whole(sevenz::entries(&map)?.into_iter()), Cost::Cheap, "7z", EMPTY, ctx)),
+        Some(Kind::Zip) => {
+            let p = path.to_path_buf();
+            let extract: listing::Extract = Arc::new(move |wanted, limit, sink| extract_zip(&p, wanted, limit, sink));
+            Ok(listing::new_with(Entries::new(map)?, Cost::Cheap, "zip", "This zip file is empty", ctx, Some(extract)))
+        }
+        Some(Kind::SevenZ) => {
+            let p = path.to_path_buf();
+            let extract: listing::Extract = Arc::new(move |wanted, limit, sink| sevenz::extract(&p, wanted, limit, sink));
+            Ok(listing::new_with(Whole(sevenz::entries(&map)?.into_iter()), Cost::Cheap, "7z", EMPTY, ctx, Some(extract)))
+        }
         Some(Kind::Rar) => Ok(listing::new(rar::Entries::new(map)?, Cost::Cheap, "rar", EMPTY, ctx)),
-        Some(Kind::Tar) => Ok(listing::new(tar::Entries::new(stream::MapReader::new(map.into())), Cost::Cheap, "tar", EMPTY, ctx)),
-        Some(Kind::Iso) => Ok(listing::new(iso::entries(map)?, Cost::Cheap, "iso", "This disc image is empty", ctx)),
+        Some(Kind::Tar) => {
+            let p = path.to_path_buf();
+            let extract: listing::Extract = Arc::new(move |wanted, limit, sink| {
+                let file = File::open(&p).map_err(|e| format!("This archive can't be read: {e}"))?;
+                let map = crate::documents::map_file(&file, &OpenContext::default()).map_err(|e| format!("This archive can't be read: {e}"))?;
+                tar::extract(stream::MapReader::new(map.into()), wanted, limit, sink)
+            });
+            Ok(listing::new_with(tar::Entries::new(stream::MapReader::new(map.into())), Cost::Cheap, "tar", EMPTY, ctx, Some(extract)))
+        }
+        Some(Kind::Iso) => {
+            let p = path.to_path_buf();
+            let extract: listing::Extract = Arc::new(move |wanted, limit, sink| iso::extract(&p, wanted, limit, sink));
+            Ok(listing::new_with(iso::entries(map)?, Cost::Cheap, "iso", "This disc image is empty", ctx, Some(extract)))
+        }
         Some(k @ (Kind::Gzip | Kind::Xz | Kind::Bzip2)) => stream::open(map, k, path, ctx),
         None => Err("This isn't an archive qlite can list, or it is damaged".to_string()),
     }
@@ -204,20 +226,6 @@ fn name(raw: &[u8], utf8: bool) -> String {
     (locale::get().codepage_decode)(437, raw).unwrap_or_else(|| raw.iter().map(|&c| c as char).collect())
 }
 
-/// The real uncompressed size from a Zip64 extra field, when the header says 0xFFFFFFFF.
-fn zip64_size(extra: &[u8]) -> Option<u64> {
-    let mut i = 0;
-    while i + 4 <= extra.len() {
-        let id = u16_at(extra, i)?;
-        let len = u16_at(extra, i + 2)? as usize;
-        if id == 0x0001 {
-            return u64_at(extra, i + 4);
-        }
-        i += 4 + len;
-    }
-    None
-}
-
 /// The directory ends where its size says; a record that breaks off before that is damage.
 impl listing::Entries for Entries {
     fn end(&self) -> End {
@@ -229,36 +237,129 @@ impl listing::Entries for Entries {
     }
 }
 
+/// One central directory record: what the listing shows, and where the file's data is.
+struct Record {
+    raw_name: std::ops::Range<usize>,
+    utf8: bool,
+    encrypted: bool,
+    method: u16,
+    time: u16,
+    date: u16,
+    size: u64,
+    packed: u64,
+    /// Where the file's local header is.
+    local: u64,
+    /// Where the next record starts.
+    next: usize,
+}
+
+impl Record {
+    fn read(b: &[u8], p: usize) -> Option<Record> {
+        if u32_at(b, p)? != CENTRAL {
+            return None;
+        }
+        let flags = u16_at(b, p + 8)?;
+        let method = u16_at(b, p + 10)?;
+        let (time, date) = (u16_at(b, p + 12)?, u16_at(b, p + 14)?);
+        let (packed, size) = (u32_at(b, p + 20)?, u32_at(b, p + 24)?);
+        let (name_len, extra_len, comment_len) = (u16_at(b, p + 28)? as usize, u16_at(b, p + 30)? as usize, u16_at(b, p + 32)? as usize);
+        let local = u32_at(b, p + 42)?;
+        let name_at = p + 46;
+        b.get(name_at..name_at + name_len)?;
+        let extra = b.get(name_at + name_len..name_at + name_len + extra_len)?;
+        // Zip64: the fields that overflowed come from the extra field, in this order.
+        let mut z = zip64_fields(extra).into_iter();
+        let size = if size == 0xFFFF_FFFF { z.next().unwrap_or(u64::from(size)) } else { u64::from(size) };
+        let packed = if packed == 0xFFFF_FFFF { z.next().unwrap_or(u64::from(packed)) } else { u64::from(packed) };
+        let local = if local == 0xFFFF_FFFF { z.next().unwrap_or(u64::from(local)) } else { u64::from(local) };
+        Some(Record {
+            raw_name: name_at..name_at + name_len,
+            utf8: flags & 0x0800 != 0,
+            encrypted: flags & 0x0001 != 0,
+            method,
+            time,
+            date,
+            size,
+            packed,
+            local,
+            next: name_at + name_len + extra_len + comment_len,
+        })
+    }
+}
+
+/// The 64-bit values of a Zip64 extra field, in the order stored.
+fn zip64_fields(extra: &[u8]) -> Vec<u64> {
+    let mut i = 0;
+    while i + 4 <= extra.len() {
+        let (Some(id), Some(len)) = (u16_at(extra, i), u16_at(extra, i + 2)) else { break };
+        let len = len as usize;
+        if id == 0x0001 {
+            return extra.get(i + 4..i + 4 + len).unwrap_or(&[]).chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+        }
+        i += 4 + len;
+    }
+    Vec::new()
+}
+
 impl Iterator for Entries {
     type Item = Entry;
 
     fn next(&mut self) -> Option<Entry> {
         loop {
             let b = &self.map[..self.end];
-            let p = self.pos;
-            if u32_at(b, p)? != CENTRAL {
-                return None;
-            }
-            let flags = u16_at(b, p + 8)?;
-            let (time, date) = (u16_at(b, p + 12)?, u16_at(b, p + 14)?);
-            let size = u32_at(b, p + 24)?;
-            let (name_len, extra_len, comment_len) =
-                (u16_at(b, p + 28)? as usize, u16_at(b, p + 30)? as usize, u16_at(b, p + 32)? as usize);
-            let name_at = p + 46;
-            let raw = b.get(name_at..name_at + name_len)?;
-            let extra = b.get(name_at + name_len..name_at + name_len + extra_len)?;
-            self.pos = name_at + name_len + extra_len + comment_len;
+            let r = Record::read(b, self.pos)?;
+            self.pos = r.next;
+            let raw = &b[r.raw_name.clone()];
             if raw.last() == Some(&b'/') || raw.last() == Some(&b'\\') {
                 continue; // a folder: its files carry its name in their paths
             }
-            let size = if size == 0xFFFF_FFFF { zip64_size(extra).unwrap_or(u64::from(size)) } else { u64::from(size) };
-            return Some(Entry {
-                name: name(raw, flags & 0x0800 != 0),
-                is_dir: false,
-                size: Some(size),
-                modified: None,
-                local: dos_time(date, time),
-            });
+            return Some(Entry { name: name(raw, r.utf8), is_dir: false, size: Some(r.size), modified: None, local: dos_time(r.date, r.time) });
         }
     }
+}
+
+/// Copies the files `wanted` (as [`Entries`] names them) out of the zip at `path`: stored or
+/// deflated, as nearly every zip is. The directory is read once, then each file straight from
+/// the map.
+fn extract_zip(path: &Path, wanted: &[String], limit: u64, sink: listing::Sink<'_>) -> Result<(), String> {
+    let file = File::open(path).map_err(|e| format!("This archive can't be read: {e}"))?;
+    let map = crate::documents::map_file(&file, &OpenContext::default()).map_err(|e| format!("This archive can't be read: {e}"))?;
+    let (mut pos, end) = directory(&map).ok_or("This isn't a zip file, or it is damaged")?;
+    let b = &map[..end];
+    let mut found: HashMap<&str, Record> = HashMap::new();
+    while found.len() < wanted.len() {
+        let Some(r) = Record::read(b, pos) else { break };
+        pos = r.next;
+        let n = name(&b[r.raw_name.clone()], r.utf8);
+        if let Some(w) = wanted.iter().find(|w| **w == n) {
+            found.entry(w.as_str()).or_insert(r);
+        }
+    }
+    for w in wanted {
+        let Some(r) = found.remove(w.as_str()) else { continue };
+        if r.encrypted {
+            sink(w, Err("This file is encrypted in the archive".to_string()))?;
+            continue;
+        }
+        if r.size > limit {
+            sink(w, Err(listing::too_large(limit)))?;
+            continue;
+        }
+        // The local header repeats the name and has its own extra field before the data.
+        let data = usize::try_from(r.local).ok().and_then(|at| {
+            let local = map.get(at..at + 30).filter(|h| u32_at(h, 0) == Some(0x0403_4b50))?;
+            let data_at = at + 30 + u16_at(local, 26)? as usize + u16_at(local, 28)? as usize;
+            map.get(data_at..data_at.checked_add(usize::try_from(r.packed).ok()?)?)
+        });
+        let Some(mut data) = data else {
+            sink(w, Err("This archive is damaged".to_string()))?;
+            continue;
+        };
+        match r.method {
+            0 => sink(w, Ok(&mut data))?,
+            8 => sink(w, Ok(&mut flate2::read::DeflateDecoder::new(data)))?,
+            m => sink(w, Err(format!("This file is packed in a way qlite can't unpack (zip method {m})")))?,
+        }
+    }
+    Ok(())
 }

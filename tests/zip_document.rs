@@ -35,9 +35,11 @@ fn a_zip_lists_its_files_with_paths_sizes_and_dates() {
     assert_eq!(doc.kind(), "zip");
     let t = texts(&mut doc, Viewport::new(600, 400));
     let pos = |name: &str| t.iter().position(|s| s == name).unwrap_or_else(|| panic!("{name} missing: {t:?}"));
+    assert!(pos("docs") < pos("Readme.txt"), "a folder above what it holds: {t:?}");
+    assert!(pos("Readme.txt") < pos("a.csv"), "folders first: {t:?}");
     assert!(pos("a.csv") < pos("caf\u{e9}.txt"), "{t:?}");
-    assert!(pos("caf\u{e9}.txt") < pos("docs/Readme.txt"), "{t:?}");
-    assert!(!t.iter().any(|s| s == "docs/"), "folders are not listed on their own: {t:?}");
+    assert_eq!(t.iter().filter(|s| *s == "docs").count(), 1, "{t:?}");
+    assert_eq!(t.first().map(String::as_str), Some("3 files in 1 folder, 2.5 KB"), "{t:?}");
     assert!(t.iter().any(|s| s == "2.5 KB"), "uncompressed size: {t:?}");
     assert!(t.iter().any(|s| s == "3 bytes"), "{t:?}");
     assert!(t.iter().any(|s| s == "2021-03-04 12:30"), "the stored local date as is: {t:?}");

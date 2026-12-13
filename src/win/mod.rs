@@ -3,6 +3,7 @@
 pub mod debug;
 mod admin_update;
 mod admin_window;
+mod copy_out;
 mod copy_path;
 mod decoder_broker;
 mod cursor;

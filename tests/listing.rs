@@ -11,16 +11,21 @@ use std::{
 
 use qlite::documents::{
     later,
-    listing::{self, Cost, End, Entry},
-    Host, Document, FixedMeasure, OpenContext, Viewport,
+    listing::{self, Cost, End, Entry, Whole},
+    Host, Document, Item, FixedMeasure, OpenContext, Viewport,
 };
 
 fn inline() -> OpenContext {
     OpenContext { host: Host::INLINE, ..OpenContext::default() }
 }
 
+/// The texts below the summary line and the column names.
 fn texts(doc: &mut Box<dyn Document>) -> Vec<String> {
-    doc.view(&Viewport::new(600, 1_000_000), &FixedMeasure).texts().into_iter().map(str::to_string).collect()
+    let t: Vec<String> = doc.view(&Viewport::new(600, 1_000_000), &FixedMeasure).texts().into_iter().map(str::to_string).collect();
+    match t.iter().position(|s| s == "Modified") {
+        Some(at) => t[at + 1..].to_vec(),
+        None => t,
+    }
 }
 
 fn entry(i: usize) -> Entry {
@@ -82,6 +87,84 @@ fn encrypted_names_partway_say_so() {
 #[test]
 fn an_empty_source_shows_its_note() {
     assert_eq!(texts(&mut ending(0, End::Complete, Cost::Slow)), vec!["This archive is empty"]);
+}
+
+fn file(name: &str, size: u64) -> Entry {
+    Entry { name: name.to_string(), is_dir: false, size: Some(size), modified: None, local: None }
+}
+
+/// Each text with the left edge of its rect.
+fn placed(doc: &mut Box<dyn Document>) -> Vec<(String, i32)> {
+    let f = doc.view(&Viewport::new(600, 10_000), &FixedMeasure);
+    f.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Text { rect, text, .. } => Some((text.clone(), rect.x)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn paths_show_as_a_tree_with_each_folder_once() {
+    let entries = vec![
+        file("b.txt", 1),
+        file("src\\ui\\window.rs", 2048),
+        Entry { name: "src/".to_string(), is_dir: true, size: None, modified: None, local: None },
+        file("src/main.rs", 1024),
+        file("A.md", 3),
+        file("assets/logo.png", 10),
+    ];
+    let mut doc = listing::new(Whole(entries.into_iter()), Cost::Cheap, "zip", "", &inline());
+    let t = placed(&mut doc);
+    let names: Vec<&str> = t.iter().map(|(s, _)| s.as_str()).filter(|s| !s.contains(' ') && !s.ends_with("KB")).collect();
+    assert_eq!(names, vec!["Name", "Size", "Modified", "assets", "logo.png", "src", "ui", "window.rs", "main.rs", "A.md", "b.txt"]);
+    let x = |name: &str| t.iter().find(|(s, _)| s == name).unwrap().1;
+    assert!(x("src") < x("ui") && x("ui") < x("window.rs"), "each level indented: {t:?}");
+    assert_eq!(x("main.rs"), x("ui"), "{t:?}");
+    assert_eq!(x("src"), x("b.txt"), "{t:?}");
+    let all: Vec<&str> = t.iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(all[0], "5 files in 3 folders, 3.0 KB", "{all:?}");
+    assert!(all.contains(&"3.0 KB"), "a folder shows what it holds: {all:?}");
+}
+
+#[test]
+fn folders_show_no_size_when_not_every_entry_was_read() {
+    let entries = (0..listing::CAP + 3).map(|i| file(&format!("d/f{i:04}"), 1024));
+    let mut doc = listing::new(Whole(entries), Cost::Cheap, "zip", "", &inline());
+    let t = placed(&mut doc);
+    let after = |name: &str| t.iter().position(|(s, _)| s == name).map(|i| t[i + 1].0.clone());
+    assert_eq!(after("d").as_deref(), Some("f0000"), "{:?}", &t[..8]);
+    assert_eq!(t[0].0, "503 files in 1 folder, 503.0 KB");
+}
+
+#[test]
+fn a_long_listing_opens_with_its_folders_closed_and_a_click_opens_one() {
+    let entries = ["a", "b", "c"].into_iter().flat_map(|d| (0..30).map(move |i| file(&format!("{d}/f{i:02}"), 1)));
+    let mut doc = listing::new(Whole(entries.collect::<Vec<_>>().into_iter()), Cost::Cheap, "zip", "", &inline());
+    let names = |doc: &mut Box<dyn Document>| -> Vec<String> {
+        placed(doc).into_iter().map(|(s, _)| s).filter(|s| s.len() <= 3).collect()
+    };
+    assert_eq!(names(&mut doc), vec!["a", "b", "c"], "only the top level");
+    // Rows start below the summary line and the column names; "b" is the second.
+    let vp = Viewport::new(600, 10_000);
+    let row_of = |doc: &mut Box<dyn Document>, name: &str| {
+        let f = doc.view(&vp, &FixedMeasure);
+        f.items.iter().find_map(|i| match i {
+            Item::Text { rect, text, .. } if text == name => Some(rect.y + 2),
+            _ => None,
+        })
+    };
+    let y = row_of(&mut doc, "b").unwrap();
+    assert!(doc.click(&vp, &FixedMeasure, 100, y).is_some(), "a click on a folder repaints");
+    let t = names(&mut doc);
+    assert_eq!(&t[..3], &["a", "b", "f00"], "{t:?}");
+    assert_eq!(t.len(), 33, "{t:?}");
+    let y = row_of(&mut doc, "f00").unwrap();
+    assert!(doc.click(&vp, &FixedMeasure, 100, y).is_none(), "a file does nothing");
+    let y = row_of(&mut doc, "b").unwrap();
+    doc.click(&vp, &FixedMeasure, 100, y);
+    assert_eq!(names(&mut doc), vec!["a", "b", "c"], "closed again");
 }
 
 /// 500 entries at once, then one more only when the test says.

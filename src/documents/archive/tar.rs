@@ -54,11 +54,14 @@ pub struct Entries<R: Skip> {
     long_name: Option<String>,
     pax_size: Option<u64>,
     pax_mtime: Option<u64>,
+    /// The last entry's data (with its padding), not yet passed over: [`extract`] reads it
+    /// instead when the entry is the one wanted.
+    data: (u64, u64),
 }
 
 impl<R: Skip> Entries<R> {
     pub fn new(r: R) -> Entries<R> {
-        Entries { r, end: None, long_name: None, pax_size: None, pax_mtime: None }
+        Entries { r, end: None, long_name: None, pax_size: None, pax_mtime: None, data: (0, 0) }
     }
 
     /// The data of a metadata record, or `None` (and skipped) if too big.
@@ -101,6 +104,10 @@ impl<R: Skip> Entries<R> {
 
     fn entry(&mut self) -> io::Result<Result<Entry, End>> {
         loop {
+            let (_, padded_len) = std::mem::take(&mut self.data);
+            if padded_len > 0 {
+                self.r.skip(padded_len)?;
+            }
             let mut h = [0u8; 512];
             let got = fill(&mut self.r, &mut h)?;
             if got == 0 {
@@ -146,7 +153,7 @@ impl<R: Skip> Entries<R> {
             // Links, devices and fifos carry no data; only regular files (and old-style '7').
             let has_data = matches!(typ, b'0' | 0 | b'7');
             if has_data {
-                self.r.skip(padded(size))?;
+                self.data = (size, padded(size));
             }
             if is_dir || matches!(typ, b'3' | b'4' | b'6') {
                 continue; // folders show in their files' paths, like a zip's
@@ -198,4 +205,28 @@ impl<R: Skip + Send> listing::Entries for Entries<R> {
     fn end(&self) -> End {
         self.end.unwrap_or(End::Complete)
     }
+}
+
+/// Copies the files `wanted` (as [`Entries`] names them) out of the tar read from `r`, in
+/// one walk of its headers, stopping once all are found.
+pub fn extract<R: Skip>(r: R, wanted: &[String], limit: u64, sink: listing::Sink<'_>) -> Result<(), String> {
+    let mut entries = Entries::new(r);
+    let mut left: Vec<&String> = wanted.iter().collect();
+    while !left.is_empty() {
+        let Ok(e) = entries.step() else { break };
+        let Some(i) = left.iter().position(|w| **w == e.name) else { continue };
+        left.swap_remove(i);
+        let (size, padded_len) = entries.data;
+        if size > limit {
+            sink(&e.name, Err(listing::too_large(limit)))?;
+            continue;
+        }
+        let mut part = io::Read::take(io::Read::by_ref(&mut entries.r), size);
+        let handed = sink(&e.name, Ok(&mut part));
+        // What the sink didn't read is passed over before the next header.
+        let read = size - part.limit();
+        entries.data = (0, padded_len - read);
+        handed?;
+    }
+    Ok(())
 }

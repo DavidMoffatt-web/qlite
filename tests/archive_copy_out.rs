@@ -1,0 +1,215 @@
+//! "Copy to..." in an archive's listing: Ctrl/Shift+click picks rows, the bar's button
+//! unpacks them into a staging folder and the platform copies them where the user says
+//! (here a stand-in that copies into a test folder, as the Helper does on Windows).
+
+mod support;
+
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+use qlite::{
+    copy_out,
+    documents::{self, later, platform::{Platform, PORTABLE}, Document, FixedMeasure, Host, Item, OpenContext, Viewport},
+    handover::{self, CopyOutcome},
+};
+use support::TempDir;
+
+/// Where the stand-in copies to, per test (tests run on threads of one process).
+static DEST: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
+/// Staging folders the stand-in was handed, to check they are gone afterwards.
+static STAGED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn stand_in(staging: &Path, _items: usize, done: Box<dyn FnOnce(CopyOutcome) + Send>) {
+    STAGED.lock().unwrap().push(staging.to_path_buf());
+    // Each test's files have names of their own: its destination lists them.
+    let dests = DEST.lock().unwrap().clone();
+    let dest = dests.iter().map(|(_, d)| d).find(|d| d.join(".mine").exists() && marker_matches(staging, d));
+    match dest {
+        Some(d) => match copy_out::copy_into(staging, d) {
+            Ok(c) => done(CopyOutcome::Done(c.message(d))),
+            Err(e) => done(CopyOutcome::Failed(e)),
+        },
+        None => done(CopyOutcome::Cancelled),
+    }
+}
+
+/// The test's destination says which top-level names to expect in its staging folder.
+fn marker_matches(staging: &Path, dest: &Path) -> bool {
+    let want = std::fs::read_to_string(dest.join(".mine")).unwrap();
+    std::fs::read_dir(staging).unwrap().flatten().any(|e| want.lines().any(|l| l == e.file_name().to_string_lossy()))
+}
+
+static PLATFORM: Platform = Platform { copy_out: stand_in, ..PORTABLE };
+
+fn no_wake() {}
+
+fn open(p: &Path) -> Box<dyn Document> {
+    let host = Host { spawn: later::inline, wake: no_wake, platform: &PLATFORM };
+    documents::open(p, &OpenContext { host, ..OpenContext::default() })
+}
+
+fn vp() -> Viewport {
+    Viewport::new(700, 2000)
+}
+
+fn texts(doc: &mut Box<dyn Document>) -> Vec<String> {
+    doc.view(&vp(), &FixedMeasure).texts().into_iter().map(str::to_string).collect()
+}
+
+fn spot(doc: &mut Box<dyn Document>, name: &str) -> (i32, i32) {
+    let f = doc.view(&vp(), &FixedMeasure);
+    f.items
+        .iter()
+        .find_map(|i| match i {
+            Item::Text { rect, text, .. } if text == name => Some((rect.x + 2, rect.y + rect.h / 2)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{name} not shown: {:?}", f.texts()))
+}
+
+fn click(doc: &mut Box<dyn Document>, name: &str, ctrl: bool, shift: bool) {
+    let (x, y) = spot(doc, name);
+    doc.click_with(&vp(), &FixedMeasure, x, y, ctrl, shift);
+}
+
+fn zip(p: &Path, files: &[(&str, &[u8])]) {
+    let mut z = zip::ZipWriter::new(std::fs::File::create(p).unwrap());
+    for (name, data) in files {
+        z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(data).unwrap();
+    }
+    z.finish().unwrap();
+}
+
+fn dest(dir: &TempDir, expect: &[&str]) -> PathBuf {
+    let d = dir.join("out");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join(".mine"), expect.join("\n")).unwrap();
+    DEST.lock().unwrap().push((dir.join("."), d.clone()));
+    d
+}
+
+#[test]
+fn picked_files_are_copied_out_and_the_staging_folder_goes() {
+    let dir = TempDir::new("copy-files");
+    let p = dir.join("bundle.zip");
+    zip(&p, &[("docs/cf-alpha.txt", b"alpha"), ("docs/cf-beta.txt", b"beta"), ("cf-gamma.txt", b"gamma")]);
+    let out = dest(&dir, &["cf-alpha.txt", "cf-gamma.txt"]);
+    let mut doc = open(&p);
+    click(&mut doc, "cf-alpha.txt", true, false);
+    click(&mut doc, "cf-gamma.txt", true, false);
+    let t = texts(&mut doc);
+    assert!(t.iter().any(|s| s == "2 selected"), "{t:?}");
+    assert_eq!(doc.kind(), "zip", "a Ctrl+click picks, it doesn't open");
+    click(&mut doc, "Copy to\u{2026}", false, false);
+    assert_eq!(std::fs::read(out.join("cf-alpha.txt")).unwrap(), b"alpha");
+    assert_eq!(std::fs::read(out.join("cf-gamma.txt")).unwrap(), b"gamma");
+    assert!(!out.join("cf-beta.txt").exists());
+    let t = texts(&mut doc);
+    assert!(t.iter().any(|s| s.starts_with("Copied 2 files")), "{t:?}");
+    assert!(!t.iter().any(|s| s == "2 selected"), "the picks are cleared: {t:?}");
+    let staged = STAGED.lock().unwrap().clone();
+    let mine: Vec<_> = staged.iter().filter(|s| !s.exists()).collect();
+    assert!(!mine.is_empty() && staged.iter().all(|s| !s.join("cf-alpha.txt").exists()), "staging deleted: {staged:?}");
+}
+
+#[test]
+fn a_picked_folder_copies_with_its_files_and_a_taken_name_gets_a_number() {
+    let dir = TempDir::new("copy-folder");
+    let p = dir.join("bundle.zip");
+    zip(&p, &[("cfold/sub/one.txt", b"1"), ("cfold/two.txt", b"2"), ("other.txt", b"x")]);
+    let out = dest(&dir, &["cfold"]);
+    std::fs::create_dir(out.join("cfold")).unwrap();
+    std::fs::write(out.join("cfold").join("keep.txt"), b"mine").unwrap();
+    let mut doc = open(&p);
+    click(&mut doc, "cfold", true, false);
+    click(&mut doc, "Copy to\u{2026}", false, false);
+    assert_eq!(std::fs::read(out.join("cfold (2)").join("sub").join("one.txt")).unwrap(), b"1");
+    assert_eq!(std::fs::read(out.join("cfold (2)").join("two.txt")).unwrap(), b"2");
+    assert_eq!(std::fs::read(out.join("cfold").join("keep.txt")).unwrap(), b"mine", "nothing replaced");
+    assert!(!out.join("other.txt").exists());
+}
+
+#[test]
+fn shift_click_picks_a_run_and_clear_drops_them() {
+    let dir = TempDir::new("copy-range");
+    let p = dir.join("bundle.zip");
+    zip(&p, &[("r1.txt", b"1"), ("r2.txt", b"2"), ("r3.txt", b"3"), ("r4.txt", b"4")]);
+    let mut doc = open(&p);
+    click(&mut doc, "r1.txt", true, false);
+    click(&mut doc, "r3.txt", false, true);
+    assert!(texts(&mut doc).iter().any(|s| s == "3 selected"));
+    click(&mut doc, "Clear", false, false);
+    assert!(!texts(&mut doc).iter().any(|s| s.ends_with("selected")));
+    click(&mut doc, "r2.txt", false, false);
+    assert_eq!(doc.kind(), "text", "a plain click still opens the file");
+}
+
+#[test]
+fn the_copy_never_replaces_and_numbers_before_the_extension() {
+    assert_eq!(copy_out::numbered("a.txt", 1), "a.txt");
+    assert_eq!(copy_out::numbered("a.txt", 2), "a (2).txt");
+    assert_eq!(copy_out::numbered(".env", 3), ".env (3)");
+    assert_eq!(copy_out::numbered("folder", 2), "folder (2)");
+    let dir = TempDir::new("copy-into");
+    let staging = dir.join("staging");
+    std::fs::create_dir_all(staging.join("d")).unwrap();
+    std::fs::write(staging.join("a.txt"), b"new").unwrap();
+    std::fs::write(staging.join("d").join("b.txt"), b"b").unwrap();
+    let out = dir.join("out");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::write(out.join("a.txt"), b"old").unwrap();
+    let c = copy_out::copy_into(&staging, &out).unwrap();
+    assert_eq!(c, copy_out::Copied { files: 2, bytes: 4 });
+    assert_eq!(std::fs::read(out.join("a.txt")).unwrap(), b"old");
+    assert_eq!(std::fs::read(out.join("a (2).txt")).unwrap(), b"new");
+    assert_eq!(std::fs::read(out.join("d").join("b.txt")).unwrap(), b"b");
+}
+
+#[cfg(unix)]
+#[test]
+fn links_in_the_staging_folder_are_never_followed() {
+    let dir = TempDir::new("copy-link");
+    let secret = dir.join("secret");
+    std::fs::create_dir(&secret).unwrap();
+    std::fs::write(secret.join("s.txt"), b"s").unwrap();
+    let staging = dir.join("staging");
+    std::fs::create_dir_all(staging.join("d")).unwrap();
+    std::os::unix::fs::symlink(&secret, staging.join("d").join("link")).unwrap();
+    std::os::unix::fs::symlink(secret.join("s.txt"), staging.join("top-link.txt")).unwrap();
+    let out = dir.join("out");
+    std::fs::create_dir(&out).unwrap();
+    copy_out::copy_into(&staging, &out).unwrap();
+    assert!(!out.join("d").join("link").exists());
+    assert!(!out.join("top-link.txt").exists());
+}
+
+#[test]
+fn only_a_previews_staging_folder_is_accepted() {
+    let dir = TempDir::new("copy-staging");
+    let root = dir.join("tmp");
+    let good = root.join("qlite-archive-12-3").join("out-1");
+    std::fs::create_dir_all(&good).unwrap();
+    let roots = vec![root.clone()];
+    assert!(copy_out::is_staging(&good, &roots));
+    let other = root.join("qlite-archive-12-3");
+    assert!(!copy_out::is_staging(&other, &roots));
+    let elsewhere = dir.join("x").join("qlite-archive-1-1").join("out-1");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    assert!(!copy_out::is_staging(&elsewhere, &roots));
+    assert!(!copy_out::is_staging(&good.join(".."), &roots));
+}
+
+#[test]
+fn copy_messages_round_trip() {
+    let r = handover::parse_copy_out(&handover::copy_out_request(42, 3, Path::new("C:\\t\\qlite-archive-1-0\\out-1"))).unwrap();
+    assert_eq!((r.hwnd, r.items, r.staging), (42, 3, PathBuf::from("C:\\t\\qlite-archive-1-0\\out-1")));
+    assert!(handover::parse_copy_out("0|1|C:\\x").is_none());
+    for o in [CopyOutcome::Done("Copied 1 file".into()), CopyOutcome::Failed("no".into()), CopyOutcome::Cancelled] {
+        let (s, back) = handover::parse_copy_done(&handover::copy_done(Path::new("C:\\s"), &o)).unwrap();
+        assert_eq!((s, back), (PathBuf::from("C:\\s"), o));
+    }
+}
