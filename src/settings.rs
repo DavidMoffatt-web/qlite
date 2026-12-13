@@ -47,6 +47,7 @@ pub const SWITCHES: &[TypeSwitch] = &[
     TypeSwitch { name: "text", label: "Text, logs, code, JSON, XML", readme: "text", off: WhenOff::Nothing },
     TypeSwitch { name: "markdown", label: "Markdown, formatted", readme: "Markdown", off: WhenOff::AsText },
     TypeSwitch { name: "svg", label: "SVG drawings", readme: "SVG", off: WhenOff::AsText },
+    TypeSwitch { name: "eps", label: "Illustrator and EPS (ai, eps)", readme: "EPS", off: WhenOff::Nothing },
     TypeSwitch { name: "image", label: "Pictures, incl. HEIC, AVIF, icons", readme: "png", off: WhenOff::Nothing },
     TypeSwitch { name: "raw", label: "Camera RAW (cr2, nef, arw, dng)", readme: "RAW", off: WhenOff::Nothing },
     TypeSwitch { name: "psd", label: "Photoshop (psd, psb)", readme: "psd", off: WhenOff::Nothing },
@@ -177,6 +178,7 @@ text = true     # txt, log, code and other plain text; code, JSON and XML are co
                 # type not listed here whose start looks like text (README, .bashrc)
 markdown = true # .md formatted; false shows it as plain text
 svg = true      # SVG drawings drawn as pictures; false shows them as XML text
+eps = true      # Illustrator .ai (its PDF copy) and EPS (the preview picture saved in it)
 image = true    # png, jpg, gif, bmp, tiff, webp, heic, avif, ico, cur, emf, wmf, jxr
 raw = true      # camera RAW (cr2, cr3, nef, arw, dng, raf, rw2...): the JPEG inside it
 psd = true      # Photoshop psd and psb: the flattened picture, layers aren't read
