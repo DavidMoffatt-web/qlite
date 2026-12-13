@@ -1,8 +1,8 @@
 //! The playback rules: what play, pause and seek ask of the player, one step at a time.
 //!
 //! The player (an [`Engine`]: Media Foundation on Windows, a stand-in in tests) only takes
-//! single steps: start at a time, pause, change speed, mute. Each step but muting is
-//! confirmed later by an [`Event`]. The [`Transport`] keeps what the person asked for (playing
+//! single steps: start at a time, pause, change speed, mute, set the volume. Each step but
+//! muting and the volume is confirmed later by an [`Event`]. The [`Transport`] keeps what the person asked for (playing
 //! or not, and where to go) next to what the engine last confirmed, and sends the next step
 //! only once the last one is confirmed. Asking twice before the engine catches up just moves
 //! the goal: ten quick clicks on the bar are one seek, to the last spot.
@@ -15,8 +15,16 @@
 //!
 //! So a paused video sits at speed 0, and seeking it shows the frame at the new spot. Paused
 //! audio has no frame to show: a seek only moves the position, and playing starts there.
+//!
+//! The volume can only be set once the engine is set up ([`Event::Ready`]), so a file that
+//! should play quieter than full waits for that before it first starts, rather than blare
+//! for a moment. After that a new volume goes to the engine at once, even while another step
+//! waits for its event.
 
 use std::time::{Duration, Instant};
+
+/// The loudest volume: as loud as Windows plays the file, and where an engine starts.
+pub const FULL_VOLUME: u8 = 100;
 
 /// How long a step may wait for its event before the transport takes it as done.
 pub const STEP_LIMIT: Duration = Duration::from_secs(1);
@@ -38,12 +46,14 @@ pub enum Step {
     Speed(Speed),
     /// Turns the sound off (`QLITE_MUTE` test mode). Done at once: no event follows.
     Mute,
+    /// Sets how loud it plays, 0 to [`FULL_VOLUME`]. Done at once: no event follows.
+    Volume(u8),
 }
 
 /// What the engine reports, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// Set up: the engine can now mute.
+    /// Set up: the engine can now mute and set the volume.
     Ready,
     Started,
     Paused,
@@ -63,6 +73,8 @@ pub struct Caps {
     pub scrub: bool,
     /// Must be muted before it first starts (`QLITE_MUTE`, and the file has sound).
     pub mute_first: bool,
+    /// Has sound, so it has a volume to set.
+    pub sound: bool,
 }
 
 /// What a preview shows about playback.
@@ -110,6 +122,10 @@ pub struct Transport {
     speed: Speed,
     ready: bool,
     muted: bool,
+    /// The volume asked for.
+    volume: u8,
+    /// The volume the engine was last given (it starts at full).
+    volume_sent: u8,
     waiting: Option<(Wait, Instant)>,
     failed: Option<String>,
 }
@@ -128,6 +144,8 @@ impl Transport {
             speed: Speed::Normal,
             ready: false,
             muted: false,
+            volume: FULL_VOLUME,
+            volume_sent: FULL_VOLUME,
             waiting: None,
             failed: None,
         }
@@ -190,6 +208,20 @@ impl Transport {
         }
     }
 
+    /// How loud it plays: 0 to [`FULL_VOLUME`] (more is taken as full).
+    pub fn set_volume(&mut self, volume: u8) {
+        self.volume = volume.min(FULL_VOLUME);
+    }
+
+    pub fn volume(&self) -> u8 {
+        self.volume
+    }
+
+    /// A volume the engine hasn't been given yet. Nothing to give a file with no sound.
+    fn volume_pending(&self) -> bool {
+        self.caps.sound && self.volume != self.volume_sent
+    }
+
     /// Goes to `to` (kept inside the file), playing or paused as before.
     pub fn seek(&mut self, to: Duration) {
         self.target = Some(self.clamp(to));
@@ -211,6 +243,12 @@ impl Transport {
                 });
             }
         }
+        if self.ready && self.volume_pending() && self.failed.is_none() {
+            // Taken as given even if refused: the sound plays on at the old volume, and asking
+            // again on every repaint would change nothing.
+            let _ = engine.run(Step::Volume(self.volume));
+            self.volume_sent = self.volume;
+        }
         while self.waiting.is_none() {
             let Some(step) = self.next() else { break };
             match engine.run(step) {
@@ -226,6 +264,10 @@ impl Transport {
         let wait = match step {
             Step::Mute => {
                 self.muted = true;
+                return;
+            }
+            Step::Volume(v) => {
+                self.volume_sent = v;
                 return;
             }
             Step::Start(at) => {
@@ -297,6 +339,9 @@ impl Transport {
             if self.caps.mute_first && !self.muted {
                 // The sound can only be turned off once the engine is set up.
                 self.ready.then_some(Step::Mute)
+            } else if self.volume_pending() {
+                // Likewise the volume: `sync` sets it as soon as the engine is ready.
+                None
             } else {
                 Some(Step::Start(at))
             }

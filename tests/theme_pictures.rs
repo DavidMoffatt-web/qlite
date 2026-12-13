@@ -206,7 +206,7 @@ impl documents::media::Engine for Silent {
 #[test]
 fn an_audio_files_see_through_cover_follows_a_change_of_theme() {
     theme::set_dark(false);
-    let mut doc = documents::media::document(Box::new(Silent), "song.mp3".into(), false, Some(png(40, 40)), false, &FAKE);
+    let mut doc = documents::media::document(Box::new(Silent), "song.mp3".into(), false, Some(png(40, 40)), false, 100, &FAKE);
     let light = view(&mut doc);
     assert_eq!(picture_colour(&light), Some(theme::surround().bg));
     theme::set_dark(true);

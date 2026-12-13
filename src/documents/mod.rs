@@ -218,6 +218,19 @@ pub trait Document {
         false
     }
 
+    /// The mouse moved to window point (`x`, `y`) in `vp` with the button still down, after
+    /// a [`click`](Self::click) the document took (on a media preview's volume slider). True
+    /// when the document took the drag (the window repaints); false lets it select as usual.
+    fn drag(&mut self, _vp: &Viewport, _x: i32, _y: i32) -> bool {
+        false
+    }
+
+    /// A volume set on the document (a media preview's slider or speaker) since the last call,
+    /// for the window to save once the mouse button is up. `None` when it hasn't changed.
+    fn take_volume(&mut self) -> Option<u8> {
+        None
+    }
+
     /// While something changes with no input (an audio file's clock while it plays): the
     /// window paints again after this many milliseconds.
     fn repaint_after(&self) -> Option<u32> {
@@ -251,6 +264,8 @@ pub struct OpenContext {
     /// Audio and video start playing as soon as they open; off, a video shows its first
     /// frame and waits for a click.
     pub autoplay: bool,
+    /// How loud audio and video play, 0 to 100 (`[media] volume`).
+    pub volume: u8,
     /// Work out a program's SHA-256 for its card (`[program] hash`, off by default).
     pub program_hash: bool,
     /// Offer "Look up on VirusTotal" next to that hash (`[program] virustotal`, off by default).
@@ -263,7 +278,7 @@ pub struct OpenContext {
 
 impl Default for OpenContext {
     fn default() -> Self {
-        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, types: crate::settings::TypeSet::default(), copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, program_hash: false, virustotal: false, host: Host::THREADS }
+        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, types: crate::settings::TypeSet::default(), copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, volume: 100, program_hash: false, virustotal: false, host: Host::THREADS }
     }
 }
 

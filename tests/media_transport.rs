@@ -177,7 +177,7 @@ fn a_seek_after_the_end_plays_from_that_spot() {
 #[test]
 fn muted_test_mode_mutes_once_set_up_and_never_starts_with_sound() {
     let mut e = SimEngine::new(60, false);
-    e.caps = Caps { scrub: false, mute_first: true };
+    e.caps = Caps { scrub: false, mute_first: true, sound: true };
     e.sim.borrow_mut().pending.clear(); // not set up yet
     let mut t = open(&mut e, true);
     settle(&mut t, &mut e);
@@ -188,7 +188,7 @@ fn muted_test_mode_mutes_once_set_up_and_never_starts_with_sound() {
     assert!(e.broken().is_empty(), "{:?}", e.broken());
 
     let mut e = SimEngine::new(60, false);
-    e.caps = Caps { scrub: false, mute_first: true };
+    e.caps = Caps { scrub: false, mute_first: true, sound: true };
     e.sim.borrow_mut().refuse.push(Step::Mute);
     let mut t = open(&mut e, true);
     settle(&mut t, &mut e);
@@ -252,4 +252,64 @@ fn a_seek_is_kept_inside_the_file() {
     let mut t = open(&mut e, false);
     t.seek(secs(99));
     assert_eq!(t.position(secs(0)), secs(10));
+}
+
+#[test]
+fn a_quieter_volume_is_set_once_set_up_before_the_first_start() {
+    let mut e = SimEngine::new(60, false);
+    e.sim.borrow_mut().pending.clear(); // not set up yet
+    e.sim.borrow_mut().expect_volume = Some(30);
+    let mut t = Transport::new(e.caps, e.info.duration, true);
+    t.set_volume(30);
+    settle(&mut t, &mut e);
+    assert!(e.steps().is_empty(), "waits until the volume can be set");
+    e.push(Event::Ready);
+    settle(&mut t, &mut e);
+    assert_eq!(e.steps(), [Step::Volume(30), Step::Start(None)]);
+    assert!(e.broken().is_empty(), "{:?}", e.broken());
+}
+
+#[test]
+fn full_volume_starts_at_once_and_a_file_with_no_sound_is_never_given_one() {
+    let mut e = SimEngine::new(60, false);
+    e.sim.borrow_mut().pending.clear();
+    open(&mut e, true);
+    assert_eq!(e.steps(), [Step::Start(None)], "full volume needs nothing set first");
+
+    let mut e = SimEngine::new(60, true);
+    e.caps.sound = false;
+    let mut t = Transport::new(e.caps, e.info.duration, true);
+    t.set_volume(10);
+    settle(&mut t, &mut e);
+    assert_eq!(e.steps(), [Step::Start(None)]);
+}
+
+#[test]
+fn a_new_volume_goes_to_the_player_at_once_even_while_a_step_waits() {
+    let mut e = SimEngine::new(60, false);
+    let mut t = open(&mut e, true);
+    settle(&mut t, &mut e);
+    e.steps();
+    e.sim.borrow_mut().auto = false;
+    t.pause();
+    settle(&mut t, &mut e);
+    assert_eq!(e.steps(), [Step::Pause]);
+    assert!(t.busy(), "the pause waits for its event");
+    t.set_volume(55);
+    t.sync(&mut e, Instant::now());
+    assert_eq!(e.steps(), [Step::Volume(55)]);
+    t.set_volume(55);
+    settle(&mut t, &mut e);
+    assert!(e.steps().is_empty(), "the same volume isn't sent twice");
+}
+
+#[test]
+fn a_refused_volume_never_stops_playback() {
+    let mut e = SimEngine::new(60, false);
+    e.sim.borrow_mut().refuse.push(Step::Volume(20));
+    let mut t = Transport::new(e.caps, e.info.duration, true);
+    t.set_volume(20);
+    settle(&mut t, &mut e);
+    assert_eq!(e.steps(), [Step::Start(None)]);
+    assert_eq!(t.state(), PlayState::Playing);
 }

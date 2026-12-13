@@ -44,3 +44,18 @@ fn a_viewer_never_changes_the_theme() {
         assert_eq!(parse_save(bad), None, "{bad:?}");
     }
 }
+
+#[test]
+fn a_volume_survives_the_trip() {
+    for v in [0, 1, 37, 100] {
+        let change = Change::Volume(v);
+        assert_eq!(parse_save(&save_message(&change).unwrap()), Some(change));
+    }
+}
+
+#[test]
+fn a_volume_that_is_not_0_to_100_is_refused() {
+    for bad in ["", "101", "255", "-1", "+5", " 5", "5 ", "50%", "0.5", "5\n[security]\nsandbox = false", "loud"] {
+        assert_eq!(parse_save(&format!("volume:{bad}")), None, "{bad:?}");
+    }
+}

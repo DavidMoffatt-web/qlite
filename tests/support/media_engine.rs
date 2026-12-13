@@ -22,6 +22,12 @@ pub struct Sim {
     /// Where the last frame shown at speed 0 was.
     pub held_frame: Option<Duration>,
     pub muted: bool,
+    /// Set up: [`Event::Ready`] handed over.
+    pub ready: bool,
+    /// The volume last set (an engine starts at full).
+    pub volume: Option<u8>,
+    /// The volume the file should first play at: a start before it is set is noted.
+    pub expect_volume: Option<u8>,
     /// A start at speed 0 not yet reported done.
     pub scrubbing: bool,
     /// Steps to refuse at once.
@@ -52,7 +58,7 @@ impl SimEngine {
         SimEngine {
             sim: Rc::new(RefCell::new(sim)),
             info: MediaInfo { duration: Some(Duration::from_secs(secs)), ..MediaInfo::default() },
-            caps: Caps { scrub, mute_first: false },
+            caps: Caps { scrub, mute_first: false, sound: true },
             frame: None,
         }
     }
@@ -87,6 +93,9 @@ impl Engine for SimEngine {
     fn events(&mut self) -> Vec<Event> {
         let mut s = self.sim.borrow_mut();
         let events = std::mem::take(&mut s.pending);
+        if events.contains(&Event::Ready) {
+            s.ready = true;
+        }
         if events.contains(&Event::ScrubDone) {
             s.scrubbing = false;
         }
@@ -105,6 +114,9 @@ impl Engine for SimEngine {
                 }
                 if self.caps.mute_first && !s.muted {
                     s.broken.push("started with the sound on".into());
+                }
+                if s.expect_volume.is_some_and(|v| s.volume.unwrap_or(100) != v) {
+                    s.broken.push("started before the volume was set".into());
                 }
                 if let Some(at) = at {
                     s.clock = at;
@@ -137,6 +149,12 @@ impl Engine for SimEngine {
                 }
             }
             Step::Mute => s.muted = true,
+            Step::Volume(v) => {
+                if !s.ready {
+                    s.broken.push("volume set before the session was set up".into());
+                }
+                s.volume = Some(v);
+            }
         }
         Ok(())
     }
