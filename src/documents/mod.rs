@@ -41,6 +41,7 @@ pub mod contact;
 pub mod csv;
 pub mod doc;
 pub mod drawing;
+pub mod eps;
 pub mod epub;
 pub mod docx;
 pub mod file_card;
@@ -96,6 +97,7 @@ static FORMATS: &[Format] = &[
     csv::FORMAT,
     markdown::FORMAT,
     svg::FORMAT,
+    eps::FORMAT,
     text::FORMAT,
     image::FORMAT,
     raw::FORMAT,
