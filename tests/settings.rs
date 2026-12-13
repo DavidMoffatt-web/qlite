@@ -454,6 +454,7 @@ fn every_setting_round_trips_through_its_edit() {
         s.set_view_mode(key, if *mode == ViewMode::Fill { ViewMode::Fit } else { ViewMode::Fill });
     }
     s.autoplay = false;
+    s.volume = 35;
     s.program_hash = true;
     s.virustotal = true;
     s.preview_key = Hotkey::parse("alt+q").unwrap();
@@ -703,4 +704,24 @@ fn program_hash_and_virustotal_are_off_by_default() {
     assert!(!ctx.program_hash && !ctx.virustotal);
     let on = Settings::parse(&DEFAULT_FILE.replace("hash = false", "hash = true").replace("virustotal = false", "virustotal = true")).settings;
     assert!(on.program_hash && on.virustotal);
+}
+
+#[test]
+fn the_volume_is_remembered_and_a_bad_one_falls_back_to_full() {
+    assert_eq!(Settings::parse(DEFAULT_FILE).settings.volume, 100);
+    let quiet = save_volume_text(DEFAULT_FILE, 40);
+    let loaded = Settings::parse(&quiet);
+    assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+    assert_eq!(loaded.settings.volume, 40);
+    assert_eq!(loaded.settings.open_context(None).volume, 40);
+    assert_eq!(quiet.lines().count(), DEFAULT_FILE.lines().count(), "changed in place");
+    for bad in ["101", "-3", "half", "0.5"] {
+        let loaded = Settings::parse(&DEFAULT_FILE.replace("volume = 100", &format!("volume = {bad}")));
+        assert_eq!(loaded.settings.volume, 100, "{bad}");
+        assert_eq!(loaded.problems.len(), 1, "{bad}: {:?}", loaded.problems);
+    }
+}
+
+fn save_volume_text(text: &str, v: u8) -> String {
+    Change::Volume(v).apply(text)
 }

@@ -345,7 +345,7 @@ impl MfEngine {
             && service::<IMFRateSupport>(mf, &session, &MF_RATE_CONTROL_SERVICE)
                 .is_ok_and(|r| r.IsRateSupported(false, 0.0, std::ptr::null_mut()).is_ok());
         // A file with no sound has nothing to mute.
-        let caps = Caps { scrub: still, mute_first: audio && muted() };
+        let caps = Caps { scrub: still, mute_first: audio && muted(), sound: audio };
         Ok(MfEngine { session, rate, clock: None, shared, info, caps, closed: Some(closed) })
     }
 
@@ -495,6 +495,13 @@ impl Engine for MfEngine {
                 },
                 Step::Mute => match mf() {
                     Ok(mf) => service::<IMFSimpleAudioVolume>(mf, &self.session, &MR_POLICY_VOLUME_SERVICE).and_then(|v| v.SetMute(true)),
+                    Err(_) => Err(MF_E_SHUTDOWN.into()),
+                },
+                // This session's own volume, under Windows' volume for qlite: the mixer and
+                // other programs are left alone.
+                Step::Volume(v) => match mf() {
+                    Ok(mf) => service::<IMFSimpleAudioVolume>(mf, &self.session, &MR_POLICY_VOLUME_SERVICE)
+                        .and_then(|s| s.SetMasterVolume(qlite::documents::media::gain(v))),
                     Err(_) => Err(MF_E_SHUTDOWN.into()),
                 },
             }

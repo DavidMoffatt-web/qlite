@@ -96,7 +96,7 @@ greyed out. A tab whose settings are all locked says "These settings are set by 
 | Section | What it holds | Settings tab |
 |---|---|---|
 | `types` | Which file types Space previews | File types |
-| `media` | Autoplay for audio and video | File types |
+| `media` | Autoplay and volume for audio and video | File types |
 | `apps` | Other file managers (Everything, FilePilot, One Commander, QuickLook apps) and Space in them | File managers |
 | `keys` | The preview key | General |
 | `view` | Theme, and Fill or Fit per kind of file | General |

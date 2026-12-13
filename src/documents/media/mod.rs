@@ -9,6 +9,9 @@
 //!
 //! The window under a preview keeps Explorer's keyboard focus, so the controls are the
 //! mouse's: a click on the picture or the button plays and pauses, a click on the bar seeks.
+//! A file with sound has a speaker and a volume slider beside the time: a click or drag on
+//! the slider sets the volume, a click on the speaker mutes and unmutes. The Viewer saves the
+//! volume once the button goes up ([`Document::take_volume`]), so the next file plays as loud.
 //! With the Preview focused, Enter plays and pauses and Left/Right jump [`JUMP`].
 
 mod transport;
@@ -19,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub use transport::{Caps, Event, PlayState, Speed, Step, Transport, STEP_LIMIT};
+pub use transport::{Caps, Event, PlayState, Speed, Step, Transport, FULL_VOLUME, STEP_LIMIT};
 
 use super::{
     platform::Platform, theme, Bitmap, Brush, Color, Document, Format, Frame, Item, Measure, OpenContext, Rect, Selectable, Seg, Size,
@@ -116,12 +119,12 @@ fn open_audio(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, Strin
         .ok()
         .and_then(|f| super::map_file(&f, &OpenContext::default()).ok())
         .and_then(|bytes| cover_art(&bytes).map(|c| c.to_vec()));
-    Ok(document(engine, file_name(path), false, cover, ctx.autoplay, ctx.host.platform))
+    Ok(document(engine, file_name(path), false, cover, ctx.autoplay, ctx.volume, ctx.host.platform))
 }
 
 fn open_video(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let engine = open_engine(path, ctx)?;
-    Ok(document(engine, file_name(path), true, None, ctx.autoplay, ctx.host.platform))
+    Ok(document(engine, file_name(path), true, None, ctx.autoplay, ctx.volume, ctx.host.platform))
 }
 
 fn file_name(path: &Path) -> String {
@@ -130,18 +133,33 @@ fn file_name(path: &Path) -> String {
 
 /// A preview of `engine`: a video's picture, or an audio file's name, tags and `cover` (an
 /// encoded picture, decoded with `platform`'s decoders), with the controls along the bottom.
-/// Playing at once if `autoplay`.
+/// Playing at once if `autoplay`, at `volume` (0 to [`FULL_VOLUME`]).
 pub fn document(
     engine: Box<dyn Engine>,
     name: String,
     video: bool,
     cover: Option<Vec<u8>>,
     autoplay: bool,
+    volume: u8,
     platform: &'static Platform,
 ) -> Box<dyn Document> {
     let info = engine.info();
-    let transport = Transport::new(engine.caps(), info.duration, autoplay);
-    let mut doc = MediaDoc { engine, transport, info, name, video, cover: cover.map(Cover::Encoded).unwrap_or(Cover::None), platform };
+    let caps = engine.caps();
+    let mut transport = Transport::new(caps, info.duration, autoplay);
+    transport.set_volume(volume);
+    let mut doc = MediaDoc {
+        engine,
+        transport,
+        info,
+        name,
+        video,
+        sound: caps.sound,
+        cover: cover.map(Cover::Encoded).unwrap_or(Cover::None),
+        platform,
+        unmuted: if volume > 0 { volume.min(FULL_VOLUME) } else { UNMUTE_VOLUME },
+        dragging_volume: false,
+        volume_changed: false,
+    };
     doc.sync();
     Box::new(doc)
 }
@@ -162,9 +180,20 @@ pub struct MediaDoc {
     info: MediaInfo,
     name: String,
     video: bool,
+    /// Has sound: shows the speaker and the volume slider.
+    sound: bool,
     cover: Cover,
     platform: &'static Platform,
+    /// The volume a click on the speaker goes back to once muted.
+    unmuted: u8,
+    /// The last press was on the volume slider: a drag moves it.
+    dragging_volume: bool,
+    /// The volume was changed and not yet taken for saving.
+    volume_changed: bool,
 }
+
+/// What a click on the speaker turns the sound back up to when the file opened muted.
+const UNMUTE_VOLUME: u8 = 50;
 
 /// Where everything goes in a viewport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,11 +205,16 @@ pub struct Layout {
     pub button: Rect,
     /// What a click seeks along: the bar and the space above and below it.
     pub track: Rect,
+    /// The speaker: a click mutes and unmutes. Empty for a file with no sound.
+    pub speaker: Rect,
+    /// What a click or drag sets the volume along. Empty for a file with no sound.
+    pub volume: Rect,
     /// The elapsed and total time, right-aligned.
     pub time: Rect,
 }
 
-pub fn layout(vp: &Viewport) -> Layout {
+/// Where everything goes in `vp`; the speaker and volume slider only if the file has `sound`.
+pub fn layout(vp: &Viewport, sound: bool) -> Layout {
     let (w, h) = (vp.width.max(0), vp.height.max(0));
     let strip = vp.px(40).min(h);
     let controls = Rect::new(0, h - strip, w, strip);
@@ -188,8 +222,28 @@ pub fn layout(vp: &Viewport) -> Layout {
     let time_w = vp.px(110).min((w - strip).max(0));
     let time = Rect::new(w - time_w - vp.px(10), controls.y, time_w, strip);
     let track_x = button.right() + vp.px(4);
-    let track = Rect::new(track_x, controls.y, (time.x - vp.px(12) - track_x).max(0), strip);
-    Layout { content: Rect::new(0, 0, w, h - strip), controls, button, track, time }
+    let (mut speaker, mut volume) = (Rect::new(time.x, controls.y, 0, strip), Rect::new(time.x, controls.y, 0, strip));
+    let mut track_end = time.x;
+    // The slider only when the window is wide enough to leave the bar most of the strip.
+    if sound && time.x - track_x >= vp.px(260) {
+        volume = Rect::new(time.x - vp.px(8) - vp.px(72), controls.y, vp.px(72), strip);
+        speaker = Rect::new(volume.x - vp.px(32), controls.y, vp.px(28), strip);
+        track_end = speaker.x;
+    }
+    let track = Rect::new(track_x, controls.y, (track_end - vp.px(12) - track_x).max(0), strip);
+    Layout { content: Rect::new(0, 0, w, h - strip), controls, button, track, speaker, volume, time }
+}
+
+/// The volume at window x `x` on the slider `r`: 0 at its left end, [`FULL_VOLUME`] at its right.
+pub fn volume_at(r: Rect, x: i32) -> u8 {
+    let at = ((x - r.x) as f64 / r.w.max(1) as f64).clamp(0.0, 1.0);
+    (at * FULL_VOLUME as f64).round() as u8
+}
+
+/// The amplitude Windows is given for `volume` (0 to [`FULL_VOLUME`]): the cube of the share,
+/// so equal steps on the slider sound like equal steps (half way is about -18 dB).
+pub fn gain(volume: u8) -> f32 {
+    (volume.min(FULL_VOLUME) as f32 / FULL_VOLUME as f32).powi(3)
 }
 
 /// "m:ss", or "h:mm:ss" from an hour.
@@ -226,6 +280,23 @@ impl MediaDoc {
     fn jump(&mut self, forward: bool) {
         let at = self.position();
         self.transport.seek(if forward { at + JUMP } else { at.saturating_sub(JUMP) });
+    }
+
+    /// Sets the volume (the next sync hands it to the player) and notes it for saving.
+    fn set_volume(&mut self, volume: u8) {
+        if volume != self.transport.volume() {
+            self.transport.set_volume(volume);
+            self.volume_changed = true;
+        }
+        if volume > 0 {
+            self.unmuted = volume;
+        }
+    }
+
+    /// The speaker: mutes, or turns the sound back up to where it was.
+    fn toggle_mute(&mut self) {
+        let v = if self.transport.volume() > 0 { 0 } else { self.unmuted };
+        self.set_volume(v);
     }
 
     /// A key while the Preview has the focus. True when it was a media key.
@@ -285,6 +356,9 @@ impl MediaDoc {
             let done = (at.as_secs_f64() / d.as_secs_f64()).clamp(0.0, 1.0);
             f.fill(Rect::new(bar.x, bar.y, (bar.w as f64 * done).round() as i32, bar.h), c.played);
         }
+        if l.volume.w > 0 {
+            self.draw_volume(f, vp, l, c);
+        }
         let style = TextStyle { align: super::Align::Right, ..TextStyle::sized(vp.px(12)) }.colored(c.soft);
         let text = match duration {
             Some(d) => format!("{} / {}", clock(at), clock(d)),
@@ -292,6 +366,51 @@ impl MediaDoc {
         };
         let lh = m.line_height(&style);
         f.text(Rect::new(l.time.x, l.time.y + (l.time.h - lh) / 2, l.time.w, lh), text, style);
+    }
+
+    /// The speaker (with waves for the volume, or a cross when muted) and the slider.
+    fn draw_volume(&self, f: &mut Frame, vp: &Viewport, l: &Layout, c: &Colors) {
+        let volume = self.transport.volume();
+        let g = vp.px(14) as f32;
+        let (sx, sy) = (l.speaker.x + (l.speaker.w - vp.px(14)) / 2, l.speaker.y + (l.speaker.h - vp.px(14)) / 2);
+        let box_ = Rect::new(sx, sy, vp.px(14), vp.px(14));
+        let body = Vector {
+            segs: vec![
+                Seg::Move(0.0, g * 0.34),
+                Seg::Line(g * 0.26, g * 0.34),
+                Seg::Line(g * 0.56, g * 0.08),
+                Seg::Line(g * 0.56, g * 0.92),
+                Seg::Line(g * 0.26, g * 0.66),
+                Seg::Line(0.0, g * 0.66),
+                Seg::Close,
+            ],
+            fill: Some(Brush::Solid(c.text)),
+            pen: None,
+        };
+        f.items.push(Item::Shape { rect: box_, shape: Arc::new(body) });
+        let pen = Some(super::Pen { color: c.text, width: (g / 10.0).max(1.0), dash: Default::default() });
+        let marks = if volume == 0 {
+            vec![Seg::Move(g * 0.70, g * 0.34), Seg::Line(g, g * 0.66), Seg::Move(g, g * 0.34), Seg::Line(g * 0.70, g * 0.66)]
+        } else {
+            // One wave for a quiet volume, two from half way.
+            let wave = |r: f32| [Seg::Move(g * 0.56 + r * 0.55, g * 0.5 - r), Seg::Cubic([g * 0.56 + r * 1.1, g * 0.5 - r * 0.55, g * 0.56 + r * 1.1, g * 0.5 + r * 0.55, g * 0.56 + r * 0.55, g * 0.5 + r])];
+            let mut m = wave(g * 0.2).to_vec();
+            if volume >= FULL_VOLUME / 2 {
+                m.extend(wave(g * 0.38));
+            }
+            m
+        };
+        f.items.push(Item::Shape { rect: box_, shape: Arc::new(Vector { segs: marks, fill: None, pen }) });
+
+        let r = l.volume;
+        let bar_h = vp.px(4);
+        let bar = Rect::new(r.x, r.y + (r.h - bar_h) / 2, r.w, bar_h);
+        f.fill(bar, c.track);
+        let filled = (bar.w as f64 * volume as f64 / FULL_VOLUME as f64).round() as i32;
+        f.fill(Rect::new(bar.x, bar.y, filled, bar.h), c.played);
+        let k = vp.px(10) as f32;
+        let (kx, ky) = (bar.x + filled - vp.px(5), r.y + (r.h - vp.px(10)) / 2);
+        f.items.push(Item::Shape { rect: Rect::new(kx, ky, vp.px(10), vp.px(10)), shape: Arc::new(circle(k, c.played)) });
     }
 
     /// An audio file's cover, decoded once for a box `side` pixels square. A cover that can
@@ -377,6 +496,25 @@ impl MediaDoc {
     }
 }
 
+/// A filled circle `d` pixels across, in a box of that size.
+fn circle(d: f32, color: Color) -> Vector {
+    let r = d / 2.0;
+    // Four Bézier quarters; 0.5523 puts their middles on the circle.
+    let k = r * 0.5523;
+    Vector {
+        segs: vec![
+            Seg::Move(d, r),
+            Seg::Cubic([d, r + k, r + k, d, r, d]),
+            Seg::Cubic([r - k, d, 0.0, r + k, 0.0, r]),
+            Seg::Cubic([0.0, r - k, r - k, 0.0, r, 0.0]),
+            Seg::Cubic([r + k, 0.0, d, r - k, d, r]),
+            Seg::Close,
+        ],
+        fill: Some(Brush::Solid(color)),
+        pen: None,
+    }
+}
+
 struct Colors {
     bg: Color,
     strip: Color,
@@ -403,7 +541,7 @@ impl Document for MediaDoc {
         self.sync();
         let c = self.colors();
         let mut f = Frame::new(c.bg, Size { width: vp.width, height: vp.height }, Steps::for_viewport(vp));
-        let l = layout(vp);
+        let l = layout(vp, self.sound);
         if self.video {
             self.draw_video(&mut f, vp, l.content, &c, m);
         } else {
@@ -414,10 +552,16 @@ impl Document for MediaDoc {
     }
 
     fn click(&mut self, vp: &Viewport, _m: &dyn Measure, x: i32, y: i32) -> Option<Viewport> {
-        let l = layout(vp);
+        let l = layout(vp, self.sound);
         let inside = |r: Rect| x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
         self.sync();
-        if inside(l.track) {
+        self.dragging_volume = false;
+        if inside(l.volume) {
+            self.dragging_volume = true;
+            self.set_volume(volume_at(l.volume, x));
+        } else if inside(l.speaker) {
+            self.toggle_mute();
+        } else if inside(l.track) {
             let d = self.info.duration?;
             let at = ((x - l.track.x) as f64 / l.track.w.max(1) as f64).clamp(0.0, 1.0);
             self.transport.seek(Duration::from_secs_f64(d.as_secs_f64() * at));
@@ -436,6 +580,21 @@ impl Document for MediaDoc {
 
     fn media_key(&mut self, key: PlayKey) -> bool {
         self.key(key)
+    }
+
+    fn drag(&mut self, vp: &Viewport, x: i32, _y: i32) -> bool {
+        if !self.dragging_volume {
+            return false;
+        }
+        let l = layout(vp, self.sound);
+        let before = self.transport.volume();
+        self.set_volume(volume_at(l.volume, x));
+        self.sync();
+        self.transport.volume() != before
+    }
+
+    fn take_volume(&mut self) -> Option<u8> {
+        std::mem::take(&mut self.volume_changed).then(|| self.transport.volume())
     }
 
     fn repaint_after(&self) -> Option<u32> {

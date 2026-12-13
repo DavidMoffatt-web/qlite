@@ -444,6 +444,21 @@ fn save_view_change() {
     super::settings_save::save(Change::View(key, mode));
 }
 
+/// Saves a volume set on the media preview's slider or speaker, once the mouse button is up
+/// (a drag along the slider is one save). The next file this window opens plays as loud.
+fn save_volume_change() {
+    let volume = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let v = s.as_mut().filter(|v| !v.bench)?;
+        let volume = v.shown.take_volume()?;
+        v.settings.volume = volume;
+        Some(volume)
+    });
+    let Some(volume) = volume else { return };
+    trace(&format!("volume = {volume}"));
+    super::settings_save::save(Change::Volume(volume));
+}
+
 /// F: switches between Fill and Fit.
 fn toggle_view(hwnd: HWND) {
     if STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().toggle_view())) {
@@ -1096,6 +1111,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         v.shown.preview_mut().release();
                     }
                 });
+                save_volume_change();
                 set_pointer(hwnd);
                 LRESULT(0)
             }

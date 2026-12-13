@@ -411,11 +411,21 @@ impl Preview {
         if self.pressed_toggle {
             return false;
         }
+        // A drag the document took (a media preview's volume slider).
+        if self.doc.drag(&self.vp, x, y) {
+            return true;
+        }
         let bottom = match self.tabs.tab_rect(0).or_else(|| self.tabs.tab_rect(self.doc.active_tab())) {
             Some(r) => r.y.min(self.vp.height),
             None => self.vp.height,
         };
         self.selection.drag(self.doc.as_mut(), &self.vp, x, y, bottom, measure)
+    }
+
+    /// A volume the user set on the document since the last call (see
+    /// [`Document::take_volume`]), for the window to save.
+    pub fn take_volume(&mut self) -> Option<u8> {
+        self.doc.take_volume()
     }
 
     /// A double-click at client point (`x`, `y`): selects the word there. True when the window

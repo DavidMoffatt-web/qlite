@@ -289,17 +289,19 @@ pub fn save_message(change: &Change) -> Option<String> {
     match *change {
         Change::Window(r) => Some(format!("window:{},{},{},{}", r.x, r.y, r.width, r.height)),
         Change::View(key, mode) => Some(format!("view:{key}={}", mode.name())),
+        Change::Volume(v) => Some(format!("volume:{v}")),
         Change::Theme(_) => None,
     }
 }
 
 /// The change a [`SAVE_SETTING`] message asks for. The sender is a process that reads files
-/// nobody vouches for, so anything but a sensible placement or a known Fill/Fit choice is
-/// refused.
+/// nobody vouches for, so anything but a sensible placement, a known Fill/Fit choice or a
+/// volume from 0 to 100 is refused.
 pub fn parse_save(data: &str) -> Option<Change> {
     match data.split_once(':')? {
         ("window", rect) => parse_window(rect).map(Change::Window),
         ("view", view) => parse_view(view).map(|(key, mode)| Change::View(key, mode)),
+        ("volume", v) => crate::settings::parse_volume(v).map(Change::Volume),
         _ => None,
     }
 }

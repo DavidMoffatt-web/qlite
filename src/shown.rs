@@ -38,6 +38,14 @@ pub enum Pin {
 }
 
 impl ShownFile {
+    /// A volume the user set on the shown media preview since the last call, for the window
+    /// to save. The next file this Preview opens, and a reload, play at it.
+    pub fn take_volume(&mut self) -> Option<u8> {
+        let volume = self.preview.take_volume()?;
+        self.ctx.volume = volume;
+        Some(volume)
+    }
+
     /// Opens `path` for a new Preview. `failed`: the last Viewer died on this file, so show a
     /// card saying so instead of trying it again.
     pub fn open(path: &Path, ctx: OpenContext, failed: bool) -> Self {

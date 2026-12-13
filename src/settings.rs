@@ -228,6 +228,9 @@ image = "fit"   # single pictures; fill scrolls a tall screenshot at window widt
 # Audio and video start playing as soon as the Preview opens; false shows a video's first
 # frame and waits for a click on it.
 autoplay = true
+# How loud audio and video play, 0 to 100 (100 is as loud as Windows plays them). The volume
+# slider in a Preview changes this, so the next file plays as loud as the last one.
+volume = 100
 
 [program]
 # Programs and installers (exe, dll, msi...): work out the file's SHA-256 once the card has
@@ -319,6 +322,8 @@ pub struct Settings {
     pub sandbox: bool,
     /// Whether audio and video start playing as soon as they open.
     pub autoplay: bool,
+    /// How loud audio and video play, 0 to [`MAX_VOLUME`].
+    pub volume: u8,
     /// Whether a program's card works out its SHA-256.
     pub program_hash: bool,
     /// Whether that hash gets a "Look up on VirusTotal" link.
@@ -346,6 +351,7 @@ impl Default for Settings {
             theme: Choice::System,
             sandbox: true,
             autoplay: true,
+            volume: MAX_VOLUME,
             program_hash: false,
             virustotal: false,
             preview_key: Hotkey::default(),
@@ -429,6 +435,7 @@ impl Settings {
             pdfium,
             types: self.types,
             autoplay: self.autoplay,
+            volume: self.volume,
             program_hash: self.program_hash,
             virustotal: self.virustotal,
             ..OpenContext::default()
@@ -553,6 +560,14 @@ fn want_count(v: &str) -> Result<usize, String> {
     parse_count(v).ok_or_else(|| "should be a whole number above 0".to_string())
 }
 
+/// The loudest `[media] volume`: as loud as Windows plays the file.
+pub const MAX_VOLUME: u8 = 100;
+
+/// A volume as the settings file (or a Viewer's save) writes it: 0 to [`MAX_VOLUME`].
+pub fn parse_volume(v: &str) -> Option<u8> {
+    v.bytes().all(|b| b.is_ascii_digit()).then(|| v.parse::<u8>().ok()).flatten().filter(|&n| n <= MAX_VOLUME)
+}
+
 fn quoted(v: &str) -> String {
     format!("\"{v}\"")
 }
@@ -621,6 +636,15 @@ const FIELDS: &[Field] = &[
         },
     },
     flag!("media", "autoplay", autoplay),
+    Field {
+        section: "media",
+        keys: Keys::One("volume"),
+        write: |s, _| s.volume.to_string(),
+        read: |s, _, v| {
+            s.volume = parse_volume(v.trim()).ok_or_else(|| format!("should be a whole number from 0 to {MAX_VOLUME}"))?;
+            Ok(())
+        },
+    },
     flag!("program", "hash", program_hash),
     flag!("program", "virustotal", virustotal),
     Field {
@@ -985,6 +1009,8 @@ pub enum Change {
     View(&'static str, ViewMode),
     /// The theme picked from the tray menu.
     Theme(Choice),
+    /// The volume last set on an audio or video Preview's slider (0 to [`MAX_VOLUME`]).
+    Volume(u8),
 }
 
 impl Change {
@@ -994,6 +1020,7 @@ impl Change {
             Change::Window(rect) => window_edits(rect),
             Change::View(key, mode) => vec![Edit::Set { section: "view", key, value: quoted(mode.name()) }],
             Change::Theme(choice) => vec![Edit::Set { section: "view", key: "theme", value: quoted(choice.name()) }],
+            Change::Volume(v) => vec![Edit::Set { section: "media", key: "volume", value: v.min(MAX_VOLUME).to_string() }],
         }
     }
 

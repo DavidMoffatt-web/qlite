@@ -20,7 +20,7 @@ fn vp() -> Viewport {
 /// A preview of a stand-in file `secs` long, playing, with the opening steps taken.
 fn playing(name: &str, video: bool, secs: u64) -> (SimEngine, Box<dyn Document>) {
     let e = SimEngine::new(secs, video);
-    let mut doc = media::document(Box::new(e.clone()), name.into(), video, None, true, &PORTABLE);
+    let mut doc = media::document(Box::new(e.clone()), name.into(), video, None, true, 100, &PORTABLE);
     settle(&mut doc);
     e.steps();
     (e, doc)
@@ -60,7 +60,7 @@ fn off_windows_a_media_file_gets_a_card_saying_why() {
 #[test]
 fn the_button_plays_and_pauses_and_a_finished_file_starts_again() {
     let (e, mut doc) = playing("song.mp3", false, 60);
-    let b = layout(&vp()).button;
+    let b = layout(&vp(), true).button;
     let (x, y) = (b.x + b.w / 2, b.y + b.h / 2);
     assert!(doc.click(&vp(), &FixedMeasure, x, y).is_some());
     settle(&mut doc);
@@ -78,7 +78,7 @@ fn the_button_plays_and_pauses_and_a_finished_file_starts_again() {
 #[test]
 fn a_click_on_the_bar_seeks_to_that_point() {
     let (e, mut doc) = playing("clip.mp4", true, 100);
-    let t = layout(&vp()).track;
+    let t = layout(&vp(), true).track;
     doc.click(&vp(), &FixedMeasure, t.x + t.w / 4, t.y + 1);
     let steps = e.steps();
     let [Step::Start(Some(at))] = steps[..] else { panic!("{steps:?}") };
@@ -88,7 +88,7 @@ fn a_click_on_the_bar_seeks_to_that_point() {
 #[test]
 fn a_video_opened_without_autoplay_shows_its_first_frame_and_holds() {
     let e = SimEngine::new(10, true);
-    let mut doc = media::document(Box::new(e.clone()), "clip.mp4".into(), true, None, false, &PORTABLE);
+    let mut doc = media::document(Box::new(e.clone()), "clip.mp4".into(), true, None, false, 100, &PORTABLE);
     settle(&mut doc);
     assert_eq!(e.steps(), [Step::Speed(Speed::Still), Step::Start(Some(Duration::ZERO))]);
     assert!(!e.sim.borrow().playing());
@@ -133,10 +133,10 @@ fn other_documents_leave_the_media_keys_to_scrolling() {
 fn a_video_frame_is_fitted_above_the_controls_with_its_shape_kept() {
     let mut e = SimEngine::new(10, true);
     e.frame = Some(Arc::new(Bitmap { alpha: false, width: 160, height: 90, bgrx: vec![0; 160 * 90 * 4] }));
-    let mut doc = media::document(Box::new(e), "clip.mp4".into(), true, None, true, &PORTABLE);
+    let mut doc = media::document(Box::new(e), "clip.mp4".into(), true, None, true, 100, &PORTABLE);
     settle(&mut doc);
     let frame = doc.view(&vp(), &FixedMeasure);
-    let content = layout(&vp()).content;
+    let content = layout(&vp(), true).content;
     let rect = frame
         .items
         .iter()
@@ -157,7 +157,7 @@ fn an_audio_file_shows_its_tags_and_time_and_ticks_only_while_playing() {
     let mut e = SimEngine::new(225, false);
     e.info.title = Some("Blue Train".into());
     e.info.artist = Some("John Coltrane".into());
-    let mut doc = media::document(Box::new(e.clone()), "track01.mp3".into(), false, None, true, &PORTABLE);
+    let mut doc = media::document(Box::new(e.clone()), "track01.mp3".into(), false, None, true, 100, &PORTABLE);
     settle(&mut doc);
     e.sim.borrow_mut().clock = Duration::from_secs(61);
     let text = doc.view(&vp(), &FixedMeasure).texts().join("\n");
@@ -174,7 +174,7 @@ fn an_audio_file_shows_its_tags_and_time_and_ticks_only_while_playing() {
 fn a_preview_looks_again_while_the_player_has_not_answered() {
     let e = SimEngine::new(10, true);
     e.sim.borrow_mut().auto = false;
-    let mut doc = media::document(Box::new(e.clone()), "clip.mp4".into(), true, None, true, &PORTABLE);
+    let mut doc = media::document(Box::new(e.clone()), "clip.mp4".into(), true, None, true, 100, &PORTABLE);
     assert!(doc.repaint_after().is_some(), "the start is waiting for its event");
     e.push(Event::Started);
     settle(&mut doc);
@@ -185,7 +185,7 @@ fn a_preview_looks_again_while_the_player_has_not_answered() {
 fn a_failure_is_shown_in_words() {
     let e = SimEngine::new(10, true);
     e.push(Event::Failed("Windows has no decoder for this file's audio or video".into()));
-    let mut doc = media::document(Box::new(e), "clip.mkv".into(), true, None, true, &PORTABLE);
+    let mut doc = media::document(Box::new(e), "clip.mkv".into(), true, None, true, 100, &PORTABLE);
     let text = doc.view(&vp(), &FixedMeasure).texts().join("\n");
     assert!(text.contains("no decoder"), "{text}");
 }
@@ -326,4 +326,86 @@ fn only_a_player_is_stopped_with_a_time_limit_when_the_viewer_exits() {
     let path = dir.join("notes.txt");
     std::fs::write(&path, b"hello").unwrap();
     assert!(!documents::open(&path, &OpenContext::default()).stop_before_exit());
+}
+
+/// A playing audio preview at `volume`, its opening steps taken.
+fn audio_at(volume: u8) -> (SimEngine, Box<dyn Document>) {
+    let e = SimEngine::new(60, false);
+    let mut doc = media::document(Box::new(e.clone()), "song.mp3".into(), false, None, true, volume, &PORTABLE);
+    settle(&mut doc);
+    (e, doc)
+}
+
+#[test]
+fn a_file_opens_at_the_remembered_volume() {
+    let (e, _doc) = audio_at(40);
+    assert_eq!(e.steps(), [Step::Volume(40), Step::Start(None)]);
+    let (e, _doc) = audio_at(100);
+    assert_eq!(e.steps(), [Step::Start(None)], "full volume is where the player starts");
+}
+
+#[test]
+fn a_click_or_drag_on_the_slider_sets_the_volume_and_is_saved_once() {
+    let (e, mut doc) = audio_at(100);
+    e.steps();
+    let v = layout(&vp(), true).volume;
+    assert!(v.w > 0);
+    let y = v.y + v.h / 2;
+    assert!(doc.click(&vp(), &FixedMeasure, v.x + v.w / 4, y).is_some());
+    settle(&mut doc);
+    let steps = e.steps();
+    let [Step::Volume(n)] = steps[..] else { panic!("{steps:?}") };
+    assert!((23..=27).contains(&n), "{n}");
+    assert!(doc.drag(&vp(), v.x + v.w * 3 / 4, y));
+    assert!(doc.drag(&vp(), v.right() + 50, y), "past the end is full");
+    settle(&mut doc);
+    assert_eq!(e.steps().last(), Some(&Step::Volume(100)));
+    assert_eq!(doc.take_volume(), Some(100), "one save for the whole drag");
+    assert_eq!(doc.take_volume(), None);
+    assert!(doc.drag(&vp(), v.x, y));
+    assert_eq!(doc.take_volume(), Some(0));
+}
+
+#[test]
+fn a_drag_after_a_click_elsewhere_leaves_the_volume_alone() {
+    let (_e, mut doc) = audio_at(80);
+    let b = layout(&vp(), true).button;
+    doc.click(&vp(), &FixedMeasure, b.x + 1, b.y + 1);
+    let v = layout(&vp(), true).volume;
+    assert!(!doc.drag(&vp(), v.x, v.y + 1));
+    assert_eq!(doc.take_volume(), None);
+}
+
+#[test]
+fn the_speaker_mutes_and_turns_the_sound_back_up() {
+    let (e, mut doc) = audio_at(60);
+    e.steps();
+    let s = layout(&vp(), true).speaker;
+    let (x, y) = (s.x + s.w / 2, s.y + s.h / 2);
+    doc.click(&vp(), &FixedMeasure, x, y);
+    settle(&mut doc);
+    assert_eq!(e.steps(), [Step::Volume(0)]);
+    assert_eq!(doc.take_volume(), Some(0));
+    doc.click(&vp(), &FixedMeasure, x, y);
+    settle(&mut doc);
+    assert_eq!(e.steps(), [Step::Volume(60)]);
+    assert_eq!(doc.take_volume(), Some(60));
+}
+
+#[test]
+fn a_file_with_no_sound_or_a_narrow_window_has_no_slider() {
+    let l = layout(&vp(), false);
+    assert_eq!((l.speaker.w, l.volume.w), (0, 0));
+    assert_eq!(l.track.right(), layout(&vp(), true).time.x - 12, "the bar takes the room");
+    let narrow = layout(&Viewport::new(300, 200), true);
+    assert_eq!(narrow.volume.w, 0);
+    assert!(layout(&vp(), true).track.right() <= layout(&vp(), true).speaker.x);
+}
+
+#[test]
+fn the_slider_is_cubed_so_equal_steps_sound_equal() {
+    assert_eq!(media::gain(100), 1.0);
+    assert_eq!(media::gain(0), 0.0);
+    assert!((media::gain(50) - 0.125).abs() < 1e-6);
+    assert_eq!(media::gain(200), 1.0);
 }
