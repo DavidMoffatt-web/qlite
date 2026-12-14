@@ -37,7 +37,6 @@ mod watch;
 mod wic;
 
 use std::{
-    fs::OpenOptions,
     io::Write,
     path::{Path, PathBuf},
     sync::{
@@ -69,7 +68,12 @@ pub fn run(role: Role) {
         instance::remote(remote);
         return;
     }
-    let job = if matches!(role, Role::Viewer(_)) { cap_memory(qlite::handover::VIEWER_MEMORY_CAP) } else { None };
+    let job = if matches!(role, Role::Viewer(_)) {
+        VIEWER.store(true, Ordering::Relaxed);
+        cap_memory(qlite::handover::VIEWER_MEMORY_CAP)
+    } else {
+        None
+    };
     // A photo decoder only decodes: no settings, DPI or debug log of its own.
     if let Role::DecodePhoto(input) = &role {
         sandbox::decoder();
@@ -115,7 +119,9 @@ pub fn run(role: Role) {
     }
     // Windowless exe + panic=abort would otherwise die silently: log panics (see `log_path`).
     std::panic::set_hook(Box::new(|info| {
-        let _ = std::fs::write(log_path("qlite-error.log"), format!("{info}\n"));
+        if let Ok(mut f) = trust::open_checked(&own_path("qlite-error.log"), trust::How::Replace, trust::Whose::Anyone) {
+            let _ = writeln!(f, "{info}");
+        }
         debug::emit(|| Event::Panic { message: info });
     }));
     match role {
@@ -157,7 +163,8 @@ pub fn set_trace(on: bool) {
     TRACE_ON.store(on, Ordering::Relaxed);
 }
 
-/// Appends "<ms> <msg>" to qlite-trace.log in the log folder (only with --bench/--trace),
+/// Appends "<ms> <msg>" to qlite-trace.log in this process's folder (see [`own_path`]; only
+/// with --bench/--trace),
 /// and a `trace` record to the debug log in debug mode.
 pub fn trace(msg: &str) {
     debug::emit(|| Event::Trace { step: msg });
@@ -165,7 +172,7 @@ pub fn trace(msg: &str) {
         return;
     }
     let ms = start_time().elapsed().as_secs_f64() * 1000.0;
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path("qlite-trace.log")) {
+    if let Ok(mut f) = trust::open_checked(&own_path("qlite-trace.log"), trust::How::Append, trust::Whose::Anyone) {
         let _ = writeln!(f, "{ms:8.1} {msg}");
     }
 }
@@ -195,8 +202,10 @@ pub fn locked_keys() -> Vec<(&'static str, &'static str)> {
     LOCKED.lock().map(|l| l.clone()).unwrap_or_default()
 }
 
-/// Where the trace log, error log and bench CSV go: `%LOCALAPPDATA%\qlite` (created if
-/// needed), or next to the exe if there is no such folder.
+/// Where the debug log, and the Helper's and settings window's own logs, go:
+/// `%LOCALAPPDATA%\qlite` (created if needed), or next to the exe if there is no such folder.
+/// A folder at the user's normal level: a sandboxed Viewer can't write in it (it appends to
+/// the debug log through a handle it is given, see `debug`).
 pub fn log_path(file: &str) -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| match qlite::settings::log_dir() {
@@ -204,6 +213,55 @@ pub fn log_path(file: &str) -> PathBuf {
         _ => exe_dir(),
     })
     .join(file)
+}
+
+/// Set at start in a Viewer: its files go to [`low_dir`].
+static VIEWER: AtomicBool = AtomicBool::new(false);
+
+/// Where this process writes its trace log, error log and bench CSVs: a Viewer in
+/// [`low_dir`] (sandboxed or not, so they are always in one place), anyone else in
+/// [`log_path`]'s folder.
+pub fn own_path(file: &str) -> PathBuf {
+    if !VIEWER.load(Ordering::Relaxed) {
+        return log_path(file);
+    }
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| match low_dir() {
+        Some(dir) if std::fs::create_dir_all(&dir).is_ok() => dir,
+        _ => log_path(""),
+    })
+    .join(file)
+}
+
+/// `AppData\LocalLow\qlite`: the one folder a Viewer writes in (its logs, bench CSVs and
+/// `tmp`, where an email's attachments are copied to be previewed). Windows labels LocalLow
+/// Low itself, so a sandboxed Viewer may write there and qlite never labels anything.
+/// LocalLow sits beside `%LOCALAPPDATA%` in every profile; only if it isn't there is the
+/// shell asked (which costs a DLL load a Viewer otherwise doesn't need).
+pub fn low_dir() -> Option<PathBuf> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let beside = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|d| d.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Local")))
+            .and_then(|d| d.parent().map(|p| p.join("LocalLow")))
+            .filter(|d| d.is_dir());
+        beside.or_else(known_low_folder).map(|d| d.join("qlite"))
+    })
+    .clone()
+}
+
+fn known_low_folder() -> Option<PathBuf> {
+    use windows::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_LocalAppDataLow, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+    };
+    unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_LocalAppDataLow, KF_FLAG_DEFAULT, None).ok()?;
+        let out = path.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(path.0 as *const _));
+        out
+    }
 }
 
 pub fn exe_dir() -> PathBuf {

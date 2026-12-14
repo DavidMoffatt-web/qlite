@@ -141,6 +141,10 @@ pub enum Event<'a> {
     /// A Viewer or photo decoder locked itself down. `steps` names each step and how it
     /// went ("ok", or the error), `us` is the time all of them took.
     Sandbox { steps: &'a str, us: u64 },
+    /// The Helper put the log folder, which older versions labelled Low, back to the user's
+    /// normal level: `restored` items relabelled, `skipped` links (or items that wouldn't
+    /// open) left as they were, `us` the time it took.
+    FolderRestored { restored: u32, skipped: u32, us: u64 },
     ViewerSpawn { viewer_pid: u32, file: &'a Path, failed: bool, spawn_ms: f64 },
     ViewerSpawnError { error: &'a dyn Display },
     /// The path was handed to the open Preview instead of starting a Viewer.
@@ -229,6 +233,7 @@ impl Event<'_> {
             Event::ViewerStuck { .. } => "viewer_stuck",
             Event::Retired => "retired",
             Event::Sandbox { .. } => "sandbox",
+            Event::FolderRestored { .. } => "folder_restored",
             Event::ViewerSpawn { .. } => "viewer_spawn",
             Event::ViewerSpawnError { .. } => "viewer_spawn_error",
             Event::Handover { .. } => "handover",
@@ -399,6 +404,9 @@ impl Event<'_> {
             }
             Event::Sandbox { steps, us } => {
                 w.str("steps", steps).int("us", us as i64);
+            }
+            Event::FolderRestored { restored, skipped, us } => {
+                w.int("restored", restored.into()).int("skipped", skipped.into()).int("us", us as i64);
             }
             Event::ViewerSpawn { viewer_pid, file, failed, spawn_ms } => {
                 w.int("viewer_pid", viewer_pid.into())

@@ -99,8 +99,9 @@ const REPLACERS: [(&str, &str); 4] = [
     ("src/settings.rs", "rename+write"),
     // Sets qlite's own `qlite-debug.log` aside as `qlite-debug.old.log` past 10 MB.
     ("src/win/debug.rs", "rename"),
-    // Writes `qlite-error.log` in qlite's own log folder.
-    ("src/win/mod.rs", "write"),
+    // `open_checked`'s Replace cuts a file short only once the open file has passed the checks
+    // (not a link, not a hard link); used for `qlite-error.log` in qlite's own log folder.
+    ("src/win/trust.rs", "write"),
 ];
 
 #[test]
@@ -110,7 +111,7 @@ fn the_app_replaces_only_files_it_owns() {
     for (path, text) in &files {
         let uses = |what: &str| match what {
             "rename" => text.contains("rename("),
-            _ => text.contains("fs::write(") || text.contains("File::create("),
+            _ => text.contains("fs::write(") || text.contains("File::create(") || text.contains("set_len(0)"),
         };
         let allowed = REPLACERS.iter().find(|(p, _)| p == path).map_or("", |(_, kinds)| *kinds);
         assert!(!uses("rename") || allowed.contains("rename"), "{path} renames over a path: add it to REPLACERS only if it can't replace a file that isn't qlite's");
@@ -120,6 +121,6 @@ fn the_app_replaces_only_files_it_owns() {
     for (path, kinds) in REPLACERS {
         let text = &files.iter().find(|(p, _)| p == path).unwrap_or_else(|| panic!("{path} is gone")).1;
         assert!(!kinds.contains("rename") || text.contains("rename("), "{path} no longer renames");
-        assert!(!kinds.contains("write") || text.contains("fs::write(") || text.contains("File::create("), "{path} no longer writes");
+        assert!(!kinds.contains("write") || text.contains("fs::write(") || text.contains("File::create(") || text.contains("set_len(0)"), "{path} no longer writes");
     }
 }

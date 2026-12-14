@@ -11,7 +11,6 @@
 
 use std::{
     cell::RefCell,
-    fs::OpenOptions,
     io::Write,
     path::Path,
     time::Instant,
@@ -46,7 +45,7 @@ use windows::{
 };
 
 use super::{
-    debug, instance as win_instance, log_path,
+    debug, instance as win_instance,
     paint::Gdi,
     placement,
     theme as win_theme, set_trace, start_time, trace,
@@ -1384,7 +1383,7 @@ fn report_scroll(title: &str, t: qlite::bench::ScrollTimes) {
         private_mb: m.private as f64 / 1_048_576.0,
     }
     .csv_row();
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path("qlite-bench-scroll.csv")) {
+    if let Ok(mut f) = super::trust::open_checked(&super::own_path("qlite-bench-scroll.csv"), super::trust::How::Append, super::trust::Whose::Anyone) {
         let _ = f.write_all(line.as_bytes());
     }
 }
@@ -1399,7 +1398,7 @@ fn report(title: &str, ttfp_ms: f64) {
         private_mb: private as f64 / 1_048_576.0,
     }
     .csv_row();
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path("qlite-bench.csv")) {
+    if let Ok(mut f) = super::trust::open_checked(&super::own_path("qlite-bench.csv"), super::trust::How::Append, super::trust::Whose::Anyone) {
         let _ = f.write_all(line.as_bytes());
     }
 }

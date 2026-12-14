@@ -863,10 +863,9 @@ pub fn log_line(e: &LogEntry) -> String {
     format!("{}\t{}\t{}\t{} -> {}\t{}\t{}", utc(e.time), clean(e.user), clean(e.action), clean(e.from), clean(e.to), clean(e.source), clean(e.result))
 }
 
-/// Adds `line` to the log at `path`, creating the file if need be (not its folder). Only ever
-/// appends.
-pub fn append_log(path: &Path, line: &str) -> std::io::Result<()> {
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+/// Adds `line` to the log `file`, opened for appending (on Windows through a handle that was
+/// checked first, see `win::trust::open_checked`), in one write.
+pub fn append_log(file: &mut impl Write, line: &str) -> std::io::Result<()> {
     file.write_all(format!("{line}\n").as_bytes())
 }
 

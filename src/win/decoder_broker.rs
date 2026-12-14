@@ -150,7 +150,7 @@ unsafe fn serve(r: &qlite::handover::DecoderRequest) -> Option<isize> {
             None => args.push(OsStr::new("--decode-photo-stdin")),
         }
         let started = exe.ok_or_else(String::new).and_then(|exe| {
-            super::low_spawn::start(&exe, &args, &[(super::sandbox::DECODER_ENV, OsStr::new("1"))], Some((input, output)), true)
+            super::low_spawn::start(&exe, &args, &[(super::sandbox::DECODER_ENV, OsStr::new("1"))], Some((input, output)), None, true)
         });
         let _ = CloseHandle(input);
         let _ = CloseHandle(output);

@@ -18,8 +18,8 @@ $BudgetHelperPrivateMB = 5
 
 $here  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $exe   = Join-Path $here "qlite.exe"
-# The Viewer writes its bench rows and trace to the per-user log folder.
-$logs  = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "qlite" } else { $here }
+# The Viewer writes its bench rows and trace to AppData\LocalLow\qlite (beside %LOCALAPPDATA%).
+$logs  = if ($env:LOCALAPPDATA) { Join-Path (Split-Path -Parent $env:LOCALAPPDATA) "LocalLow\qlite" } else { $here }
 $csv   = Join-Path $logs "qlite-bench.csv"
 $trace = Join-Path $logs "qlite-trace.log"
 $scrollCsv = Join-Path $logs "qlite-bench-scroll.csv"

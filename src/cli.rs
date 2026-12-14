@@ -72,7 +72,7 @@ pub struct AdminUpdate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewerArgs {
     pub file: PathBuf,
-    /// Render the first view, append timings to qlite-bench.csv (in %LOCALAPPDATA%\qlite), exit.
+    /// Render the first view, append timings to qlite-bench.csv (in AppData\LocalLow\qlite), exit.
     pub bench: bool,
     /// After the `bench` row, time End and Page Up through the document and append them to
     /// qlite-bench-scroll.csv (see `qlite::bench::scroll_script`). Implies `bench`.

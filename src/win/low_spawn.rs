@@ -124,9 +124,17 @@ fn environment(set: &[(&str, &OsStr)]) -> Vec<u16> {
 }
 
 /// Starts `exe args` at low integrity. With `std`, the child's standard input and output are
-/// those handles (inheritable ones of this process) and nothing else is inherited; without,
+/// those handles; `extra` is one more handle it gets (the debug log, see `debug`). Both are
+/// inheritable handles of this process, and nothing else is inherited; without either,
 /// nothing is.
-pub fn start(exe: &Path, args: &[&OsStr], set: &[(&str, &OsStr)], std: Option<(HANDLE, HANDLE)>, no_window: bool) -> Result<Started, String> {
+pub fn start(
+    exe: &Path,
+    args: &[&OsStr],
+    set: &[(&str, &OsStr)],
+    std: Option<(HANDLE, HANDLE)>,
+    extra: Option<HANDLE>,
+    no_window: bool,
+) -> Result<Started, String> {
     let token = low_token()?;
     let mut line = Vec::new();
     push_arg(&mut line, exe.as_os_str());
@@ -140,21 +148,32 @@ pub fn start(exe: &Path, args: &[&OsStr], set: &[(&str, &OsStr)], std: Option<(H
     if no_window {
         flags |= CREATE_NO_WINDOW;
     }
-    unsafe { create(token, &app, &mut line, &env, flags, std) }
+    unsafe { create(token, &app, &mut line, &env, flags, std, extra) }
 }
 
-unsafe fn create(token: HANDLE, app: &[u16], line: &mut [u16], env: &[u16], mut flags: PROCESS_CREATION_FLAGS, std: Option<(HANDLE, HANDLE)>) -> Result<Started, String> {
+unsafe fn create(
+    token: HANDLE,
+    app: &[u16],
+    line: &mut [u16],
+    env: &[u16],
+    mut flags: PROCESS_CREATION_FLAGS,
+    std: Option<(HANDLE, HANDLE)>,
+    extra: Option<HANDLE>,
+) -> Result<Started, String> {
     let mut si = STARTUPINFOEXW::default();
     si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-    // The attribute list, only to say which handles the child inherits.
-    let mut list_buf: Vec<u8> = Vec::new();
-    let handles: [HANDLE; 2];
-    let inherit = std.is_some();
+    let mut handles: Vec<HANDLE> = Vec::with_capacity(3);
     if let Some((input, output)) = std {
-        handles = [input, output];
+        handles.extend([input, output]);
         si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
         si.StartupInfo.hStdInput = input;
         si.StartupInfo.hStdOutput = output;
+    }
+    handles.extend(extra);
+    // The attribute list, only to say which handles the child inherits.
+    let mut list_buf: Vec<u8> = Vec::new();
+    let inherit = !handles.is_empty();
+    if inherit {
         let mut size = 0usize;
         let _ = InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST(std::ptr::null_mut()), 1, 0, &mut size);
         list_buf = vec![0u8; size];
@@ -166,7 +185,7 @@ unsafe fn create(token: HANDLE, app: &[u16], line: &mut [u16], env: &[u16], mut 
             0,
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
             Some(handles.as_ptr().cast::<c_void>()),
-            std::mem::size_of_val(&handles),
+            std::mem::size_of_val(handles.as_slice()),
             None,
             None,
         ) {

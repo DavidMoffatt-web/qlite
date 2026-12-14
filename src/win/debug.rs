@@ -6,11 +6,15 @@
 //! atomic load and a branch: the closure never runs, so nothing is formatted or allocated.
 //!
 //! Lines are written straight to the file (one small append each, no buffer), so nothing is
-//! lost when the process exits or dies; the Helper and its Viewers share the file.
+//! lost when the process exits or dies; the Helper and its Viewers share the file. The log is
+//! in a folder a sandboxed Viewer can't write in, so the Helper hands each Viewer it starts
+//! at low integrity a handle that may only add to the end of the log ([`for_viewer`]); a
+//! Viewer that lowers itself opens the log before it does.
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::Write,
+    os::windows::io::{AsRawHandle, FromRawHandle},
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex, OnceLock,
@@ -20,7 +24,8 @@ use std::{
 
 use qlite::debug::{Event, Metrics, Stamp, LOG_FILE};
 use windows::Win32::{
-    Foundation::FILETIME,
+    Foundation::{DuplicateHandle, DUPLICATE_HANDLE_OPTIONS, FILETIME, HANDLE},
+    Storage::FileSystem::{GetFileType, FILE_APPEND_DATA, FILE_TYPE_DISK, SYNCHRONIZE},
     System::{
         ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX},
         RemoteDesktop::ProcessIdToSessionId,
@@ -42,17 +47,27 @@ static FILE: Mutex<Option<File>> = Mutex::new(None);
 /// that matter on a Shared host.
 pub fn init(role: &'static str, on: bool) {
     let _ = ROLE.set(role);
+    // Taken (and closed, if debug mode is off) whatever happens next.
+    let given = given_handle();
     if !on {
         return;
     }
-    // Debug mode can be on for good (an experimental file manager support turns it on), so
-    // the log is kept small: past 10 MB it becomes qlite-debug.old.log and a new one starts.
-    let path = super::log_path(LOG_FILE);
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
-        let _ = std::fs::rename(&path, path.with_extension("old.log"));
-    }
-    let file = OpenOptions::new().create(true).append(true).open(&path);
-    let Ok(file) = file else { return };
+    let file = match given {
+        Some(file) => file,
+        None => {
+            // Debug mode can be on for good (an experimental file manager support turns it
+            // on), so the log is kept small: past 10 MB it becomes qlite-debug.old.log and a
+            // new one starts.
+            let path = super::log_path(LOG_FILE);
+            if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
+                let _ = std::fs::rename(&path, path.with_extension("old.log"));
+            }
+            match super::trust::open_checked(&path, super::trust::How::Append, super::trust::Whose::Anyone) {
+                Ok(file) => file,
+                Err(_) => return,
+            }
+        }
+    };
     *FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
     if role == "helper" {
         start_later_writer();
@@ -73,6 +88,42 @@ pub fn init(role: &'static str, on: bool) {
         monitors: unsafe { GetSystemMetrics(SM_CMONITORS) },
         exe: &exe,
     });
+}
+
+/// The variable that tells a Viewer the Helper started at low integrity which handle it was
+/// given for the log.
+const HANDLE_ENV: &str = "QLITE_DEBUG_LOG";
+
+/// For a Viewer the Helper is about to start at low integrity, in debug mode: an inheritable
+/// copy of the log's handle that may only add to the end, and the variable that names it. The
+/// caller closes the handle once the Viewer is started. Done per start (microseconds), so the
+/// Helper holds no inheritable handle any other program it starts could pick up.
+pub fn for_viewer() -> Option<(HANDLE, (&'static str, String))> {
+    if !on() {
+        return None;
+    }
+    let guard = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let file = guard.as_ref()?;
+    let mut copy = HANDLE::default();
+    unsafe {
+        let me = GetCurrentProcess();
+        let access = FILE_APPEND_DATA.0 | SYNCHRONIZE.0;
+        DuplicateHandle(me, HANDLE(file.as_raw_handle()), me, &mut copy, access, true, DUPLICATE_HANDLE_OPTIONS(0)).ok()?;
+    }
+    Some((copy, (HANDLE_ENV, (copy.0 as usize).to_string())))
+}
+
+/// The log handle the Helper gave this Viewer, if any (see [`for_viewer`]). Only a file on a
+/// disk is taken; the variable is cleared so no process this one starts sees it.
+fn given_handle() -> Option<File> {
+    let value = std::env::var(HANDLE_ENV).ok()?;
+    std::env::remove_var(HANDLE_ENV);
+    let raw = value.parse::<usize>().ok().filter(|&h| h != 0)?;
+    let handle = HANDLE(raw as *mut _);
+    if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
+        return None;
+    }
+    Some(unsafe { File::from_raw_handle(handle.0) })
 }
 
 /// Turns debug mode on or off in a running Helper (the settings window saved). Turning it on
