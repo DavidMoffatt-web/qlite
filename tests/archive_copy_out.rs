@@ -28,7 +28,7 @@ fn stand_in(staging: &Path, _items: usize, done: Box<dyn FnOnce(CopyOutcome) + S
     let dests = DEST.lock().unwrap().clone();
     let dest = dests.iter().map(|(_, d)| d).find(|d| d.join(".mine").exists() && marker_matches(staging, d));
     match dest {
-        Some(d) => match copy_out::copy_into(staging, d, None) {
+        Some(d) => match copy_out::copy_into(staging, d, None, copy_out::open_portable) {
             Ok(c) => done(CopyOutcome::Done(c.message(d))),
             Err(e) => done(CopyOutcome::Failed(e)),
         },
@@ -162,7 +162,7 @@ fn the_copy_never_replaces_and_numbers_before_the_extension() {
     let out = dir.join("out");
     std::fs::create_dir(&out).unwrap();
     std::fs::write(out.join("a.txt"), b"old").unwrap();
-    let c = copy_out::copy_into(&staging, &out, None).unwrap();
+    let c = copy_out::copy_into(&staging, &out, None, copy_out::open_portable).unwrap();
     assert_eq!(c, copy_out::Copied { files: 2, bytes: 4 });
     assert_eq!(std::fs::read(out.join("a.txt")).unwrap(), b"old");
     assert_eq!(std::fs::read(out.join("a (2).txt")).unwrap(), b"new");
@@ -182,7 +182,7 @@ fn links_in_the_staging_folder_are_never_followed() {
     std::os::unix::fs::symlink(secret.join("s.txt"), staging.join("top-link.txt")).unwrap();
     let out = dir.join("out");
     std::fs::create_dir(&out).unwrap();
-    copy_out::copy_into(&staging, &out, None).unwrap();
+    copy_out::copy_into(&staging, &out, None, copy_out::open_portable).unwrap();
     assert!(!out.join("d").join("link").exists());
     assert!(!out.join("top-link.txt").exists());
 }
@@ -272,7 +272,7 @@ fn every_copied_file_gets_the_mark_and_folders_do_not() {
     std::fs::write(staging.join("d").join("e").join("doc.docx"), b"PK").unwrap();
     let out = dir.join("out");
     std::fs::create_dir(&out).unwrap();
-    let c = copy_out::copy_into(&staging, &out, Some(DOWNLOADED)).unwrap();
+    let c = copy_out::copy_into(&staging, &out, Some(DOWNLOADED), copy_out::open_portable).unwrap();
     assert_eq!(c, copy_out::Copied { files: 2, bytes: 4 });
     assert_eq!(std::fs::read_to_string(stream(&out.join("setup.exe"))).unwrap(), DOWNLOADED);
     assert_eq!(std::fs::read_to_string(stream(&out.join("d").join("e").join("doc.docx"))).unwrap(), DOWNLOADED);
@@ -280,6 +280,51 @@ fn every_copied_file_gets_the_mark_and_folders_do_not() {
     // No mark asked for, none written.
     let out2 = dir.join("out2");
     std::fs::create_dir(&out2).unwrap();
-    copy_out::copy_into(&staging, &out2, None).unwrap();
+    copy_out::copy_into(&staging, &out2, None, copy_out::open_portable).unwrap();
     assert!(!stream(&out2.join("setup.exe")).exists());
+}
+
+#[test]
+fn a_staging_folder_names_the_preview_it_belongs_to() {
+    let dir = TempDir::new("copy-pid");
+    let root = dir.join("tmp");
+    let good = root.join("qlite-archive-4321-7").join("out-2");
+    std::fs::create_dir_all(&good).unwrap();
+    let roots = vec![root.clone()];
+    assert_eq!(copy_out::staging_pid(&good, &roots), Some(4321));
+    let elsewhere = dir.join("x").join("qlite-archive-4321-7").join("out-2");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    assert_eq!(copy_out::staging_pid(&elsewhere, &roots), None);
+    let unnamed = root.join("qlite-archive-x-7").join("out-2");
+    std::fs::create_dir_all(&unnamed).unwrap();
+    assert_eq!(copy_out::staging_pid(&unnamed, &roots), None);
+}
+
+/// Skips whatever is named "skip-me", as the Windows opener skips a link found on the open
+/// handle.
+fn skipping_open(p: &Path) -> std::io::Result<copy_out::Opened> {
+    if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("skip-me")) {
+        return Ok(copy_out::Opened::Skip);
+    }
+    copy_out::open_portable(p)
+}
+
+#[test]
+fn what_the_opener_refuses_is_not_copied_and_what_it_opens_is_read_through_its_handle() {
+    let dir = TempDir::new("copy-open");
+    let staging = dir.join("staging");
+    std::fs::create_dir_all(staging.join("d").join("skip-me-dir")).unwrap();
+    std::fs::write(staging.join("keep.txt"), b"k").unwrap();
+    std::fs::write(staging.join("skip-me.txt"), b"s").unwrap();
+    std::fs::write(staging.join("d").join("skip-me.bin"), b"s").unwrap();
+    std::fs::write(staging.join("d").join("skip-me-dir").join("in.txt"), b"s").unwrap();
+    std::fs::write(staging.join("d").join("ok.txt"), b"ok").unwrap();
+    let out = dir.join("out");
+    std::fs::create_dir(&out).unwrap();
+    let c = copy_out::copy_into(&staging, &out, None, skipping_open).unwrap();
+    assert_eq!(c, copy_out::Copied { files: 2, bytes: 3 });
+    assert!(out.join("keep.txt").exists() && out.join("d").join("ok.txt").exists());
+    assert!(!out.join("skip-me.txt").exists());
+    assert!(!out.join("d").join("skip-me.bin").exists());
+    assert!(!out.join("d").join("skip-me-dir").exists());
 }

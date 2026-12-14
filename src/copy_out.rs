@@ -4,7 +4,8 @@
 //! outside its temporary folder, so the Helper does that copy ([`crate::handover::COPY_OUT`]).
 //!
 //! The copy reads only plain files and folders under the staging folder (never a link out
-//! of it), and never replaces anything: a name that is taken gets " (2)", " (3)"... The
+//! of it, each checked on the open handle it is then read through: [`Open`]), and never
+//! replaces anything: a name that is taken gets " (2)", " (3)"... The
 //! Helper never opens the archive itself; whatever a damaged or hostile archive does, it does
 //! to the sandboxed Preview.
 //!
@@ -135,29 +136,75 @@ fn write_mark(file: &Path, mark: &str) {
     }
 }
 
+/// What [`Open`] found at a path.
+pub enum Opened {
+    /// A plain file, open for reading.
+    File(File),
+    /// A plain folder, held open while its contents are copied.
+    Dir(File),
+    /// A link, a junction, a second name of a file (hard link) or anything else: not copied.
+    Skip,
+}
+
+/// Opens what is at a path without following a link at its last step, and says what it
+/// opened, from the open handle. On Windows the handle is also held without letting anyone
+/// rename or delete it (`win::copy_out::open_plain`), so a folder being copied stays the
+/// folder that was checked, and so does every folder above it.
+pub type Open = fn(&Path) -> io::Result<Opened>;
+
+/// [`Open`] by looking first (`symlink_metadata`), then opening: for tests and platforms
+/// where nobody else can write the staging folder.
+pub fn open_portable(path: &Path) -> io::Result<Opened> {
+    let meta = fs::symlink_metadata(path)?;
+    Ok(if meta.is_dir() {
+        Opened::Dir(open_dir(path)?)
+    } else if meta.is_file() {
+        Opened::File(File::open(path)?)
+    } else {
+        Opened::Skip
+    })
+}
+
+/// Opens a folder for [`Opened::Dir`]: Windows opens a folder only with backup semantics.
+fn open_dir(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        File::options().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)
+    }
+    #[cfg(not(windows))]
+    File::open(path)
+}
+
 /// Copies everything in `staging` into `dest`, each top-level file or folder under a name
 /// not taken there yet. Each file copied gets `mark` (see [`mark_for`]), if there is one.
-pub fn copy_into(staging: &Path, dest: &Path, mark: Option<&str>) -> Result<Copied, String> {
+/// Everything read is opened with `open`, and only plain files and folders are copied.
+pub fn copy_into(staging: &Path, dest: &Path, mark: Option<&str>, open: Open) -> Result<Copied, String> {
     let mut done = Copied::default();
     let mut items = 0;
     let mut children: Vec<_> = fs::read_dir(staging).map_err(|e| format!("Couldn't read the unpacked files: {e}"))?.flatten().collect();
     children.sort_by_key(|c| c.file_name());
     for child in children {
         let name = child.file_name();
-        let meta = fs::symlink_metadata(child.path()).map_err(|e| e.to_string())?;
-        if meta.is_dir() {
-            let made = make_unique(dest, &name.to_string_lossy(), |p| fs::create_dir(p))?;
-            copy_dir(&child.path(), &made, 1, &mut done, &mut items, mark)?;
-        } else if meta.is_file() {
-            let (made, f) = make_unique_file(dest, &name.to_string_lossy())?;
-            copy_file(&child.path(), f, &made, &mut done, mark)?;
+        match open(&child.path()).map_err(|e| e.to_string())? {
+            Opened::Dir(held) => {
+                let made = make_unique(dest, &name.to_string_lossy(), |p| fs::create_dir(p))?;
+                copy_dir(&child.path(), &made, 1, &mut done, &mut items, mark, open)?;
+                drop(held);
+            }
+            Opened::File(src) => {
+                let (made, f) = make_unique_file(dest, &name.to_string_lossy())?;
+                copy_file(src, f, &made, &mut done, mark)?;
+            }
+            Opened::Skip => {}
         }
     }
     Ok(done)
 }
 
 /// Copies the contents of `from` into the new, empty folder `to`.
-fn copy_dir(from: &Path, to: &Path, depth: usize, done: &mut Copied, items: &mut usize, mark: Option<&str>) -> Result<(), String> {
+fn copy_dir(from: &Path, to: &Path, depth: usize, done: &mut Copied, items: &mut usize, mark: Option<&str>, open: Open) -> Result<(), String> {
     if depth > MAX_DEPTH {
         return Err("The folders go too deep to copy".to_string());
     }
@@ -166,27 +213,30 @@ fn copy_dir(from: &Path, to: &Path, depth: usize, done: &mut Copied, items: &mut
         if *items > MAX_ITEMS {
             return Err(format!("More than {MAX_ITEMS} files and folders: stopped"));
         }
-        // symlink_metadata: a link (or junction) is neither a file nor a folder here, and is
-        // never followed.
-        let meta = fs::symlink_metadata(child.path()).map_err(|e| e.to_string())?;
+        // A link (or junction) is neither a file nor a folder here, and is never followed.
         let target = to.join(child.file_name());
-        if meta.is_dir() {
-            fs::create_dir(&target).map_err(|e| format!("Couldn't make {}: {e}", target.display()))?;
-            copy_dir(&child.path(), &target, depth + 1, done, items, mark)?;
-        } else if meta.is_file() {
-            let f = File::options().write(true).create_new(true).open(&target).map_err(|e| format!("Couldn't write {}: {e}", target.display()))?;
-            copy_file(&child.path(), f, &target, done, mark)?;
+        match open(&child.path()).map_err(|e| e.to_string())? {
+            Opened::Dir(held) => {
+                fs::create_dir(&target).map_err(|e| format!("Couldn't make {}: {e}", target.display()))?;
+                copy_dir(&child.path(), &target, depth + 1, done, items, mark, open)?;
+                drop(held);
+            }
+            Opened::File(src) => {
+                let f = File::options().write(true).create_new(true).open(&target).map_err(|e| format!("Couldn't write {}: {e}", target.display()))?;
+                copy_file(src, f, &target, done, mark)?;
+            }
+            Opened::Skip => {}
         }
     }
     Ok(())
 }
 
-fn copy_file(from: &Path, mut to: File, name: &Path, done: &mut Copied, mark: Option<&str>) -> Result<(), String> {
+/// Copies the open file `src` into the new file `to` (named `name`).
+fn copy_file(mut src: File, mut to: File, name: &Path, done: &mut Copied, mark: Option<&str>) -> Result<(), String> {
     // Marked before any byte is written, so the file is never there unmarked once filled.
     if let Some(m) = mark {
         write_mark(name, m);
     }
-    let mut src = File::open(from).map_err(|e| e.to_string())?;
     let n = io::copy(&mut src, &mut to).map_err(|e| format!("Couldn't write {}: {e}", name.display()))?;
     done.files += 1;
     done.bytes += n;
@@ -231,11 +281,18 @@ pub fn numbered(name: &str, n: usize) -> String {
 /// for one of `roots` (the temporary folders a Preview uses). The Helper copies from nowhere
 /// else. The path is checked as Windows resolves it, so a link can't point it elsewhere.
 pub fn is_staging(staging: &Path, roots: &[PathBuf]) -> bool {
-    let Ok(real) = fs::canonicalize(staging) else { return false };
+    staging_pid(staging, roots).is_some()
+}
+
+/// The Preview process a staging folder belongs to (the `<pid>` in its name), if it is one
+/// ([`is_staging`]). The Helper copies only from the staging folder of the Preview that asks.
+pub fn staging_pid(staging: &Path, roots: &[PathBuf]) -> Option<u32> {
+    let real = fs::canonicalize(staging).ok()?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let out = real.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("out-"));
     let archive = real.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("qlite-archive-"));
-    let named = out.is_some_and(digits) && archive.and_then(|a| a.split_once('-')).is_some_and(|(a, b)| digits(a) && digits(b));
+    let pid = archive.and_then(|a| a.split_once('-')).filter(|(a, b)| digits(a) && digits(b)).and_then(|(a, _)| a.parse().ok());
+    let named = out.is_some_and(digits) && pid.is_some();
     let root = real.parent().and_then(Path::parent);
-    named && root.is_some_and(|root| roots.iter().any(|r| fs::canonicalize(r).ok().as_deref() == Some(root)))
+    (named && root.is_some_and(|root| roots.iter().any(|r| fs::canonicalize(r).ok().as_deref() == Some(root)))).then_some(pid?)
 }

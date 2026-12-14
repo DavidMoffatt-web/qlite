@@ -24,6 +24,10 @@
 //!   qlite.exe <path> --failed     a Viewer showing a File card: the last Viewer died on <path>
 //!   qlite.exe --decode-photo <path>   a Viewer's short-lived photo decoder (see `qlite::photo_pipe`)
 //!   qlite.exe --decode-photo-stdin    the same for a photo the Viewer sends on stdin
+//!   qlite.exe --copy-out <window> <items> -- <staging> <reply> [archive...]   the Helper's
+//!                                 short-lived "Copy to..." process: the folder dialog and the
+//!                                 copy, then it exits, so the shell dialog's memory goes with it
+//!                                 (see `copy_out_args`)
 //!   --debug (either role)         log every event and metric to qlite-debug.log (see `qlite::debug`)
 
 use std::ffi::OsString;
@@ -44,6 +48,9 @@ pub enum Role {
     Remote(Remote),
     /// The administrator's update window: the same update as `--admin-update`, with buttons.
     AdminWindow,
+    /// The Helper's short-lived "Copy to..." process: asks for a folder over a Preview and
+    /// copies its staging folder there, then exits.
+    CopyOut(CopyOutArgs),
     /// The settings window: edits the settings file, then asks the Helper to read it again.
     Settings {
         /// `--updated-from <version>`: the window of an update opens on the About tab.
@@ -61,6 +68,30 @@ pub enum Remote {
     Close,
     /// `--switch` with no path: nothing to do.
     Nothing,
+}
+
+/// What the Helper hands its "Copy to..." process ([`copy_out_args`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopyOutArgs {
+    /// The Preview window that asked: owns the dialog, hears the outcome.
+    pub window: isize,
+    /// How many files and folders were picked, for the dialog's title.
+    pub items: usize,
+    /// The staging folder by its real path (the Helper holds it open meanwhile).
+    pub staging: PathBuf,
+    /// The staging folder as the Preview named it, to answer with.
+    pub reply: PathBuf,
+    /// The files the Helper handed that Preview: the archive whose zone mark the copies get.
+    pub archives: Vec<PathBuf>,
+}
+
+/// The arguments of a [`Role::CopyOut`] process; every path after `--`, so none is a flag.
+pub fn copy_out_args(a: &CopyOutArgs) -> Vec<OsString> {
+    let mut v: Vec<OsString> = vec!["--copy-out".into(), a.window.to_string().into(), a.items.to_string().into(), "--".into()];
+    v.push(a.staging.clone().into());
+    v.push(a.reply.clone().into());
+    v.extend(a.archives.iter().map(|p| p.clone().into_os_string()));
+    v
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,15 +132,24 @@ pub fn parse(args: Vec<String>) -> Role {
     let mut settings = false;
     let mut updated_from = None;
     let (mut admin, mut rollback, mut admin_window) = (false, false, false);
+    let mut copy_out: Option<(Option<isize>, Option<usize>)> = None;
     let mut it = args.into_iter().peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
             // The end of the flags: what follows is the file, whatever it looks like. The
             // Helper always starts a Viewer this way ([`viewer_args`]).
             "--" => {
+                if let Some((Some(window), Some(items))) = copy_out {
+                    let mut paths = it.map(PathBuf::from);
+                    return match (paths.next(), paths.next()) {
+                        (Some(staging), Some(reply)) if window != 0 => Role::CopyOut(CopyOutArgs { window, items, staging, reply, archives: paths.collect() }),
+                        _ => Role::Remote(Remote::Nothing),
+                    };
+                }
                 file = it.next().map(PathBuf::from);
                 break;
             }
+            "--copy-out" => copy_out = Some((it.next().and_then(|n| n.parse().ok()), it.next().and_then(|n| n.parse().ok()))),
             "--helper" => helper = true,
             "--settings" => settings = true,
             "--bench" => bench = true,
@@ -149,6 +189,10 @@ pub fn parse(args: Vec<String>) -> Role {
     }
     if let Some(input) = decode {
         return Role::DecodePhoto(input);
+    }
+    // A malformed "Copy to..." start does nothing: never a Viewer or a second Helper.
+    if copy_out.is_some() {
+        return Role::Remote(Remote::Nothing);
     }
     if admin_window {
         return Role::AdminWindow;

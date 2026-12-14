@@ -217,3 +217,21 @@ fn viewer_command_line_round_trips() {
         assert_eq!(debug_flag(&line), debug);
     }
 }
+
+#[test]
+fn the_copy_out_process_takes_its_paths_after_the_marker() {
+    use qlite::cli::{copy_out_args, CopyOutArgs};
+    let a = CopyOutArgs {
+        window: 4242,
+        items: 3,
+        staging: PathBuf::from("\\\\?\\C:\\t\\qlite-archive-9-1\\out-1"),
+        reply: PathBuf::from("C:\\t\\qlite-archive-9-1\\out-1"),
+        archives: vec![PathBuf::from("--helper"), PathBuf::from("C:\\d\\a.zip")],
+    };
+    let argv: Vec<String> = copy_out_args(&a).into_iter().map(|s| s.into_string().unwrap()).collect();
+    assert_eq!(parse(argv), Role::CopyOut(a));
+    // Malformed: never a Viewer or a Helper.
+    assert_eq!(parse(args(&["--copy-out", "x", "1", "--", "C:\\s", "C:\\r"])), Role::Remote(Remote::Nothing));
+    assert_eq!(parse(args(&["--copy-out", "5", "1", "--", "C:\\s"])), Role::Remote(Remote::Nothing));
+    assert_eq!(parse(args(&["--copy-out", "5", "1"])), Role::Remote(Remote::Nothing));
+}
