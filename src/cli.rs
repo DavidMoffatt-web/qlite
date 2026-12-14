@@ -3,6 +3,7 @@
 //!   qlite.exe                     run the Helper (tray, Space hook)
 //!   qlite.exe --helper            same
 //!   qlite.exe <path> [--bench] [--trace] [--pdfium <dll>]   run a Viewer for <path>
+//!   qlite.exe [flags] -- <path>   the same; after `--` nothing is a flag (how the Helper starts Viewers)
 //!   qlite.exe <path> --bench-scroll   as --bench, then time End and Page Up (qlite-bench-scroll.csv)
 //!   qlite.exe --settings          the settings window (the tray's "Settings" opens it)
 //!   qlite.exe --settings --updated-from <version>   the same, right after an update from <version>
@@ -25,7 +26,8 @@
 //!   qlite.exe --decode-photo-stdin    the same for a photo the Viewer sends on stdin
 //!   --debug (either role)         log every event and metric to qlite-debug.log (see `qlite::debug`)
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use crate::photo_pipe::PhotoInput;
 
@@ -102,6 +104,12 @@ pub fn parse(args: Vec<String>) -> Role {
     let mut it = args.into_iter().peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
+            // The end of the flags: what follows is the file, whatever it looks like. The
+            // Helper always starts a Viewer this way ([`viewer_args`]).
+            "--" => {
+                file = it.next().map(PathBuf::from);
+                break;
+            }
             "--helper" => helper = true,
             "--settings" => settings = true,
             "--bench" => bench = true,
@@ -167,21 +175,42 @@ pub fn parse(args: Vec<String>) -> Role {
     }
 }
 
+/// The arguments the Helper starts a Viewer for `file` with: the flags, then `--`, then the
+/// file, so no path can be read as a flag (a path a sandboxed Viewer reported, say).
+pub fn viewer_args(file: &Path, failed: bool, debug: bool) -> Vec<OsString> {
+    let mut args = Vec::new();
+    if failed {
+        args.push(OsString::from("--failed"));
+    }
+    if debug {
+        args.push(OsString::from("--debug"));
+    }
+    args.push(OsString::from("--"));
+    args.push(file.as_os_str().to_owned());
+    args
+}
+
+/// The flags in `args`: those before a `--`.
+fn flags(args: &[String]) -> &[String] {
+    &args[..args.iter().position(|a| a == "--").unwrap_or(args.len())]
+}
+
 /// Whether `--debug` is among `args` (either role; see `qlite::debug`).
 pub fn debug_flag(args: &[String]) -> bool {
-    args.iter().any(|a| a == "--debug")
+    flags(args).iter().any(|a| a == "--debug")
 }
 
 /// Whether `--restart` is among `args`: this Helper was started by the one it replaces, after
 /// qlite.exe in its folder changed, so the old one may still hold the single-instance lock
 /// for a moment.
 pub fn restart_flag(args: &[String]) -> bool {
-    args.iter().any(|a| a == "--restart")
+    flags(args).iter().any(|a| a == "--restart")
 }
 
 /// The process id after `--restart`: the Helper being replaced, for the new one to wait for.
 /// None for a bare `--restart` (started by an older qlite.exe) or a value that isn't a number.
 pub fn restart_pid(args: &[String]) -> Option<u32> {
+    let args = flags(args);
     let at = args.iter().position(|a| a == "--restart")?;
     args.get(at + 1)?.parse().ok()
 }

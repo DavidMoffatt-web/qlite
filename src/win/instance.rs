@@ -10,18 +10,18 @@ use std::{
 
 use qlite::handover::{HELPER_WINDOW_CLASS, PINNED_PROP, VIEWER_READY_EVENT, VIEWER_WINDOW_CLASS};
 use windows::{
-    core::PCWSTR,
+    core::{PCWSTR, PWSTR},
     Win32::{
         Foundation::{GetLastError, ERROR_ALREADY_EXISTS, ERROR_TIMEOUT, HANDLE, HWND, LPARAM, WPARAM},
         System::{
             DataExchange::COPYDATASTRUCT,
             Threading::{
-                CreateEventW, CreateMutexW, OpenEventW, OpenMutexW, SetEvent, EVENT_MODIFY_STATE,
-                SYNCHRONIZATION_SYNCHRONIZE,
+                CreateEventW, CreateMutexW, OpenEventW, OpenMutexW, OpenProcess, QueryFullProcessImageNameW, SetEvent, EVENT_MODIFY_STATE,
+                PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZATION_SYNCHRONIZE,
             },
         },
         UI::WindowsAndMessaging::{
-            FindWindowExW, GetPropW, RemovePropW, SendMessageTimeoutW, SetPropW, HWND_MESSAGE,
+            FindWindowExW, GetPropW, GetWindowThreadProcessId, RemovePropW, SendMessageTimeoutW, SetPropW, HWND_MESSAGE,
             SMTO_ABORTIFHUNG, WM_CLOSE, WM_COPYDATA,
         },
     },
@@ -132,6 +132,43 @@ pub fn pinned_windows() -> Vec<HWND> {
     preview_windows().into_iter().filter(|&h| is_pinned(h)).collect()
 }
 
+/// [`viewer_window`], but only a window of a process running this same qlite.exe: the one
+/// files are handed to. Any program may register a window of the Preview's class, and it
+/// would otherwise be sent every file the user selects.
+pub fn our_viewer_window() -> Option<HWND> {
+    preview_windows().into_iter().find(|&h| !is_pinned(h) && runs_our_exe(h))
+}
+
+/// [`pinned_windows`] of processes running this same qlite.exe.
+pub fn our_pinned_windows() -> Vec<HWND> {
+    pinned_windows().into_iter().filter(|&h| runs_our_exe(h)).collect()
+}
+
+/// Whether the process that owns `hwnd` runs this same qlite.exe.
+fn runs_our_exe(hwnd: HWND) -> bool {
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let same = same_exe(process);
+        let _ = windows::Win32::Foundation::CloseHandle(process);
+        same
+    }
+}
+
+/// Whether `process` (opened with at least query-limited rights) runs this same qlite.exe.
+pub fn same_exe(process: HANDLE) -> bool {
+    static OURS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let ours = OURS.get_or_init(|| std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_FORMAT(0), PWSTR(buf.as_mut_ptr()), &mut len) }.is_err() {
+        return false;
+    }
+    let theirs = String::from_utf16_lossy(&buf[..len as usize]);
+    !ours.is_empty() && theirs.eq_ignore_ascii_case(ours)
+}
+
 pub fn is_pinned(hwnd: HWND) -> bool {
     let prop = wide(PINNED_PROP);
     unsafe { !GetPropW(hwnd, PCWSTR(prop.as_ptr())).0.is_null() }
@@ -234,7 +271,7 @@ pub fn close(hwnd: HWND) {
 /// session, and never open one. Pinned windows are left alone.
 pub fn remote(remote: &qlite::cli::Remote) {
     use qlite::cli::Remote;
-    let Some(hwnd) = viewer_window() else { return };
+    let Some(hwnd) = our_viewer_window() else { return };
     match remote {
         Remote::Switch(path, host) => {
             if let Some(spec) = host {

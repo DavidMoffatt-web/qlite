@@ -1,0 +1,84 @@
+//! The Helper intake: every message a lower-trust process can send the Helper, turned into a
+//! request or a refusal.
+//!
+//! Two Helper windows take WM_COPYDATA from low integrity: the one Viewers report pins,
+//! saves and "Copy to..." to, and the decoder broker. Windows doesn't say who sent a
+//! WM_COPYDATA, so every message is read as if a stranger at low integrity wrote it: each
+//! tag says what such a sender may cause, and anything else is refused. The Win32 window
+//! procedures only hand the tag and bytes here and act on what comes back. QuickLook's pipe
+//! and the command line keep their own parsers: neither can be reached from low integrity.
+
+use std::path::{Path, PathBuf};
+
+use super::Event;
+use crate::handover::{
+    parse_copy_out, parse_decoder_request, parse_save, virustotal_url, CopyOutRequest, DecoderRequest, COPY_OUT, LOOK_UP_HASH,
+    PINNED, PIN_REFUSED, RELOAD_SETTINGS, RETIRED, SAVE_SETTING, SPAWN_DECODER, UNPINNED,
+};
+
+/// Which of the Helper's windows the message reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Window {
+    /// The Helper's own message window (`handover::HELPER_WINDOW_CLASS`).
+    Helper,
+    /// The decoder broker (`handover::DECODER_BROKER_CLASS`).
+    DecoderBroker,
+}
+
+/// What a message may make the Helper do.
+#[derive(Debug)]
+pub enum Request {
+    /// For the Helper's decisions: a pin report, a settings save, a Viewer retiring.
+    Event(Event),
+    /// Read the settings file again. Anyone may ask: it reads only the user's own file.
+    ReloadSettings,
+    /// Open VirusTotal's page: the Helper built the URL from a hash, nothing else.
+    LookUp(String),
+    /// "Copy to..." from an archive's listing. Where it may copy from is still the copy-out
+    /// module's check.
+    CopyOut(CopyOutRequest),
+    /// Start a photo decoder. Which process the handles may come from is the broker's check.
+    SpawnDecoder(DecoderRequest),
+}
+
+/// The request in a message with `tag` and `data` that reached `window`, or None to refuse it.
+pub fn read(window: Window, tag: usize, data: Option<&str>) -> Option<Request> {
+    match window {
+        Window::DecoderBroker => match tag {
+            SPAWN_DECODER => parse_decoder_request(data?).map(Request::SpawnDecoder),
+            _ => None,
+        },
+        Window::Helper => match tag {
+            PINNED => Some(Request::Event(Event::PreviewPinned)),
+            UNPINNED => preview_path(data?).map(|p| Request::Event(Event::PreviewUnpinned(p))),
+            PIN_REFUSED => Some(Request::Event(Event::PinRefused)),
+            RETIRED => Some(Request::Event(Event::ViewerGone)),
+            SAVE_SETTING => parse_save(data?).map(|c| Request::Event(Event::SaveSetting(c))),
+            RELOAD_SETTINGS => Some(Request::ReloadSettings),
+            LOOK_UP_HASH => virustotal_url(data?).map(Request::LookUp),
+            COPY_OUT => parse_copy_out(data?).map(Request::CopyOut),
+            _ => None,
+        },
+    }
+}
+
+/// `text` as a file to preview, or None: a full path on a drive (`C:\...`) or a share
+/// (`\\server\share\...`). Refused: anything that could be read as a flag on a Viewer's
+/// command line, relative paths, device and `\\?\` paths, and NULs. Shape only: nothing is
+/// opened, so a path on a slow share never holds up the thread that asks.
+pub fn preview_path(text: &str) -> Option<PathBuf> {
+    let b = text.as_bytes();
+    let drive = b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+    let share = text.strip_prefix(r"\\").is_some_and(|rest| {
+        let mut parts = rest.splitn(3, '\\');
+        let (server, share) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        // `\\.\` and `\\?\` are device and verbatim paths, not servers.
+        !server.is_empty() && server != "." && server != "?" && !share.is_empty() && parts.next().is_some_and(|f| !f.is_empty())
+    });
+    ((drive || share) && !text.contains('\0')).then(|| PathBuf::from(text))
+}
+
+/// Whether `path` is one [`preview_path`] accepts.
+pub fn is_preview_path(path: &Path) -> bool {
+    path.to_str().is_some_and(|t| preview_path(t).is_some())
+}

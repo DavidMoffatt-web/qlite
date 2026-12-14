@@ -18,7 +18,12 @@ use crate::hotkey::Hotkey;
 use crate::quicklook_pipe::Message as PipeMessage;
 use crate::settings::{Change, HookKeys, Loaded, Settings, VIEWS};
 
+pub mod intake;
 pub mod runtime;
+
+/// What [`Event::PipeHeldElsewhere`] tells the user.
+pub const PIPE_ELSEWHERE_NOTICE: &str =
+    "Another account holds your QuickLook pipe, so RustyFiles, Arke and other apps that use it won't reach qlite.";
 
 /// One Helper per user session. Named objects under `Local\` live in the
 /// session's own namespace, so each user on a Shared host gets their own Helper. The
@@ -252,6 +257,9 @@ pub enum Event {
     /// A Viewer asked for this change in the settings file
     /// ([`crate::handover::SAVE_SETTING`]).
     SaveSetting(Change),
+    /// QuickLook's pipe for this user is held by a process in another session (another
+    /// account on a Shared host, most likely), so apps that use it won't reach qlite.
+    PipeHeldElsewhere,
     /// An app sent this on QuickLook's pipe ([`crate::quicklook_pipe`], `[apps] quicklook_apps`):
     /// Toggle is that app's Space, Switch its selection moving.
     Pipe(PipeMessage),
@@ -539,6 +547,7 @@ impl Helper {
                 vec![Action::Adopt]
             }
             Event::ElevatedApp(m) => self.notice_once(elevated_notice(m)),
+            Event::PipeHeldElsewhere => self.notice_once(PIPE_ELSEWHERE_NOTICE.to_string()),
             Event::PinRefused => vec![Action::Notice(PIN_LIMIT_NOTICE.to_string())],
             Event::SaveSetting(change) => match change {
                 Change::View(key, mode) => {

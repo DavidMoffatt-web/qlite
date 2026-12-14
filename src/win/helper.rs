@@ -27,10 +27,8 @@ use qlite::file_dialog::{address, item_in_any, Address};
 use qlite::debug::{Event as DebugEvent, KeyFocus};
 use qlite::documents::theme::Choice;
 use qlite::handover::SHOW_PATH;
-use qlite::handover::{
-    ViewerExit, HELPER_WINDOW_CLASS, LOOK_UP_HASH, PINNED, PIN_REFUSED, PREVIEW_KEY_CHANGED, RAISE_IF_SHOWING, RELOAD_SETTINGS, RETIRED, SAVE_SETTING, THEME, UNPINNED, VIEW,
-    VIEWER_MUTEX,
-};
+use qlite::handover::{ViewerExit, HELPER_WINDOW_CLASS, PREVIEW_KEY_CHANGED, RAISE_IF_SHOWING, THEME, VIEW, VIEWER_MUTEX};
+use qlite::helper::intake::{self, Request};
 use qlite::helper::runtime::{Apply, Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
 use qlite::file_managers::{spec, FileManager, Read};
 use qlite::helper::{hook_check, keep_from_app, Event, HookCheck, Key, Modifiers, PinCheck, SeenModifiers, Selection, TrayCommand, HELPER_MUTEX};
@@ -321,42 +319,34 @@ extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         return LRESULT(0);
     }
     if msg == WM_COPYDATA {
-        let received = unsafe { win_instance::received(lparam) };
-        // The settings window saved the file (it writes it itself: see `settings_window`).
-        if let Some((RELOAD_SETTINGS, _)) = received {
-            reload_settings();
-            return LRESULT(1);
-        }
-        // "Copy to..." in an archive's listing: checked there, then a folder dialog and the
-        // copy on a thread of their own.
-        if let Some((qlite::handover::COPY_OUT, Some(data))) = &received {
-            return LRESULT(super::copy_out::requested(&data.to_string_lossy()) as isize);
-        }
-        // A program card's "Look up on VirusTotal": only ever VirusTotal's page for a hash,
-        // opened off this (the keyboard hook's) thread, since starting a browser can be slow.
-        if let Some((LOOK_UP_HASH, Some(data))) = &received {
-            let Some(url) = qlite::handover::virustotal_url(&data.to_string_lossy()) else { return LRESULT(0) };
-            let _ = std::thread::Builder::new().name("look-up".into()).spawn(move || super::update::open_url(&url));
-            return LRESULT(1);
-        }
-        let event = match received {
-            Some((PINNED, _)) => Some(Event::PreviewPinned),
-            Some((UNPINNED, Some(path))) => Some(Event::PreviewUnpinned(path)),
-            Some((PIN_REFUSED, _)) => Some(Event::PinRefused),
-            Some((RETIRED, _)) => Some(Event::ViewerGone),
-            // Viewers save settings through here (`settings_save`). A Viewer reads files nobody
-            // vouches for: only a well-formed placement or Fill/Fit choice gets through. The
-            // write happens on the worker, never on this (the keyboard hook's) thread.
-            Some((SAVE_SETTING, Some(data))) => qlite::handover::parse_save(&data.to_string_lossy()).map(Event::SaveSetting),
-            _ => None,
-        };
-        return match event {
-            Some(e) => {
-                post(e);
-                LRESULT(1)
+        // A sandboxed Viewer, or anything else at low integrity, may have sent it: the inbox
+        // decides what it may cause (`qlite::helper::intake`).
+        let Some((tag, data)) = (unsafe { win_instance::received(lparam) }) else { return LRESULT(0) };
+        let data = data.map(|d| d.to_string_lossy().into_owned());
+        let handled = match intake::read(intake::Window::Helper, tag, data.as_deref()) {
+            // The settings window saved the file (it writes it itself: see `settings_window`).
+            Some(Request::ReloadSettings) => {
+                reload_settings();
+                true
             }
-            None => LRESULT(0),
+            // "Copy to..." in an archive's listing: checked there, then a folder dialog and
+            // the copy on a thread of their own.
+            Some(Request::CopyOut(req)) => super::copy_out::requested(req),
+            // A program card's "Look up on VirusTotal", opened off this (the keyboard hook's)
+            // thread, since starting a browser can be slow.
+            Some(Request::LookUp(url)) => {
+                let _ = std::thread::Builder::new().name("look-up".into()).spawn(move || super::update::open_url(&url));
+                true
+            }
+            // Pin reports and settings saves: the work happens on the worker, never on this
+            // (the keyboard hook's) thread.
+            Some(Request::Event(e)) => {
+                post(e);
+                true
+            }
+            Some(Request::SpawnDecoder(_)) | None => false,
         };
+        return LRESULT(handled as isize);
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
@@ -561,7 +551,7 @@ fn end_stuck(hwnd: HWND) {
 
 impl ViewerProcess for Win32 {
     fn hand_over(&mut self, path: &Path) -> Delivery {
-        match win_instance::viewer_window() {
+        match win_instance::our_viewer_window() {
             Some(hwnd) => {
                 match win_instance::send_answer(hwnd, SHOW_PATH, Some(path)) {
                     win_instance::Answer::Yes => {}
@@ -593,13 +583,8 @@ impl ViewerProcess for Win32 {
         if SANDBOX.load(Ordering::Relaxed) {
             // Sandboxed: at low integrity from the start (`low_spawn`). Should that fail, the
             // Viewer is started as below and lowers itself.
-            let mut args: Vec<&std::ffi::OsStr> = vec![path.as_os_str()];
-            if failed {
-                args.push("--failed".as_ref());
-            }
-            if debug::on() {
-                args.push("--debug".as_ref());
-            }
+            let line = qlite::cli::viewer_args(path, failed, debug::on());
+            let args: Vec<&std::ffi::OsStr> = line.iter().map(|a| a.as_os_str()).collect();
             let settings = qlite::settings::default_path();
             let mut env: Vec<(&str, &std::ffi::OsStr)> =
                 settings.iter().map(|s| (qlite::settings::SETTINGS_ENV, s.as_os_str())).collect();
@@ -632,13 +617,7 @@ impl ViewerProcess for Win32 {
             }
         }
         let mut cmd = Command::new(exe);
-        cmd.arg(path);
-        if failed {
-            cmd.arg("--failed");
-        }
-        if debug::on() {
-            cmd.arg("--debug");
-        }
+        cmd.args(qlite::cli::viewer_args(path, failed, debug::on()));
         if let Some(settings) = qlite::settings::default_path() {
             cmd.env(qlite::settings::SETTINGS_ENV, settings);
         }
@@ -672,7 +651,7 @@ impl ViewerProcess for Win32 {
     }
 
     fn raise_pinned(&mut self, path: &Path) -> PinCheck {
-        let pinned = win_instance::pinned_windows();
+        let pinned = win_instance::our_pinned_windows();
         let raised = pinned.iter().any(|&h| win_instance::send(h, RAISE_IF_SHOWING, Some(path)));
         PinCheck { raised, any_open: !pinned.is_empty() }
     }
@@ -686,7 +665,7 @@ impl ViewerProcess for Win32 {
     }
 
     fn adopt(&mut self) {
-        if let Some(hwnd) = win_instance::viewer_window() {
+        if let Some(hwnd) = win_instance::our_viewer_window() {
             self.watch_window(hwnd);
         }
     }

@@ -30,8 +30,9 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE},
         Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND},
+        System::{RemoteDesktop::ProcessIdToSessionId, Threading::GetCurrentProcessId},
         System::Pipes::{
-            ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+            ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerSessionId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
         },
     },
 };
@@ -113,6 +114,9 @@ fn listen() {
                 if !logged_taken {
                     debug::emit(|| DebugEvent::PipeFailed { error: &error });
                     logged_taken = true;
+                    if let (true, Some(post)) = (held_elsewhere(), POST.get()) {
+                        post(Event::PipeHeldElsewhere);
+                    }
                 }
                 if wait_while_on(RETRY) {
                     continue;
@@ -125,6 +129,23 @@ fn listen() {
             return;
         }
         logged_taken = false;
+    }
+}
+
+/// Whether the pipe someone else holds belongs to a process outside this session: on a
+/// Shared host, another account that made it first. The pipe's default security lets only
+/// its maker's account write to it, so a pipe this user can't open is someone else's too.
+fn held_elsewhere() -> bool {
+    let Some(name) = name() else { return false };
+    match std::fs::OpenOptions::new().write(true).open(name) {
+        Ok(pipe) => unsafe {
+            use std::os::windows::io::AsRawHandle;
+            let (mut theirs, mut ours) = (0u32, 0u32);
+            GetNamedPipeServerSessionId(HANDLE(pipe.as_raw_handle()), &mut theirs).is_ok()
+                && ProcessIdToSessionId(GetCurrentProcessId(), &mut ours).is_ok()
+                && theirs != ours
+        },
+        Err(e) => e.raw_os_error() == Some(5),
     }
 }
 
