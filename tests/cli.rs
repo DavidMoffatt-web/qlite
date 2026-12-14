@@ -195,3 +195,25 @@ fn unknown_flags_are_skipped_not_previewed() {
     assert_eq!(parse(args(&["--some-future-flag"])), Role::Helper);
     assert!(matches!(parse(args(&["C:\\a.txt", "--some-future-flag"])), Role::Viewer(v) if v.file == PathBuf::from("C:\\a.txt")));
 }
+
+#[test]
+fn everything_after_double_dash_is_the_file() {
+    for name in ["--admin-window", "--settings", "--helper", "-x"] {
+        let role = parse(args(&["--failed", "--", name]));
+        assert!(matches!(&role, Role::Viewer(v) if v.file == PathBuf::from(name) && v.failed), "{name}: {role:?}");
+    }
+    assert!(!debug_flag(&args(&["--", "--debug"])));
+    assert!(!restart_flag(&args(&["--", "--restart"])));
+}
+
+#[test]
+fn viewer_command_line_round_trips() {
+    use qlite::cli::viewer_args;
+    for (path, failed, debug) in [(r"C:\a.pdf", false, false), ("--admin-window", true, true)] {
+        let line: Vec<String> = viewer_args(std::path::Path::new(path), failed, debug).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(line.last().map(String::as_str), Some(path));
+        assert_eq!(line[line.len() - 2], "--");
+        assert!(matches!(parse(line.clone()), Role::Viewer(v) if v.file == PathBuf::from(path) && v.failed == failed));
+        assert_eq!(debug_flag(&line), debug);
+    }
+}

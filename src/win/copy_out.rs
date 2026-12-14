@@ -169,8 +169,7 @@ pub fn finished(data: &str) -> bool {
 
 /// The Helper got [`COPY_OUT`]: checks it, then asks for a folder and copies on a thread of
 /// its own (never on the keyboard hook's). False if refused.
-pub fn requested(data: &str) -> bool {
-    let Some(req) = handover::parse_copy_out(data) else { return false };
+pub fn requested(req: handover::CopyOutRequest) -> bool {
     let hwnd = HWND(req.hwnd as *mut _);
     if !is_preview_window(hwnd) {
         return false;

@@ -16,10 +16,11 @@ use std::{
 
 use qlite::{
     handover::{DECODER_BROKER_CLASS, SPAWN_DECODER},
+    helper::intake::{self, Request},
     photo_pipe::{PhotoInput, Pipes, Process},
 };
 use windows::{
-    core::{PCWSTR, PWSTR},
+    core::PCWSTR,
     Win32::{
         Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, HWND, LPARAM, LRESULT, WPARAM},
         Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE},
@@ -28,8 +29,8 @@ use windows::{
             LibraryLoader::GetModuleHandleW,
             Pipes::CreatePipe,
             Threading::{
-                GetCurrentProcess, GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
-                PROCESS_DUP_HANDLE, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+                GetCurrentProcess, GetCurrentProcessId, OpenProcess, TerminateProcess, WaitForSingleObject,
+                PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
             },
         },
         UI::WindowsAndMessaging::{
@@ -81,12 +82,13 @@ pub fn start() {
 
 extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_COPYDATA {
-        let received = unsafe { super::instance::received(lparam) };
-        if let Some((SPAWN_DECODER, Some(data))) = received {
-            let handle = qlite::handover::parse_decoder_request(&data.to_string_lossy()).and_then(|r| unsafe { serve(&r) });
-            return LRESULT(handle.unwrap_or(0));
-        }
-        return LRESULT(0);
+        let Some((tag, data)) = (unsafe { super::instance::received(lparam) }) else { return LRESULT(0) };
+        let data = data.map(|d| d.to_string_lossy().into_owned());
+        let handle = match intake::read(intake::Window::DecoderBroker, tag, data.as_deref()) {
+            Some(Request::SpawnDecoder(r)) => unsafe { serve(&r) },
+            _ => None,
+        };
+        return LRESULT(handle.unwrap_or(0));
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
@@ -100,24 +102,12 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
 unsafe fn may_take_from(process: HANDLE, pid: u32) -> bool {
     pid != GetCurrentProcessId()
         && super::sandbox::integrity(process).is_some_and(|level| level <= super::sandbox::LOW_LEVEL)
-        && is_qlite(process)
+        && super::instance::same_exe(process)
 }
 
 /// Whether `handle` (now ours) is a pipe: the decoder is given nothing else.
 unsafe fn is_pipe(handle: HANDLE) -> bool {
     GetFileType(handle) == FILE_TYPE_PIPE
-}
-
-/// Whether process `pid` runs this same qlite.exe: only a Viewer may have decoders started.
-unsafe fn is_qlite(process: HANDLE) -> bool {
-    let mut buf = [0u16; 1024];
-    let mut len = buf.len() as u32;
-    if QueryFullProcessImageNameW(process, PROCESS_NAME_FORMAT(0), PWSTR(buf.as_mut_ptr()), &mut len).is_err() {
-        return false;
-    }
-    let theirs = String::from_utf16_lossy(&buf[..len as usize]);
-    let ours = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    !ours.is_empty() && theirs.eq_ignore_ascii_case(&ours)
 }
 
 /// Starts a decoder on the Viewer's pipe ends; the decoder's handle in the Viewer, or None.

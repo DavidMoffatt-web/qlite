@@ -323,6 +323,15 @@ mod tray {
         // Space still previews as usual: the notice is the only reaction.
         assert_eq!(space(&mut h, Selection::One(file("a.pdf"))), vec![Action::Show(file("a.pdf"))]);
     }
+
+    #[test]
+    fn pipe_held_by_another_account_is_noticed_once() {
+        let mut h = Helper::new();
+        let actions = h.handle(Event::PipeHeldElsewhere);
+        let [Action::Notice(text)] = actions.as_slice() else { panic!("{actions:?}") };
+        assert!(text.contains("Another account"), "{text}");
+        assert_eq!(h.handle(Event::PipeHeldElsewhere), vec![]);
+    }
 }
 
 // Pinned Previews.
