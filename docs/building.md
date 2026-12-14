@@ -10,7 +10,9 @@ You can build the same zip that the releases ship, either on GitHub or on your o
 4. When the run finishes (a few minutes), download the zip from the run's Artifacts.
 
 The workflow is [.github/workflows/build.yml](../.github/workflows/build.yml). It also runs on every
-push to main and every pull request here, and builds the zips attached to releases.
+push to main and every pull request here, and builds the zips attached to releases. Pushes to
+the `test` and `beta` branches publish pre-releases (`vX.Y.Z-test.N`, `vX.Y.Z-beta.N`) that the
+About tab's Beta and Test channels offer; new work lands on `test`, moves to `beta`, then to `main`.
 
 ## On Linux or WSL (Ubuntu or Debian)
 

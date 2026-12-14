@@ -15,13 +15,13 @@ fn current() -> Version {
 }
 
 fn newer() -> Version {
-    let Version(a, b, c) = current();
-    Version(a, b, c + 1)
+    let Version(a, b, c, _) = current();
+    Version(a, b, c + 1, None)
 }
 
 fn older() -> Version {
-    let Version(a, b, c) = current();
-    if c > 0 { Version(a, b, c - 1) } else if b > 0 { Version(a, b - 1, 99) } else { Version(a - 1, 99, 99) }
+    let Version(a, b, c, _) = current();
+    if c > 0 { Version(a, b, c - 1, None) } else if b > 0 { Version(a, b - 1, 99, None) } else { Version(a - 1, 99, 99, None) }
 }
 
 /// A release source with a fixed answer.
@@ -171,7 +171,7 @@ fn previews_close_only_once_the_files_are_written_and_the_lock_is_held() {
 
 #[test]
 fn each_ending_has_its_exit_code_and_log_line() {
-    let v = Version(0, 2, 0);
+    let v = Version(0, 2, 0, None);
     let cases = [
         (Outcome::NotQliteCopy, exit::INSTALL, "?", "failed: not a qlite.exe copy"),
         (Outcome::NoRelease { chosen: true, why: "bad zip".into() }, exit::SOURCE, "?", "failed: bad zip"),
@@ -213,7 +213,7 @@ fn a_zip_is_a_chosen_release_checked_against_its_sums() {
     let (dir, exe) = copy("run-zip-copy");
     let mut source = LocalZip::new(zip.clone());
     let mut log = front(&dir);
-    assert!(matches!(run::install(&exe, &mut source, &mut log), Outcome::Installed { to: Version(0, 2, 0), .. }));
+    assert!(matches!(run::install(&exe, &mut source, &mut log), Outcome::Installed { to: Version(0, 2, 0, None), .. }));
     assert_eq!(read(&dir, "qlite.exe"), "MZ zip exe");
     assert!(log.steps.contains(&format!("CheckingZip({zip:?})")));
 

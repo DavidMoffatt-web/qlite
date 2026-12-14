@@ -5,7 +5,7 @@ mod support;
 
 use qlite::update::{
     append_log, asset_present, needed_assets, digest_for, entry_is_safe, extract, extract_any, install, is_newer, log_line, open_local, pick_entries, resolve_location, rollback, sha256, split_https,
-    tag_from_location, utc, verify, version_from_entries, FileId, InstallError, LogEntry, RollbackError, Version,
+    tag_from_location, utc, verify, version_from_entries, feedback_url, newest_in_feed, Channel, FileId, InstallError, LogEntry, Pre, RollbackError, Version,
 };
 use qlite::update;
 use support::{write_zip, TempDir};
@@ -15,7 +15,7 @@ fn hex(d: [u8; 32]) -> String {
 }
 
 fn v(a: u32, b: u32, c: u32) -> Version {
-    Version(a, b, c)
+    Version(a, b, c, None)
 }
 
 #[test]
@@ -53,10 +53,10 @@ fn versions_compare_by_number_not_by_text() {
 fn only_a_strictly_newer_release_offers_an_update() {
     let now = Version::current().expect("Cargo.toml's version is x.y.z");
     assert!(!is_newer(now));
-    assert!(is_newer(Version(now.0, now.1, now.2 + 1)));
-    assert!(is_newer(Version(now.0 + 1, 0, 0)));
+    assert!(is_newer(Version(now.0, now.1, now.2 + 1, None)));
+    assert!(is_newer(Version(now.0 + 1, 0, 0, None)));
     if now.2 > 0 {
-        assert!(!is_newer(Version(now.0, now.1, now.2 - 1)));
+        assert!(!is_newer(Version(now.0, now.1, now.2 - 1, None)));
     }
 }
 
@@ -534,8 +534,8 @@ fn the_latest_github_release_is_never_a_downgrade() {
 
 #[test]
 fn the_check_right_after_an_update_still_says_it_updated() {
-    let from = Version(0, 0, 1);
-    let newer = Version(999, 0, 0);
+    let from = Version(0, 0, 1, None);
+    let newer = Version(999, 0, 0, None);
     let now = Version::current().unwrap();
     let updated = update::updated_text(from);
     assert_eq!(updated, format!("Updated from qlite 0.0.1 to {}.", update::CURRENT));
@@ -556,9 +556,9 @@ fn the_check_right_after_an_update_still_says_it_updated() {
 fn a_check_on_its_own_says_only_what_it_found() {
     let now = Version::current().unwrap();
     assert_eq!(update::checked_text(&Ok(now), None, false), ("You have the latest version.".to_string(), false));
-    assert_eq!(update::checked_text(&Ok(Version(0, 0, 1)), None, false), ("You have the latest version.".to_string(), false));
+    assert_eq!(update::checked_text(&Ok(Version(0, 0, 1, None)), None, false), ("You have the latest version.".to_string(), false));
     assert_eq!(
-        update::checked_text(&Ok(Version(999, 0, 0)), None, false),
+        update::checked_text(&Ok(Version(999, 0, 0, None)), None, false),
         ("qlite 999.0.0 is available.\nRelease page: github.com/DavidMoffatt-web/qlite/releases/tag/v999.0.0".to_string(), false)
     );
     assert_eq!(update::checked_text(&Err("offline".into()), None, false), ("Couldn't check for updates: offline".to_string(), true));
@@ -597,4 +597,88 @@ fn running_text_counts_users_and_who_is_waiting() {
         running_text(&[r("ann", false), r("bob", true), r("cy", true)], true),
         "qlite is running for 3 users: 1 moved over, 2 waiting for their previews to close (bob, cy)."
     );
+}
+
+// Release channels: pre-release versions and the releases feed.
+
+fn pre(a: u32, b: u32, c: u32, channel: Channel, n: u32) -> Version {
+    Version(a, b, c, Some(Pre { channel, n }))
+}
+
+#[test]
+fn pre_release_versions_read_and_print_as_their_tags_say() {
+    assert_eq!(Version::parse("0.2.1-test.7"), Some(pre(0, 2, 1, Channel::Test, 7)));
+    assert_eq!(Version::parse("0.2.1-beta.1"), Some(pre(0, 2, 1, Channel::Beta, 1)));
+    assert_eq!(pre(0, 2, 1, Channel::Test, 7).to_string(), "0.2.1-test.7");
+    assert_eq!(pre(0, 2, 1, Channel::Beta, 2).tag(), "v0.2.1-beta.2");
+    assert_eq!(pre(0, 2, 1, Channel::Test, 7).zip_name(), "qlite-0.2.1-test.7-win-x64.zip");
+    for bad in ["0.2.1-", "0.2.1-test", "0.2.1-test.", "0.2.1-stable.1", "0.2.1-rc.1", "0.2.1-Test.1", "0.2.1-test.1.2", "0.2.1-test.+1", "0.2-test.1"] {
+        assert_eq!(Version::parse(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_pre_release_comes_before_its_release_and_test_after_beta() {
+    let stable = Version(0, 2, 1, None);
+    let beta = pre(0, 2, 1, Channel::Beta, 3);
+    let test = pre(0, 2, 1, Channel::Test, 1);
+    assert!(Version(0, 2, 0, None) < beta);
+    assert!(beta < test);
+    assert!(test < stable);
+    assert!(pre(0, 2, 1, Channel::Test, 10) > pre(0, 2, 1, Channel::Test, 9));
+    assert!(stable < pre(0, 2, 2, Channel::Test, 1));
+}
+
+#[test]
+fn each_channel_takes_stable_and_only_the_builds_it_asks_for() {
+    let beta = pre(0, 2, 1, Channel::Beta, 1);
+    let test = pre(0, 2, 1, Channel::Test, 1);
+    assert!(Channel::Stable.takes(Version(0, 2, 0, None)) && !Channel::Stable.takes(beta) && !Channel::Stable.takes(test));
+    assert!(Channel::Beta.takes(Version(0, 2, 0, None)) && Channel::Beta.takes(beta) && !Channel::Beta.takes(test));
+    assert!(Channel::Test.takes(beta) && Channel::Test.takes(test));
+    assert_eq!(Channel::from_name("Beta"), Some(Channel::Beta));
+    assert_eq!(Channel::from_name("nightly"), None);
+}
+
+/// The shape of GitHub's releases.atom, trimmed: one entry per release, newest first.
+const FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en-US">
+  <id>tag:github.com,2008:https://github.com/DavidMoffatt-web/qlite/releases</id>
+  <link type="text/html" rel="alternate" href="https://github.com/DavidMoffatt-web/qlite/releases"/>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v0.2.1-test.12</id>
+    <link rel="alternate" type="text/html" href="https://github.com/DavidMoffatt-web/qlite/releases/tag/v0.2.1-test.12"/>
+    <title>qlite v0.2.1-test.12</title>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v0.2.1-beta.2</id>
+    <link rel="alternate" type="text/html" href="https://github.com/DavidMoffatt-web/qlite/releases/tag/v0.2.1-beta.2"/>
+    <content type="html">&lt;a href="https://github.com/DavidMoffatt-web/qlite/releases/tag/v9.9.9-nightly"&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v0.2.0</id>
+    <link rel="alternate" type="text/html" href="https://github.com/DavidMoffatt-web/qlite/releases/tag/v0.2.0"/>
+  </entry>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/someone-else/qlite/releases/tag/v5.0.0"/>
+  </entry>
+</feed>"#;
+
+#[test]
+fn the_feed_gives_the_newest_release_each_channel_takes() {
+    assert_eq!(newest_in_feed(FEED, Channel::Test), Some(pre(0, 2, 1, Channel::Test, 12)));
+    assert_eq!(newest_in_feed(FEED, Channel::Beta), Some(pre(0, 2, 1, Channel::Beta, 2)));
+    assert_eq!(newest_in_feed(FEED, Channel::Stable), Some(Version(0, 2, 0, None)));
+    // A stable release made after the pre-releases wins for every channel.
+    let released = FEED.replace("v0.2.0\"", "v0.2.1\"");
+    assert_eq!(newest_in_feed(&released, Channel::Test), Some(Version(0, 2, 1, None)));
+    assert_eq!(newest_in_feed("<feed></feed>", Channel::Test), None);
+}
+
+#[test]
+fn feedback_opens_a_new_issue_naming_this_build() {
+    let url = feedback_url();
+    assert!(url.starts_with("https://github.com/DavidMoffatt-web/qlite/issues/new?title=Feedback%20on%20qlite%20"), "{url}");
+    assert!(url.contains(&update::CURRENT.replace('.', ".")), "{url}");
+    assert!(!url.contains(' ') && !url.contains('\n'), "{url}");
 }

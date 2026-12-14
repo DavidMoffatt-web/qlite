@@ -207,7 +207,8 @@ fn steps(out: &dyn Say, args: &AdminUpdate) -> (Outcome, String) {
     }
     let mut source: Box<dyn ReleaseSource> = match &args.zip {
         Some(zip) => Box::new(LocalZip::new(zip.clone())),
-        None => Box::new(super::update::GitHub { known: None }),
+        // The channel the administrator's settings file names (or the user's, where it doesn't).
+        None => Box::new(super::update::GitHub { known: None, channel: super::load_settings().settings.update_channel }),
     };
     let outcome = run::install(&exe, source.as_mut(), &mut console);
     say_install(out, &outcome, run::copy_dir(&exe));

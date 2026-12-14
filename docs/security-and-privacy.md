@@ -54,6 +54,23 @@ check = false
 turn it off for everyone and update the shared copy instead; see
 [Installing on a shared host](shared-host.md).
 
+### Beta and test builds
+
+New work goes out as test builds first, then as beta builds, then in a release. Both are
+pre-releases on the [releases page](https://github.com/DavidMoffatt-web/qlite/releases), named like
+`0.2.1-test.7` and `0.2.1-beta.1`, built and checked the same way as releases. To get them, pick
+**Beta builds too** or **Test builds too** under **Get** on the About tab, or set:
+
+```toml
+[updates]
+channel = "beta"     # or "test"; "stable" is the default
+```
+
+On Beta or Test the check reads GitHub's releases feed instead (still one plain request to
+github.com). A beta or test build shows **Send feedback** on the About tab, which opens a new GitHub
+issue already naming the build. Going back to **Stable releases** keeps the build you have until a
+release is newer; qlite never installs an older version.
+
 ## What qlite keeps on your computer
 
 - Settings in `%APPDATA%\qlite\settings.toml`, or next to `qlite.exe` when
