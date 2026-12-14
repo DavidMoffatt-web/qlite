@@ -3,7 +3,8 @@
 
 mod support;
 
-use qlite::documents::{self, platform::{Platform, PORTABLE}, Bitmap, Host, Brush, Color, Dash, FixedMeasure, Frame, Item, Nav, OpenContext, Pen, Rect, Seg, TextStyle, Vector, Viewport};
+use qlite::documents::{self, platform::{Platform, PORTABLE}, Bitmap, Host, Brush, Color, Dash, FixedMeasure, Frame, Item, Nav, OpenContext, Pen, Rect, Seg, TextStyle, Vector, ViewMode, Viewport};
+use qlite::preview::Preview;
 use support::{write_zip, TempDir};
 
 const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
@@ -736,4 +737,24 @@ fn one_picture_shown_at_two_sizes_settles_instead_of_decoding_forever() {
         assert_eq!(again.len(), 2, "a shape went back to loading: the picture was decoded again");
         assert!(first.iter().zip(&again).all(|(a, b)| std::sync::Arc::ptr_eq(a, b)), "decoded again");
     }
+}
+
+/// In Fit, the page scale depends on the window's height, so copying must read the text at the
+/// same height the selection was made at, or it lands on text higher up the slide.
+#[test]
+fn copying_in_fit_returns_the_text_that_was_selected() {
+    let dir = TempDir::new("pptx");
+    let deck = Pptx::new(vec![slide(text_box(96, 72, 600, 60, &para("Top line here")) + &text_box(96, 500, 600, 60, &para("Lower words there")))]);
+    let p = dir.join("deck.pptx");
+    deck.write(&p);
+    let mut pv = Preview::new(documents::open(&p, &OpenContext { host: host(), ..OpenContext::default() }));
+    pv.set_mode(ViewMode::Fit);
+    let _ = pv.paint(976, 400, &FixedMeasure);
+    let vp = pv.viewport();
+    let f = pv.document_mut().view(&vp.text(), &FixedMeasure);
+    let (r, _, _) = find(&f, "Lower");
+    pv.press(r.x + 1, r.y + r.h / 2, false, &FixedMeasure);
+    pv.drag(r.x + r.w - 1, r.y + r.h / 2, &FixedMeasure);
+    pv.release();
+    assert_eq!(pv.copy(&FixedMeasure).as_deref(), Some("Lower words there"));
 }

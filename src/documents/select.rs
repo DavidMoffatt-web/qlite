@@ -18,7 +18,7 @@
 //! is selected when its middle lies between the two points in that order.
 
 use super::grid::{self, GridSource};
-use super::{Document, Frame, Item, Measure, Rect, TextStyle, Viewport, Wrapped};
+use super::{Document, Frame, Item, Measure, Rect, TextStyle, ViewMode, Viewport, Wrapped};
 
 /// What a document lets the user select, from [`Document::selectable`].
 pub enum Selectable<'a> {
@@ -478,7 +478,10 @@ impl Copier {
                 if pkey == key {
                     let space = if r.style.hidden { (r.style.size / 4).max(1) } else { layer.m.text_width(" ", r.style).max(1) };
                     let gap = x0 - px;
-                    if gap > 3 * space {
+                    // A PDF's justified lines stretch their spaces, and at small zooms its
+                    // rounded boxes do too: only a gap of over 1.5 em there is a column.
+                    let tab = if r.style.hidden { (r.style.size * 3 / 2).max(3 * space) } else { 3 * space };
+                    if gap > tab {
                         self.out.push('\t');
                     } else if 3 * gap > space && !pws && !starts_ws {
                         self.out.push(' ');
@@ -487,6 +490,11 @@ impl Copier {
                     match r.style.wrapped {
                         Wrapped::No => self.out.push_str("\r\n"),
                         Wrapped::Space if !pws && !starts_ws => self.out.push(' '),
+                        Wrapped::Hyphen => {
+                            if self.out.ends_with(['-', '\u{AD}']) {
+                                self.out.pop();
+                            }
+                        }
                         Wrapped::Space | Wrapped::Join => {}
                     }
                 }
@@ -513,7 +521,9 @@ impl Copier {
 /// The text between `a` and `b` (in either order is not allowed: `a` first), read from `doc`
 /// in text-only views of `vp` a few screens tall, up to [`COPY_CAP`]. `None` if it is empty.
 pub fn copy(doc: &mut dyn Document, vp: &Viewport, a: Point, b: Point, m: &dyn Measure) -> Option<String> {
-    let chunk_h = vp.height.saturating_mul(4).max(2048);
+    // In Fit a paged document scales its pages to the window's height, so a taller chunk would
+    // lay the text out smaller than the selection was made at: read it a window at a time.
+    let chunk_h = if vp.mode == ViewMode::Fit { vp.height.max(1) } else { vp.height.saturating_mul(4).max(2048) };
     // Start a screen above the first point: the line it is on may start higher.
     let mut top = a.y.max(0).saturating_sub(vp.height.max(0)).max(0);
     let mut copier = Copier { out: String::new(), prev: None };

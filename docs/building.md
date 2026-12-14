@@ -26,7 +26,7 @@ About tab's Beta and Test channels offer; new work lands on `test`, moves to `be
 The exe is `target/x86_64-pc-windows-gnu/release/qlite.exe`. Put `pdfium.dll` next to it: take
 `bin/pdfium.dll` from `pdfium-win-x64.tgz` of the
 [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) release named in
-`third_party/pdfium/VERSION` (`BUILD=8179` means release `chromium/8179`).
+`third_party/pdfium/VERSION` (`BUILD=8206` means release `chromium/8206`).
 `third_party/pdfium/SHA256SUMS` has the hashes to check it against.
 
 ## As an MSIX package

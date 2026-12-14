@@ -38,7 +38,7 @@ resvg = { version = "0.50", default-features = false, features = ["text", "syste
 
 # Windows-only: the window, the Helper and the pdfium-backed PDF document.
 [target.'cfg(windows)'.dependencies]
-pdfium-render = { version = "0.8", default-features = false, features = ["thread_safe", "pdfium_latest"] }
+pdfium-render = { version = "0.9", default-features = false, features = ["thread_safe", "pdfium_latest"] }
 # Already in the tree via windows; its `implement` macro builds the video frame callback.
 windows-core = "0.58"
 

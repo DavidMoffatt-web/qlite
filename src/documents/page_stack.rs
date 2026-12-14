@@ -14,7 +14,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use super::{theme, Bitmap, Color, Document, Frame, Item, Measure, Rect, Selectable, Size, Steps, TextStyle, ViewMode, Viewport};
+use super::{theme, Bitmap, Color, Document, Frame, Item, Measure, Rect, Selectable, Size, Steps, TextStyle, ViewMode, Viewport, Wrapped};
 
 /// Margin around the stack and gap between pages, in 96-dpi pixels at zoom 1.
 pub const MARGIN: i32 = 8;
@@ -416,4 +416,51 @@ impl<S: PageSource> Document for PagedDocument<S> {
         label(&mut f, vp, &layout, self.stack.len(), bg);
         f
     }
+}
+
+/// One line of a page's text layer, in page points with the origin at the bottom left (so
+/// `top > bottom`), and whether its last word ends in a hyphen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextLine {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub hyphen: bool,
+}
+
+/// How each line of a page's text follows the line before it, so that copying joins the lines
+/// a paragraph was wrapped into and starts a new line only between paragraphs. A page stores
+/// lines, not paragraphs, so this is a guess from the layout: a line continues the paragraph
+/// above when it is the same size, sits right under it (no paragraph gap), starts at the
+/// paragraph's left edge (no indent) and the line above ran on to about the paragraph's right
+/// edge (it was not a short last line). Runs only when text is selected or copied.
+pub fn line_joins(lines: &[TextLine]) -> Vec<Wrapped> {
+    let mut out = Vec::with_capacity(lines.len());
+    // The left and right edges of the paragraph so far.
+    let (mut left, mut right) = (f32::MAX, f32::MIN);
+    for (i, l) in lines.iter().enumerate() {
+        let h = l.top - l.bottom;
+        let joined = i > 0 && {
+            let p = &lines[i - 1];
+            let ph = p.top - p.bottom;
+            let gap = p.bottom - l.top;
+            let same_size = (h - ph).abs() <= 0.2 * ph.max(h);
+            let under = gap > -0.3 * h && gap < 0.6 * h;
+            // The first line of a paragraph may be indented; later ones start at its left edge.
+            let base = left.min(p.left);
+            let at_left = l.left <= base + 1.5 * h && l.left >= base - 4.0 * h;
+            let full = p.right >= right.max(l.right) - 4.0 * h;
+            same_size && under && at_left && full
+        };
+        if joined {
+            out.push(if lines[i - 1].hyphen { Wrapped::Hyphen } else { Wrapped::Space });
+            left = left.min(l.left);
+            right = right.max(l.right);
+        } else {
+            out.push(Wrapped::No);
+            (left, right) = (l.left, l.right);
+        }
+    }
+    out
 }

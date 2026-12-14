@@ -96,6 +96,9 @@ pub enum Wrapped {
     /// Wrapped with the space (if any) kept at the end of the line above: copied back onto it
     /// as is.
     Join,
+    /// A word split with a hyphen at the end of the line above: copied back onto it with the
+    /// hyphen dropped.
+    Hyphen,
 }
 
 impl Default for TextStyle {
