@@ -10,9 +10,14 @@
 //!   qlite.exe --admin-update [zip]   install a release over this copy (an administrator's, from a
 //!                                 zip with its SHA256SUMS.txt beside it, else from GitHub)
 //!   qlite.exe --admin-update --rollback   swap the previous version back in
+//!   qlite.exe --admin-update --test-copy [--rollback]   the same for the test copy beside this
+//!                                 one (made from this copy first if need be; see `test_copy`)
 //!   qlite.exe --admin-window      the administrator's "Update qlite for everyone" window (the
 //!                                 About tab starts it elevated; so does an elevated plain start
 //!                                 of a shared copy)
+//!   qlite.exe --admin-settings    the settings window over the administrator's file
+//!                                 (`%ProgramData%\qlite\settings.toml`): settings for every user,
+//!                                 opened elevated from the administrator's window
 //!   qlite.exe --helper --restart <pid>   the Helper started by the one it replaces, which has process
 //!                                 id <pid> (see `qlite::cli::restart_flag`); a bare --restart still works
 //!   qlite.exe --toggle <path>     as `qlite.exe <path>`, but closes the Preview if it already
@@ -48,6 +53,8 @@ pub enum Role {
     Remote(Remote),
     /// The administrator's update window: the same update as `--admin-update`, with buttons.
     AdminWindow,
+    /// The settings window over the administrator's file: settings for every user.
+    AdminSettings,
     /// The Helper's short-lived "Copy to..." process: asks for a folder over a Preview and
     /// copies its staging folder there, then exits.
     CopyOut(CopyOutArgs),
@@ -100,6 +107,9 @@ pub struct AdminUpdate {
     pub zip: Option<PathBuf>,
     /// `--rollback`: go back to the previous version instead of installing one.
     pub rollback: bool,
+    /// `--test-copy`: the test copy beside this one (see `crate::test_copy`), on the channel
+    /// the administrator's file names for it; made from this copy first if it isn't there.
+    pub test: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,7 +141,7 @@ pub fn parse(args: Vec<String>) -> Role {
     let mut decode = None;
     let mut settings = false;
     let mut updated_from = None;
-    let (mut admin, mut rollback, mut admin_window) = (false, false, false);
+    let (mut admin, mut rollback, mut admin_window, mut admin_settings, mut test_copy) = (false, false, false, false, false);
     let mut copy_out: Option<(Option<isize>, Option<usize>)> = None;
     let mut it = args.into_iter().peekable();
     while let Some(a) = it.next() {
@@ -174,7 +184,9 @@ pub fn parse(args: Vec<String>) -> Role {
             }
             "--admin-update" => admin = true,
             "--admin-window" => admin_window = true,
+            "--admin-settings" => admin_settings = true,
             "--rollback" => rollback = true,
+            "--test-copy" => test_copy = true,
             "--updated-from" => updated_from = it.next(),
             "--pdfium" => pdfium = it.next().map(PathBuf::from),
             "--decode-photo" => decode = it.next().map(|p| PhotoInput::File(PathBuf::from(p))),
@@ -194,11 +206,14 @@ pub fn parse(args: Vec<String>) -> Role {
     if copy_out.is_some() {
         return Role::Remote(Remote::Nothing);
     }
+    if admin_settings {
+        return Role::AdminSettings;
+    }
     if admin_window {
         return Role::AdminWindow;
     }
     if admin {
-        return Role::AdminUpdate(AdminUpdate { zip: file, rollback });
+        return Role::AdminUpdate(AdminUpdate { zip: file, rollback, test: test_copy });
     }
     if settings {
         return Role::Settings { updated_from };

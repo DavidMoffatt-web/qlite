@@ -144,16 +144,17 @@ fn updated_from_reaches_the_settings_window_and_is_not_a_file() {
 
 #[test]
 fn admin_update_takes_an_optional_zip_or_rollback() {
-    let zip = |z: &str| Role::AdminUpdate(AdminUpdate { zip: Some(PathBuf::from(z)), rollback: false });
-    assert_eq!(parse(args(&["--admin-update"])), Role::AdminUpdate(AdminUpdate { zip: None, rollback: false }));
+    let zip = |z: &str| Role::AdminUpdate(AdminUpdate { zip: Some(PathBuf::from(z)), rollback: false, test: false });
+    assert_eq!(parse(args(&["--admin-update"])), Role::AdminUpdate(AdminUpdate { zip: None, rollback: false, test: false }));
     assert_eq!(parse(args(&["--admin-update", "\\\\srv\\share\\qlite-0.2.0-win-x64.zip"])), zip("\\\\srv\\share\\qlite-0.2.0-win-x64.zip"));
     assert_eq!(parse(args(&["C:\\a b\\q.zip", "--admin-update"])), zip("C:\\a b\\q.zip"), "order doesn't matter");
-    assert_eq!(parse(args(&["--admin-update", "--rollback"])), Role::AdminUpdate(AdminUpdate { zip: None, rollback: true }));
-    assert_eq!(parse(args(&["--rollback", "--admin-update"])), Role::AdminUpdate(AdminUpdate { zip: None, rollback: true }));
+    assert_eq!(parse(args(&["--admin-update", "--rollback"])), Role::AdminUpdate(AdminUpdate { zip: None, rollback: true, test: false }));
+    assert_eq!(parse(args(&["--rollback", "--admin-update"])), Role::AdminUpdate(AdminUpdate { zip: None, rollback: true, test: false }));
     // Both are kept, for the runner to refuse.
-    assert_eq!(parse(args(&["--admin-update", "--rollback", "q.zip"])), Role::AdminUpdate(AdminUpdate { zip: Some(PathBuf::from("q.zip")), rollback: true }));
+    assert_eq!(parse(args(&["--admin-update", "--rollback", "q.zip"])), Role::AdminUpdate(AdminUpdate { zip: Some(PathBuf::from("q.zip")), rollback: true, test: false }));
     // --debug beside it changes nothing; --rollback alone is not a file to preview.
-    assert_eq!(parse(args(&["--admin-update", "--debug"])), Role::AdminUpdate(AdminUpdate { zip: None, rollback: false }));
+    assert_eq!(parse(args(&["--admin-update", "--debug"])), Role::AdminUpdate(AdminUpdate { zip: None, rollback: false, test: false }));
+    assert_eq!(parse(args(&["--admin-update", "--test-copy"])), Role::AdminUpdate(AdminUpdate { zip: None, rollback: false, test: true }));
     assert_eq!(parse(args(&["--rollback"])), Role::Helper);
 }
 
@@ -186,6 +187,8 @@ fn restart_takes_the_old_helpers_process_id_and_a_bare_one_still_works() {
 #[test]
 fn admin_window_is_its_own_role() {
     assert_eq!(parse(args(&["--admin-window"])), Role::AdminWindow);
+    assert_eq!(parse(args(&["--admin-settings"])), Role::AdminSettings);
+    assert_eq!(parse(args(&["--admin-settings", "--debug"])), Role::AdminSettings);
     assert_eq!(parse(args(&["--admin-window", "--debug"])), Role::AdminWindow);
     assert_eq!(parse(args(&["--admin-update", "--admin-window"])), Role::AdminWindow, "the window wins over the console update");
 }

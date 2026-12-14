@@ -36,18 +36,38 @@ To make qlite easy to find, you can also put a shortcut to `C:\Program Files\qli
 `qlite.exe`), then chooses **Start with Windows** in its tray menu. That adds a startup entry for
 that user only, and each user can turn it off again from the same menu.
 
-**For everyone at once.** Alternatively, add a value to the machine's Run key, from an administrator
-command prompt:
+**For everyone at once.** Alternatively, an administrator right-clicks `qlite.exe`, chooses **Run as
+administrator**, and ticks **Start qlite for every user when they sign in** in the window that opens
+(the same window as in step 5). That adds one value, `qlite`, under the machine's
+`HKLM\Software\Microsoft\Windows\CurrentVersion\Run` key, pointing at this `qlite.exe`; unticking
+removes it again. Nothing else in the key changes. From an administrator command prompt the same is:
 
-    reg add HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v qlite /d "\"C:\Program Files\qlite\qlite.exe\"" /f
+    reg add HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v qlite /d "\"C:\Program Files\qlite\qlite.exe\" --helper" /f
 
-qlite then starts for every user at their next sign-in. The tray's **Start with Windows** item only
-shows a user's own entry, so it stays unticked in this setup. Use one way or the other, not both.
+qlite then starts for every user at their next sign-in. In this setup the tray's **Start with
+Windows** item, and the box in the settings window, show ticked and greyed with "(on for everyone)",
+so users don't add an entry of their own. A user who already had one can still untick it. Two entries
+would do no harm (the second qlite sees the first and exits), but one is enough.
 
 On a copy users can't write to, **Update now** in the settings window can't update qlite, so you'll
 usually want the update check off for everyone (next step). You update it yourself (step 5).
 
 ## 4. Settings for everyone
+
+The easy way: open the administrator window (step 5) and press **Settings for everyone...**. It is
+the settings window, over the file below instead of your own:
+
+- A ticked box is on for everyone, an empty box off for everyone, and a filled box (the third
+  state; click again) leaves it to each user. Lists have a **Users choose** entry, the preview key
+  a **Users choose** button, and an empty row or column box leaves it to users too. Everything you
+  haven't set starts as users' choice.
+- **Lock this tab for users**, at the bottom, takes the whole tab out of users' hands (`[admin]
+  lock` below).
+- OK or Apply writes only what you changed, keeping any comments or keys you wrote by hand, and
+  makes `C:\ProgramData\qlite` owned by the Administrators group if it isn't there yet.
+- Every signed-in user's qlite picks the change up within a second or two; nobody restarts.
+
+The rest of this step is the file itself, for writing it by hand.
 
 If `C:\ProgramData\qlite\settings.toml` exists, qlite reads it in the background process, in every
 preview and in the settings window. It has the same format as a user's file. Any key it sets
@@ -139,11 +159,12 @@ Or from an administrator command prompt:
     icacls C:\ProgramData\qlite /setowner *S-1-5-32-544 /T
     icacls C:\ProgramData\qlite
 
-### Restart qlite after changing it
+### Changes reach users by themselves
 
-Each preview and the settings window read the file when they open, but the background process reads
-it only when it starts (or when the user saves in the settings window). After you create or change
-the file, restart qlite: tray > **Exit**, then start it again, or have users sign out and back in.
+Each preview and the settings window read the file when they open, and each user's background
+process watches the `C:\ProgramData\qlite` folder and reads the file again within a second or two
+of a change, whether you saved it from the window or in Notepad. (Versions before this one read it
+only at start: there, restart qlite after a change.)
 
 A line qlite can't read is skipped and the rest still apply. The `[window]` section is ignored.
 
@@ -158,8 +179,8 @@ file.
 ### From the settings window
 
 Sign in to the host as an administrator and open qlite's settings (tray > **Settings**). On a copy
-users can't change, the **About** tab shows **Update for everyone...** with the UAC shield. Press it
-and approve the prompt, and the "Update qlite for everyone" window opens:
+users can't change, the **About** tab shows **Administer for everyone...** with the UAC shield.
+Press it and approve the prompt, and the "qlite administrator" window opens:
 
 - **Update from GitHub** downloads the newest release and its `SHA256SUMS.txt`, checks them, and
   installs it. It only installs a release newer than this one. It asks GitHub even when
@@ -167,6 +188,11 @@ and approve the prompt, and the "Update qlite for everyone" window opens:
 - **Install from zip...** installs a zip you pick, with its `SHA256SUMS.txt` beside it (for hosts
   without internet, or to go back to a particular release).
 - **Roll back** swaps the previous version back in. It shows only when there is one.
+- **Start qlite for every user when they sign in** sets or removes the machine-wide startup entry
+  (step 3). If an entry points at a different `qlite.exe`, the window says so; untick and tick the
+  box to point it at this copy.
+- **Settings for everyone...** opens the settings window over the administrator's file (step 4).
+- **Test builds for some users**: see [Test builds](#test-builds-for-some-users) below.
 
 Above the steps, the window says which users are running qlite and, after an update or rollback,
 how many have moved over and who is still waiting for their previews to close. Each step is listed in the window, and each run adds a line to the update log, exactly as
@@ -202,6 +228,35 @@ share that doesn't deliver change notifications, users move over the next time q
 The previous version stays as `qlite.exe.old` and `pdfium.dll.old`. Only one previous version is
 kept; the next update replaces it.
 
+## Test builds for some users
+
+To try beta or test builds on the host without giving them to everyone, keep a second copy beside
+the main one and name the users who get it. In the administrator window:
+
+1. Pick **Beta builds** or **Test builds** next to **Get:**.
+2. Press **Install or update test copy**. The first time, this makes `C:\Program Files\qlite-test`
+   (the main copy's folder with `-test` added) from the main copy, then updates it from GitHub on
+   that channel. Later presses update it. **Roll back test copy** swaps its previous version back.
+3. Type the test users in **Test users** (`alice`, or `DOMAIN\alice`, separated by commas) and
+   press **Save**.
+
+Everyone still starts the main copy. A listed user's qlite hands over to the test copy at start,
+and within seconds of being added to the list (once their previews close). Take a name off and that
+user moves back the same way. The window shows the test copy's version and who is running it. The
+main copy stays on stable releases for everyone else.
+
+The list and channel live in the administrator's file:
+
+```toml
+[admin]
+test_users = ["alice", "CONTOSO\\bob"]
+test_channel = "beta"      # or "test"
+```
+
+From the command line, `--admin-update --test-copy` (with `--rollback`, or a zip path) does the same
+to the test copy. To remove the test copy, empty the list, wait for users to move back, and delete
+the `qlite-test` folder in Explorer.
+
 ## Rolling back
 
     start /wait "" "C:\Program Files\qlite\qlite.exe" --admin-update --rollback
@@ -235,18 +290,20 @@ copies follow it the same way.
   afterwards.
 - An administrator's update leaves the `.old` files for `--rollback`. qlite deletes them only after
   a user's own **Update now** on a copy of their own.
-- Running qlite elevated on a shared copy opens the update window above, not a second qlite.
+- Running qlite elevated on a shared copy opens the administrator window above, not a second qlite.
 
 ## Update log
 
 Every update and rollback (from the window or `--admin-update`) adds one tab-separated line to
 `C:\ProgramData\qlite\update.log` when that folder is already owned by Administrators (see above) or
 the update runs elevated and creates it. Otherwise it writes `qlite-update.log` beside `qlite.exe`.
-A line holds the UTC time, the user name, `update` or `rollback`, `from -> to`, the zip path or
+A line holds the UTC time, the user name, `update` or `rollback` (or `update test copy` and
+`rollback test copy`), `from -> to`, the zip path or
 `GitHub`, and `ok` or why not. qlite never removes lines from it.
 
 ## Uninstalling
 
-1. Remove the startup entries: users untick **Start with Windows** in the tray, or delete the `qlite`
-   value under `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` if you added it.
+1. Remove the startup entries: users untick **Start with Windows** in the tray, and untick **Start
+   qlite for every user when they sign in** in the administrator window (or delete the `qlite` value
+   under `HKLM\Software\Microsoft\Windows\CurrentVersion\Run`) if you set it.
 2. Once users have signed out, delete `C:\Program Files\qlite` and `C:\ProgramData\qlite`.

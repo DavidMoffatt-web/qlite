@@ -22,5 +22,6 @@ pub mod preview;
 pub mod quicklook_pipe;
 pub mod settings;
 pub mod shown;
+pub mod test_copy;
 pub mod update;
 pub mod update_cleanup;

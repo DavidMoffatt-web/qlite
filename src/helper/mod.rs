@@ -358,6 +358,18 @@ pub fn startup_command(exe: &Path) -> String {
     format!("\"{}\" --helper", exe.display())
 }
 
+/// The program a startup entry's `command` runs: the quoted path at its start, or the whole
+/// command up to its first ` --` flag when it isn't quoted (an entry typed by hand, such as
+/// `C:\qlite\qlite.exe`).
+pub fn startup_program(command: &str) -> Option<PathBuf> {
+    let command = command.trim();
+    let path = match command.strip_prefix('"') {
+        Some(rest) => &rest[..rest.find('"')?],
+        None => command.split(" --").next().unwrap_or_default().trim_end(),
+    };
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Ask the shell for the selection in the focused view, then report [`Event::Selected`].

@@ -116,6 +116,13 @@ pub fn same_folder(a: &Path, b: &Path) -> bool {
 /// Updates the copy that `exe` (this program's path, taken before anything moves) is, from
 /// `source`.
 pub fn install(exe: &Path, source: &mut dyn ReleaseSource, front: &mut dyn FrontEnd) -> Outcome {
+    install_over(exe, Version::current(), source, front)
+}
+
+/// [`install`] for a copy at `exe` that may not be this program (the administrator's window
+/// updating the test copy, say), whose version is `installed` (None when it can't be read:
+/// the latest release is then installed whatever its version).
+pub fn install_over(exe: &Path, installed: Option<Version>, source: &mut dyn ReleaseSource, front: &mut dyn FrontEnd) -> Outcome {
     let Some(dir) = copy_dir(exe) else { return Outcome::NotQliteCopy };
     front.progress(Progress::Folder(dir));
     let chosen = source.chosen();
@@ -124,12 +131,12 @@ pub fn install(exe: &Path, source: &mut dyn ReleaseSource, front: &mut dyn Front
         Err(why) => return Outcome::NoRelease { chosen, why },
     };
     if !chosen {
-        match latest_step(version, Version::current()) {
+        match latest_step(version, installed) {
             LatestStep::UpToDate => return Outcome::UpToDate(version),
             LatestStep::Downgrade => return Outcome::Older(version),
             LatestStep::Install => {}
         }
-    } else if Some(version) == Version::current() {
+    } else if Some(version) == installed {
         front.progress(Progress::Reinstalling);
     }
     let files = match source.files(version, &mut |p| front.progress(p)) {

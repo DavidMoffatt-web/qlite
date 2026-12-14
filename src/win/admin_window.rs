@@ -1,14 +1,20 @@
-//! The administrator's "Update qlite for everyone" window (`qlite.exe --admin-window`): the
-//! same update as `qlite.exe --admin-update`, with buttons. The About tab of a shared copy
-//! starts it elevated for an administrator (one UAC prompt), and an elevated plain start of a
-//! shared copy opens it instead of a tray process.
+//! The administrator's window for a shared copy (`qlite.exe --admin-window`): the same update
+//! as `qlite.exe --admin-update`, with buttons; "Start qlite for every user"; and "Settings for
+//! everyone...", which opens the settings window over the administrator's file
+//! (`--admin-settings`, elevated like this window). The About tab of a shared copy starts it
+//! elevated for an administrator (one UAC prompt), and an elevated plain start of a shared copy
+//! opens it instead of a tray process.
 //!
 //! The run itself is `admin_update::act` on a thread of its own: it checks the release against
 //! its SHA256SUMS.txt, renames the old files aside (one previous version kept), puts them back
 //! if anything fails, and adds a line to the update log. Each line it says lands in the window
-//! as a message carrying a boxed `String`. Nothing here touches a running Helper: every user's
+//! as a message carrying a boxed `String`.
+//!
+//! "Start qlite for everyone" sets or removes the machine's startup entry (the value `qlite`
+//! under HKLM `...\CurrentVersion\Run`), so every user's qlite starts at sign-in. Nothing here touches a running Helper: every user's
 //! qlite sees qlite.exe change and moves over once its Previews close (`self_watch.rs`). This
-//! process reads and writes no one's settings.
+//! process reads and writes no one's settings; the settings window it opens writes only the
+//! administrator's file, which every user's qlite follows (`admin_watch.rs`).
 
 use std::{
     cell::{Cell, RefCell},
@@ -40,11 +46,11 @@ use windows::{
 use super::admin_update::{self, Say};
 
 const CLASS: PCWSTR = w!("qlite_admin_update");
-const TITLE: &str = "Update qlite for everyone";
+const TITLE: &str = "qlite administrator";
 
 /// The client size, in 96-DPI pixels.
 const CLIENT_W: i32 = 560;
-const CLIENT_H: i32 = 420;
+const CLIENT_H: i32 = 640;
 
 const ID_GITHUB: i32 = 101;
 const ID_ZIP: i32 = 102;
@@ -52,6 +58,16 @@ const ID_ROLLBACK: i32 = 103;
 const ID_LOG: i32 = 104;
 const ID_NOTE: i32 = 105;
 const ID_USERS: i32 = 106;
+const ID_SETTINGS: i32 = 108;
+const ID_TESTSTATUS: i32 = 110;
+const ID_TESTCHANNEL: i32 = 111;
+const ID_TESTUPDATE: i32 = 112;
+const ID_TESTROLLBACK: i32 = 113;
+const ID_TESTUSERS: i32 = 114;
+const ID_TESTSAVE: i32 = 115;
+/// The test copy's channels, in the list's order.
+const TEST_CHANNELS: [(update::Channel, &str); 2] = [(update::Channel::Beta, "Beta builds"), (update::Channel::Test, "Test builds (newest)")];
+const ID_EVERYONE: i32 = 107;
 /// The timer that looks again at who runs qlite.
 const USERS_TIMER: usize = 1;
 const USERS_EVERY_MS: u32 = 2000;
@@ -87,9 +103,14 @@ fn scale(v: i32, dpi: u32) -> i32 {
     (v as i64 * dpi as i64 / 96) as i32
 }
 
-/// This copy's folder, if it is a `qlite.exe`.
+/// The main copy's folder: this one's, or the one beside it when this is the test copy.
 fn folder() -> Option<PathBuf> {
-    update::run::copy_dir(&std::env::current_exe().ok()?).map(std::path::Path::to_path_buf)
+    update::run::copy_dir(&std::env::current_exe().ok()?).map(|d| qlite::test_copy::main_of(d, qlite::test_copy::has_exe))
+}
+
+/// The test copy's folder (there or not).
+fn test_folder() -> Option<PathBuf> {
+    folder().map(|d| qlite::test_copy::test_of(&d, qlite::test_copy::has_exe))
 }
 
 /// Whether the previous version is there to go back to.
@@ -145,7 +166,9 @@ pub fn run() {
         } else if shared == Some(false) {
             say(main, "Note: users can change this folder themselves, so it isn't a shared copy. Each user's own Update now works here too.");
         }
+        say_everyone(main);
         show_users(main);
+        fill_test(main);
         SetTimer(main, USERS_TIMER, USERS_EVERY_MS, None);
         let _ = ShowWindow(main, SW_SHOW);
         let _ = SetForegroundWindow(main);
@@ -173,22 +196,48 @@ unsafe fn add(main: HWND, class: PCWSTR, text: &str, style: u32, ex: WINDOW_EX_S
 
 unsafe fn build(main: HWND, _hinst: HINSTANCE) {
     let btn = w!("BUTTON");
-    add(
-        main,
-        w!("STATIC"),
-        "Installs a release for every user of this computer. Each user's qlite moves over to it by itself once their previews close; nobody has to sign out. Your own open previews close first.",
-        0,
-        WINDOW_EX_STYLE(0),
-        ID_NOTE,
-        (14, 12, 532, 52),
-    );
+    let heading = |text: &str, y: i32| add(main, w!("STATIC"), text, 0, WINDOW_EX_STYLE(0), -1, (14, y, 532, 20));
+    let note = |text: &str, rect| add(main, w!("STATIC"), text, 0, WINDOW_EX_STYLE(0), ID_NOTE, rect);
     let push = (BS_PUSHBUTTON as u32) | WS_TABSTOP.0;
-    add(main, btn, "Update from GitHub", (BS_DEFPUSHBUTTON as u32) | WS_TABSTOP.0, WINDOW_EX_STYLE(0), ID_GITHUB, (14, 70, 170, 30));
-    add(main, btn, "Install from zip...", push, WINDOW_EX_STYLE(0), ID_ZIP, (194, 70, 170, 30));
-    add(main, btn, "Roll back", push, WINDOW_EX_STYLE(0), ID_ROLLBACK, (374, 70, 172, 30));
+
+    heading("Update qlite for everyone", 12);
+    note(
+        "Installs a release for every user of this computer. Each user's qlite moves over to it by itself once their previews close; nobody has to sign out. Your own open previews close first.",
+        (14, 34, 532, 52),
+    );
+    add(main, btn, "Update from GitHub", (BS_DEFPUSHBUTTON as u32) | WS_TABSTOP.0, WINDOW_EX_STYLE(0), ID_GITHUB, (14, 90, 170, 30));
+    add(main, btn, "Install from zip...", push, WINDOW_EX_STYLE(0), ID_ZIP, (194, 90, 170, 30));
+    add(main, btn, "Roll back", push, WINDOW_EX_STYLE(0), ID_ROLLBACK, (374, 90, 172, 30));
+    add(main, w!("STATIC"), "", 0, WINDOW_EX_STYLE(0), ID_USERS, (14, 128, 532, 36));
+
+    heading("Every user of this computer", 176);
+    add(main, btn, "Start qlite for every user when they sign in", (BS_AUTOCHECKBOX as u32) | WS_TABSTOP.0, WINDOW_EX_STYLE(0), ID_EVERYONE, (14, 198, 532, 22));
+    add(main, btn, "Settings for everyone...", push, WINDOW_EX_STYLE(0), ID_SETTINGS, (14, 228, 190, 30));
+    note(
+        "File types, file managers, the sandbox, update checks: set them for every user, or lock whole tabs. Signed-in users get the change within seconds.",
+        (214, 224, 332, 52),
+    );
+
+    heading("Test builds for some users", 280);
+    add(main, w!("STATIC"), "", 0, WINDOW_EX_STYLE(0), ID_TESTSTATUS, (14, 302, 532, 36));
+    add(main, w!("STATIC"), "Get:", 0, WINDOW_EX_STYLE(0), -1, (14, 347, 34, 20));
+    let channel = add(main, w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_TESTCHANNEL, (50, 342, 172, 200));
+    for (_, name) in TEST_CHANNELS {
+        let t = wide(name);
+        SendMessageW(channel, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
+    }
+    add(main, btn, "Install or update test copy", push, WINDOW_EX_STYLE(0), ID_TESTUPDATE, (232, 340, 180, 30));
+    add(main, btn, "Roll back test copy", push, WINDOW_EX_STYLE(0), ID_TESTROLLBACK, (420, 340, 126, 30));
+    add(main, w!("STATIC"), "Test users:", 0, WINDOW_EX_STYLE(0), -1, (14, 385, 80, 20));
+    add(main, w!("EDIT"), "", ES_AUTOHSCROLL as u32 | WS_TABSTOP.0, WS_EX_CLIENTEDGE, ID_TESTUSERS, (96, 381, 352, 24));
+    add(main, btn, "Save", push, WINDOW_EX_STYLE(0), ID_TESTSAVE, (456, 379, 90, 28));
+    note(
+        "Names as Windows shows them (alice, or DOMAIN\\alice), separated by commas. Listed users move to the test copy within seconds once their previews close; take a name off to move them back.",
+        (96, 410, 450, 46),
+    );
+
     let log = (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL.0 | WS_TABSTOP.0;
-    add(main, w!("STATIC"), "", 0, WINDOW_EX_STYLE(0), ID_USERS, (14, 110, 532, 36));
-    add(main, w!("EDIT"), "", log, WS_EX_CLIENTEDGE, ID_LOG, (14, 152, 532, 212));
+    add(main, w!("EDIT"), "", log, WS_EX_CLIENTEDGE, ID_LOG, (14, 462, 532, 124));
     add(main, btn, "Close", push, WINDOW_EX_STYLE(0), ID_CLOSE, (CLIENT_W - 104, CLIENT_H - 44, 90, 30));
 }
 
@@ -222,7 +271,183 @@ fn refresh(main: HWND) {
         }
         let _ = EnableWindow(item(main, ID_ROLLBACK), idle && has_previous());
         let _ = EnableWindow(item(main, ID_CLOSE), !busy());
+        let _ = EnableWindow(item(main, ID_EVERYONE), super::trust::elevated());
+        let _ = EnableWindow(item(main, ID_SETTINGS), super::trust::elevated());
+        let test_there = test_folder().is_some_and(|d| d.join("qlite.exe").is_file());
+        let _ = EnableWindow(item(main, ID_TESTUPDATE), idle);
+        let _ = EnableWindow(item(main, ID_TESTROLLBACK), idle && test_there && test_folder().is_some_and(|d| d.join("qlite.exe.old").is_file()));
+        for id in [ID_TESTCHANNEL, ID_TESTUSERS, ID_TESTSAVE] {
+            let _ = EnableWindow(item(main, id), super::trust::elevated());
+        }
+        let on = super::tray::machine_startup().is_some();
+        SendMessageW(item(main, ID_EVERYONE), BM_SETCHECK, WPARAM(usize::from(on)), LPARAM(0));
     }
+}
+
+/// The machine's startup entry for this copy: its folder's qlite.exe, quoted, as the Helper.
+fn everyone_command() -> Option<String> {
+    Some(qlite::helper::startup_command(&folder()?.join("qlite.exe")))
+}
+
+/// Says what the machine's startup entry does now, if there is one.
+fn say_everyone(main: HWND) {
+    let Some(command) = super::tray::machine_startup() else { return };
+    let ours = folder().map(|d| d.join("qlite.exe"));
+    match qlite::helper::startup_program(&command) {
+        Some(p) if ours.is_some_and(|o| same_exe(&p, &o)) => {
+            say(main, "qlite starts for every user when they sign in.");
+        }
+        _ => say(main, &format!("The machine's startup entry runs {command}, not this copy. Untick and tick the box to point it here.")),
+    }
+}
+
+/// Whether `a` and `b` name the same qlite.exe (Windows paths ignore case).
+fn same_exe(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    name(a) == name(b) && matches!((a.parent(), b.parent()), (Some(x), Some(y)) if update::run::same_folder(x, y))
+}
+
+/// Turns the machine's startup entry on (pointing at this copy) or off.
+fn toggle_everyone(main: HWND) {
+    let on = super::tray::machine_startup().is_none();
+    let result = if on { everyone_command().map_or(Ok(()), |c| super::tray::set_machine_startup(Some(&c))) } else { super::tray::set_machine_startup(None) };
+    match result {
+        Ok(()) if on => say(main, "qlite now starts for every user at their next sign-in. Users already signed in keep the qlite they have."),
+        Ok(()) => say(main, "qlite no longer starts for everyone. Users who ticked Start with Windows in their own tray menu still get it."),
+        Err(e) => say(main, &format!("Couldn't change the startup entry: {}", e.message())),
+    }
+    refresh(main);
+}
+
+/// Opens the settings window over the administrator's file, as a process of its own (elevated,
+/// as this one is), so this window's memory stays as small as it is.
+fn open_settings(main: HWND) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--admin-settings");
+    if qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        cmd.arg("--debug");
+    }
+    if let Err(e) = cmd.spawn() {
+        say(main, &format!("Couldn't open the settings window: {e}"));
+    }
+}
+
+/// Fills the test section from the administrator's file: the channel and the users.
+fn fill_test(main: HWND) {
+    let admin = super::trust::admin_settings().unwrap_or_default();
+    let channel = qlite::test_copy::channel(&admin);
+    let sel = TEST_CHANNELS.iter().position(|(c, _)| *c == channel).unwrap_or(0);
+    let users = wide(&qlite::test_copy::users(&admin).join(", "));
+    unsafe {
+        SendMessageW(item(main, ID_TESTCHANNEL), CB_SETCURSEL, WPARAM(sel), LPARAM(0));
+        let _ = SetWindowTextW(item(main, ID_TESTUSERS), PCWSTR(users.as_ptr()));
+    }
+    show_test(main);
+}
+
+/// The test copy's line: its version and folder, and who runs it now.
+fn show_test(main: HWND) {
+    let Some(dir) = test_folder() else { return };
+    let exe = dir.join("qlite.exe");
+    let text = if exe.is_file() {
+        let version = admin_update::file_version(&exe).map_or_else(|| "?".to_string(), |v| v.to_string());
+        let users: Vec<String> = running_users(&dir).into_iter().map(|u| u.user).collect();
+        let running = if users.is_empty() { "Nobody is running it right now.".to_string() } else { format!("Running for: {}.", users.join(", ")) };
+        format!("Test copy: qlite {version} in {}. {running}", dir.display())
+    } else {
+        format!("No test copy yet. Install makes one in {} from this copy, then updates it.", dir.display())
+    };
+    let text = wide(&text);
+    unsafe {
+        let _ = SetWindowTextW(item(main, ID_TESTSTATUS), PCWSTR(text.as_ptr()));
+    }
+}
+
+fn save_test_users(main: HWND) {
+    let edit = item(main, ID_TESTUSERS);
+    let mut buf = vec![0u16; 4096];
+    let n = unsafe { GetWindowTextW(edit, &mut buf) };
+    let names = qlite::test_copy::parse_names(&String::from_utf16_lossy(&buf[..n.max(0) as usize]));
+    let change = if names.is_empty() {
+        qlite::settings::Edit::Remove { section: "admin", key: "test_users" }
+    } else {
+        qlite::settings::Edit::Set { section: "admin", key: "test_users", value: qlite::test_copy::users_value(&names) }
+    };
+    match save_admin_file(&[change]) {
+        Ok(()) if names.is_empty() => say(main, "No test users now: anyone on the test copy moves back once their previews close."),
+        Ok(()) => say(main, &format!("Test users: {}. They move to the test copy once their previews close.", names.join(", "))),
+        Err(why) => say(main, &why),
+    }
+    fill_test(main);
+}
+
+fn save_test_channel(main: HWND) {
+    let sel = unsafe { SendMessageW(item(main, ID_TESTCHANNEL), CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 };
+    let Some((channel, name)) = usize::try_from(sel).ok().and_then(|i| TEST_CHANNELS.get(i)) else { return };
+    let change = qlite::settings::Edit::Set { section: "admin", key: "test_channel", value: format!("\"{}\"", channel.name()) };
+    match save_admin_file(&[change]) {
+        Ok(()) => say(main, &format!("Install or update test copy now takes {}.", name.to_lowercase())),
+        Err(why) => say(main, &why),
+    }
+}
+
+/// Makes `edits` in the administrator's file (`%ProgramData%\qlite\settings.toml`), first
+/// making its folder, owned by the Administrators group, if it isn't there. Err says why not.
+pub fn save_admin_file(edits: &[qlite::settings::Edit]) -> Result<(), String> {
+    let path = qlite::settings::admin_path().ok_or("There is no ProgramData folder.")?;
+    let (dir, state) = super::trust::admin_folder();
+    match (dir, state) {
+        (Some(dir), update::FolderState::Missing) => super::trust::make_admin_folder(&dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?,
+        (_, update::FolderState::Trusted) => {}
+        _ => {
+            return Err(format!(
+                "{} isn't owned by this computer's Administrators group, so qlite ignores it. In Explorer: Properties > Security > Advanced on that folder, change the owner to Administrators and tick \"Replace owner on subcontainers and objects\".",
+                path.parent().map_or_else(String::new, |p| p.display().to_string())
+            ))
+        }
+    }
+    write_admin_file(&path, edits).map_err(|e| format!("Couldn't save {}: {e}", path.display()))?;
+    if super::trust::admin_settings().is_none() {
+        return Err(format!("Saved {}, but it isn't owned by the Administrators group, so users' qlite ignores it.", path.display()));
+    }
+    Ok(())
+}
+
+/// Writes the administrator's file through handles checked once open (`trust::open_checked`):
+/// it is read only if an administrator owns it and it is no link, and the new text goes to
+/// `settings.toml.new`, likewise checked, before it is renamed over. Users may be able to add
+/// files to this folder (one made before qlite made it closed), so a link or a file planted
+/// under either name is refused, never written through.
+fn write_admin_file(path: &std::path::Path, edits: &[qlite::settings::Edit]) -> Result<(), String> {
+    use super::trust::{open_checked, How, Refused, Whose};
+    use std::io::{Read, Write};
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let current = match open_checked(path, How::Read, Whose::Admin) {
+        Ok(mut file) => {
+            let mut text = String::new();
+            file.read_to_string(&mut text).map_err(|e| e.to_string())?;
+            Some(text)
+        }
+        Err(Refused::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(Refused::Io(e)) => return Err(e.to_string()),
+        Err(refused) => return Err(format!("not writing it: {}", refused.reason())),
+    };
+    let text = qlite::settings::admin_text(current.as_deref(), edits);
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".new");
+    let temp = PathBuf::from(temp);
+    {
+        let mut file = match open_checked(&temp, How::Replace, Whose::Admin) {
+            Ok(f) => f,
+            Err(Refused::Io(e)) => return Err(e.to_string()),
+            Err(refused) => return Err(format!("not writing {}: {}", temp.display(), refused.reason())),
+        };
+        file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&temp, path).map_err(|e| e.to_string())
 }
 
 /// Adds `text` as a line at the end of the log box.
@@ -291,13 +516,18 @@ fn pick_zip(main: HWND) -> Option<PathBuf> {
 
 fn command(main: HWND, id: i32) {
     match id {
-        ID_GITHUB => start(main, AdminUpdate { zip: None, rollback: false }),
+        ID_GITHUB => start(main, AdminUpdate { zip: None, rollback: false, test: false }),
         ID_ZIP => {
             if let Some(zip) = pick_zip(main) {
-                start(main, AdminUpdate { zip: Some(zip), rollback: false });
+                start(main, AdminUpdate { zip: Some(zip), rollback: false, test: false });
             }
         }
-        ID_ROLLBACK => start(main, AdminUpdate { zip: None, rollback: true }),
+        ID_ROLLBACK => start(main, AdminUpdate { zip: None, rollback: true, test: false }),
+        ID_EVERYONE => toggle_everyone(main),
+        ID_SETTINGS => open_settings(main),
+        ID_TESTUPDATE => start(main, AdminUpdate { zip: None, rollback: false, test: true }),
+        ID_TESTROLLBACK => start(main, AdminUpdate { zip: None, rollback: true, test: true }),
+        ID_TESTSAVE => save_test_users(main),
         ID_CLOSE if !busy() => unsafe {
             let _ = DestroyWindow(main);
         },
@@ -309,8 +539,11 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
     unsafe {
         match msg {
             WM_COMMAND => {
-                if (wparam.0 >> 16) as u32 == BN_CLICKED {
-                    command(hwnd, (wparam.0 & 0xffff) as i32);
+                let (id, code) = ((wparam.0 & 0xffff) as i32, (wparam.0 >> 16) as u32);
+                if code == BN_CLICKED {
+                    command(hwnd, id);
+                } else if id == ID_TESTCHANNEL && code == CBN_SELCHANGE {
+                    save_test_channel(hwnd);
                 }
                 LRESULT(0)
             }
@@ -325,6 +558,7 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                     SWAPPED.store(true, Ordering::Relaxed);
                 }
                 show_users(hwnd);
+                show_test(hwnd);
                 let code = wparam.0 as i32;
                 if code != update::exit::OK {
                     say(hwnd, &format!("Stopped with code {code} (the same codes as --admin-update)."));
@@ -334,6 +568,7 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             }
             WM_TIMER if wparam.0 == USERS_TIMER => {
                 show_users(hwnd);
+                show_test(hwnd);
                 LRESULT(0)
             }
             WM_CTLCOLORSTATIC => {

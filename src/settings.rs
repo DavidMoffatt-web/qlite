@@ -839,6 +839,18 @@ pub fn merge_admin(s: &mut Settings, admin: &str) -> Vec<(&'static str, &'static
             }
         }
     }
+    for key in merge_keys(s, admin) {
+        if !locked.contains(&key) {
+            locked.push(key);
+        }
+    }
+    locked
+}
+
+/// Takes each value `admin` sets into `s` (as the user's file reads it) and returns those
+/// keys, in file order. Lines that can't be read, or name no setting, are skipped.
+fn merge_keys(s: &mut Settings, admin: &str) -> Vec<(&'static str, &'static str)> {
+    let mut set: Vec<(&'static str, &'static str)> = Vec::new();
     let mut section = String::new();
     for raw in admin.lines() {
         let line = strip_comment(raw).trim();
@@ -855,11 +867,11 @@ pub fn merge_admin(s: &mut Settings, admin: &str) -> Vec<(&'static str, &'static
         let (key, value) = (key.trim(), value.trim());
         let Some(f) = field(&section, key) else { continue };
         let Some(known) = f.keys.each().into_iter().find(|k| *k == key) else { continue };
-        if (f.read)(s, key, value).is_ok() && !locked.contains(&(f.section, known)) {
-            locked.push((f.section, known));
+        if (f.read)(s, key, value).is_ok() && !set.contains(&(f.section, known)) {
+            set.push((f.section, known));
         }
     }
-    locked
+    set
 }
 
 /// The sections that can be locked whole with `[admin] lock`: every section of the file but
@@ -883,9 +895,23 @@ pub fn admin_locks(admin: &str) -> Vec<&'static str> {
 
 /// [`admin_locks`], and the names in `lock` that are no section qlite can lock.
 pub fn admin_lock_names(admin: &str) -> (Vec<&'static str>, Vec<String>) {
-    let mut section = "";
     let (mut out, mut unknown) = (Vec::new(), Vec::new());
     let lockable = lockable();
+    for name in admin_list(admin, "lock") {
+        match lockable.iter().find(|l| l.eq_ignore_ascii_case(&name)) {
+            Some(known) if !out.contains(known) => out.push(*known),
+            Some(_) => {}
+            None => unknown.push(name),
+        }
+    }
+    (out, unknown)
+}
+
+/// The strings `key` under `[admin]` holds: a list (`["a", "b"]`, on one line or several) or
+/// one value (`"a"`), unquoted (`\\` in a quoted value is one backslash). Empty without it.
+pub fn admin_list(admin: &str, key: &str) -> Vec<String> {
+    let mut section = "";
+    let mut out = Vec::new();
     let mut lines = admin.lines();
     while let Some(raw) = lines.next() {
         let line = strip_comment(raw).trim();
@@ -893,8 +919,8 @@ pub fn admin_lock_names(admin: &str) -> (Vec<&'static str>, Vec<String>) {
             section = header(line).unwrap_or("");
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else { continue };
-        if section != "admin" || key.trim() != "lock" {
+        let Some((k, value)) = line.split_once('=') else { continue };
+        if section != "admin" || k.trim() != key {
             continue;
         }
         let mut value = value.trim().to_string();
@@ -907,15 +933,17 @@ pub fn admin_lock_names(admin: &str) -> (Vec<&'static str>, Vec<String>) {
             }
         }
         let list = value.strip_prefix('[').map_or(value.as_str(), |v| v.split(']').next().unwrap_or(v));
-        for name in list.split(',').map(|n| n.trim().trim_matches('"').trim()).filter(|n| !n.is_empty()) {
-            match lockable.iter().find(|l| l.eq_ignore_ascii_case(name)) {
-                Some(known) if !out.contains(known) => out.push(*known),
-                Some(_) => {}
-                None => unknown.push(name.to_string()),
+        for name in list.split(',').map(|n| n.trim()).filter(|n| !n.is_empty()) {
+            let name = match name.strip_prefix('"').and_then(|n| n.strip_suffix('"')) {
+                Some(quoted) => quoted.replace("\\\\", "\\"),
+                None => name.trim_matches('"').to_string(),
+            };
+            if !name.trim().is_empty() {
+                out.push(name.trim().to_string());
             }
         }
     }
-    (out, unknown)
+    out
 }
 
 /// [`load_or_create`] for `path` (the defaults when None), with the text of the
@@ -939,11 +967,98 @@ pub fn unlocked(edits: Vec<Edit>, locked: &[(&str, &str)]) -> Vec<Edit> {
     edits.into_iter().filter(|e| !matches!(e, Edit::Set { section, key, .. } if locked.contains(&(*section, *key)))).collect()
 }
 
+/// What the administrator's file says, as the administrator's settings window shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdminFile {
+    /// qlite's defaults, with each value the file sets taken in.
+    pub settings: Settings,
+    /// The keys the file sets, in file order: every other key is each user's choice.
+    pub set: Vec<(&'static str, &'static str)>,
+    /// The sections `[admin] lock` names.
+    pub locks: Vec<&'static str>,
+}
+
+impl AdminFile {
+    /// Reads the administrator's file `text` (empty when there is none).
+    pub fn read(text: &str) -> AdminFile {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let mut settings = Settings::default();
+        let set = merge_keys(&mut settings, text);
+        AdminFile { settings, set, locks: admin_locks(text) }
+    }
+
+    /// Whether the file sets `section.key`.
+    pub fn sets(&self, section: &str, key: &str) -> bool {
+        self.set.iter().any(|(s, k)| *s == section && *k == key)
+    }
+
+    /// The edits that turn the file `before` describes into this one: a value for each key
+    /// this one sets that `before` didn't set or set differently, a removal for each key only
+    /// `before` set, and `[admin] lock` when the locked sections differ. Nothing else in the
+    /// file changes, so comments, keys qlite doesn't know and lines it couldn't read all stay.
+    pub fn edits_from(&self, before: &AdminFile) -> Vec<Edit> {
+        let mut out = Vec::new();
+        for f in FIELDS {
+            for key in f.keys.each() {
+                let (was, now) = (before.sets(f.section, key), self.sets(f.section, key));
+                let value = (f.write)(&self.settings, key);
+                if now && (!was || (f.write)(&before.settings, key) != value) {
+                    out.push(Edit::Set { section: f.section, key, value });
+                } else if was && !now {
+                    out.push(Edit::Remove { section: f.section, key });
+                }
+            }
+        }
+        let same = self.locks.len() == before.locks.len() && self.locks.iter().all(|l| before.locks.contains(l));
+        if !same {
+            if self.locks.is_empty() {
+                out.push(Edit::Remove { section: "admin", key: "lock" });
+            } else {
+                // In the file's section order, so the line reads the same however it was ticked.
+                let names: Vec<String> = lockable().into_iter().filter(|l| self.locks.contains(l)).map(quoted).collect();
+                out.push(Edit::Set { section: "admin", key: "lock", value: format!("[{}]", names.join(", ")) });
+            }
+        }
+        out
+    }
+}
+
+/// What a new administrator's file starts as, before the first value goes in.
+pub const ADMIN_FILE_HEADER: &str = "# qlite settings for every user of this computer, made by qlite's administrator window.\n\
+# A key set here overrides each user's own value; a key left out stays each user's choice.\n\
+# [admin] lock = [\"types\", ...] takes whole sections out of users' hands.\n";
+
+/// The administrator's file's new text: `current` (None when there is no file yet, which
+/// starts as [`ADMIN_FILE_HEADER`], never [`DEFAULT_FILE`], which would set every key for
+/// everyone) with `edits` made.
+pub fn admin_text(current: Option<&str>, edits: &[Edit]) -> String {
+    let text = current.unwrap_or(ADMIN_FILE_HEADER);
+    apply_edits(text.strip_prefix('\u{feff}').unwrap_or(text), edits)
+}
+
+/// Makes `edits` in the administrator's file at `path`, read fresh (see [`admin_text`]),
+/// written as [`save_edits`] writes, in one step. For tests and tools: qlite's own
+/// administrator window writes through handles it has checked (`win::admin_window`).
+pub fn save_admin_edits(path: &Path, edits: &[Edit]) -> std::io::Result<()> {
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let current = match std::fs::read_to_string(path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    replace_file(path, &admin_text(current.as_deref(), edits))
+}
+
 /// One value to write into the settings file, as the file holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
     /// Sets `section.key` to `value` (already in the file's form: strings quoted).
     Set { section: &'static str, key: &'static str, value: String },
+    /// Takes `section.key` out of the file (only the administrator's file does this: a key it
+    /// doesn't set is each user's choice again).
+    Remove { section: &'static str, key: &'static str },
     /// Drops the Preview's remembered placement, so the next one opens beside Explorer.
     ForgetWindow,
 }
@@ -984,16 +1099,21 @@ fn window_edits(rect: WindowRect) -> Vec<Edit> {
 pub fn apply_edits(text: &str, edits: &[Edit]) -> String {
     let mut sections: Vec<(&str, Vec<(&str, String)>)> = Vec::new();
     let mut forget = false;
+    let mut removed: Vec<(&str, &str)> = Vec::new();
     for e in edits {
         match e {
             Edit::Set { section, key, value } => match sections.iter_mut().find(|(s, _)| s == section) {
                 Some((_, values)) => values.push((key, value.clone())),
                 None => sections.push((section, vec![(key, value.clone())])),
             },
+            Edit::Remove { section, key } => removed.push((*section, *key)),
             Edit::ForgetWindow => forget = true,
         }
     }
     let mut out = text.to_string();
+    if !removed.is_empty() {
+        out = without_keys(&out, &removed);
+    }
     for (section, values) in &sections {
         out = with_values(&out, section, values);
     }
@@ -1087,6 +1207,26 @@ pub fn with_theme(text: &str, choice: Choice) -> String {
 /// `text` with `[view]`'s `key` set to `mode`, every other line kept as the user wrote it.
 pub fn with_view(text: &str, key: &'static str, mode: ViewMode) -> String {
     Change::View(key, mode).apply(text)
+}
+
+/// `text` without the lines that set any of `keys` (each a `(section, key)`); every other
+/// line, the sections' headers and comments included, stays as it was.
+fn without_keys(text: &str, keys: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut current = String::new();
+    for raw in text.lines() {
+        let line = strip_comment(raw).trim();
+        if let Some(name) = header(line) {
+            current = name.to_string();
+        } else if let Some((k, _)) = line.split_once('=') {
+            if keys.iter().any(|(s, key)| *s == current && *key == k.trim()) {
+                continue;
+            }
+        }
+        out.push_str(raw);
+        out.push('\n');
+    }
+    out
 }
 
 /// `text` without the `[window]` placement values; the section and its comments stay.

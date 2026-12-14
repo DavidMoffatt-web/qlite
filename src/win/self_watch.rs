@@ -134,6 +134,17 @@ fn run(exit: fn(), started: FileId) {
     }
 }
 
+/// Hands this Helper over to the copy of qlite at `exe` (the test copy, or back to the main
+/// one): waits for every Preview to close, starts it as a restarted Helper and calls `exit`
+/// once it is up. False, logged, if it couldn't (this Helper carries on).
+pub fn hand_over(exe: &Path, exit: fn()) -> bool {
+    while instance::viewer_window().is_some() || !instance::pinned_windows().is_empty() {
+        std::thread::sleep(BUSY_WAIT);
+    }
+    let Some(new) = look(exe) else { return false };
+    try_restart(exe, exit, new, &mut None)
+}
+
 /// Starts the new Helper from `new` (the file now at `exe`) and calls `exit` once it is up.
 /// False, with `new` kept in `failed` so it isn't tried again, if it couldn't be.
 fn try_restart(exe: &Path, exit: fn(), new: FileId, failed: &mut Option<FileId>) -> bool {

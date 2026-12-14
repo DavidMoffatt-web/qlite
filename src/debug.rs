@@ -120,6 +120,14 @@ pub enum Event<'a> {
     AdminSettingsIgnored { reason: &'a str },
     /// A name in the administrator's `[admin] lock` that is no section qlite can lock.
     AdminLockUnknown { name: &'a str },
+    /// The Helper saw the administrator's file change and read its settings again.
+    AdminSettingsChanged,
+    /// The Helper can't follow the administrator's file (its folder refuses change
+    /// notifications): it is read again when qlite next starts.
+    AdminWatchFailed,
+    /// The administrator's test users list moves this user to the other copy (the test copy,
+    /// or back to the main one): this Helper hands over to the one in `to`.
+    CopyMove { to: &'a dyn Display },
     /// The preview key the Helper's hook listens for, as the settings file writes it.
     PreviewKey { name: &'a str },
     HookFailed { error: &'a dyn Display },
@@ -224,6 +232,9 @@ impl Event<'_> {
             Event::RestartGaveUp => "restart_gave_up",
             Event::AdminSettingsIgnored { .. } => "admin_settings_ignored",
             Event::AdminLockUnknown { .. } => "admin_lock_unknown",
+            Event::AdminSettingsChanged => "admin_settings_changed",
+            Event::AdminWatchFailed => "admin_watch_failed",
+            Event::CopyMove { .. } => "copy_move",
             Event::PreviewKey { .. } => "preview_key",
             Event::HookFailed { .. } => "hook_failed",
             Event::PipeListening => "pipe_listening",
@@ -293,7 +304,10 @@ impl Event<'_> {
                     .int("monitors", monitors.into())
                     .str("exe", exe);
             }
-            Event::Heartbeat | Event::HookInstalled | Event::PipeListening | Event::InboxEventFailed | Event::RestartGaveUp => {}
+            Event::Heartbeat | Event::HookInstalled | Event::PipeListening | Event::InboxEventFailed | Event::RestartGaveUp | Event::AdminSettingsChanged | Event::AdminWatchFailed => {}
+            Event::CopyMove { to } => {
+                w.display("to", to);
+            }
             Event::SelfRestart { child_pid } => {
                 w.int("child_pid", child_pid.into());
             }

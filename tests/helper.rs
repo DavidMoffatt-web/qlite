@@ -814,3 +814,17 @@ fn seen_modifiers_cover_left_right_and_generic_codes_and_the_tick_count_wrapping
     seen.key(SPACE, true, 0);
     assert_eq!(seen.held(0), Modifiers::default());
 }
+
+#[test]
+fn startup_program_reads_the_quoted_path_or_the_bare_one() {
+    use qlite::helper::{startup_command, startup_program};
+    let exe = PathBuf::from("C:\\Program Files\\qlite\\qlite.exe");
+    // What qlite writes, and what the shared-host guide's reg add line writes.
+    assert_eq!(startup_program(&startup_command(&exe)), Some(exe.clone()));
+    assert_eq!(startup_program("\"C:\\Program Files\\qlite\\qlite.exe\""), Some(exe));
+    // Typed by hand without quotes.
+    assert_eq!(startup_program("C:\\qlite\\qlite.exe"), Some(PathBuf::from("C:\\qlite\\qlite.exe")));
+    assert_eq!(startup_program("C:\\qlite\\qlite.exe --helper"), Some(PathBuf::from("C:\\qlite\\qlite.exe")));
+    assert_eq!(startup_program("  "), None);
+    assert_eq!(startup_program("\"C:\\no-end"), None);
+}

@@ -7,6 +7,13 @@
 //! keeping every comment and line the user wrote. Then it asks the Helper to read the file
 //! again (`qlite::handover::RELOAD_SETTINGS`), so nothing needs a restart.
 //!
+//! `qlite.exe --admin-settings` ([`run_admin`]) is the same window over the administrator's
+//! file, `%ProgramData%\qlite\settings.toml`, opened elevated from the administrator's window.
+//! There a key the file doesn't set is each user's choice: its checkbox shows the third
+//! (filled) state, its list "Users choose", its number box nothing. Each tab has a "Lock this
+//! tab" box for `[admin] lock`. Saving writes only what changed (`AdminFile::edits_from`), and
+//! every user's running qlite reads the file again by itself (`admin_watch.rs`).
+//!
 //! The themed look comes from Common Controls 6, which this window alone turns on through
 //! an activation context (the manifest is resource 2, see assets/qlite.rc) and loads
 //! comctl32 at run time: the Helper and the Viewers never load it.
@@ -18,7 +25,7 @@ use qlite::file_managers::{self, spec, FileManager};
 use qlite::handover::RELOAD_SETTINGS;
 use qlite::helper::{startup_command, Modifiers, ISSUES_URL};
 use qlite::hotkey::Hotkey;
-use qlite::settings::{Settings, SWITCHES};
+use qlite::settings::{AdminFile, Settings, SWITCHES};
 use qlite::update::{self as upd, Channel, Version};
 use windows::{
     core::{w, PCWSTR},
@@ -47,6 +54,8 @@ use super::{instance, theme, tray, update};
 const ACTCTX_FROM_RESOURCE: u32 = 0x008 | 0x080;
 
 const CLASS: PCWSTR = w!("qlite_settings");
+/// The administrator's window has a class of its own, so neither brings the other forward.
+const ADMIN_CLASS: PCWSTR = w!("qlite_admin_settings");
 const PAGE_CLASS: PCWSTR = w!("qlite_settings_page");
 
 /// The window's client size, in 96-DPI pixels.
@@ -57,6 +66,8 @@ const CLIENT_H: i32 = 560;
 const ID_TAB: i32 = 100;
 const ID_KEYBOX: i32 = 110;
 const ID_KEYRESET: i32 = 111;
+/// Administrator's window: the preview key back to each user's choice.
+const ID_KEYFREE: i32 = 112;
 const ID_THEME: i32 = 120; // .. +3
 const ID_VIEW: i32 = 130; // .. +4
 const ID_STARTUP: i32 = 140;
@@ -66,6 +77,8 @@ const ID_TYPE_END: i32 = 360;
 const ID_ALL: i32 = 230;
 const ID_NONE: i32 = 231;
 const ID_AUTOPLAY: i32 = 232;
+/// Administrator's window: every type back to each user's choice.
+const ID_FREEALL: i32 = 233;
 const ID_APP: i32 = 240; // .. +3
 const ID_SPACE: i32 = 245;
 const ID_ROWS: i32 = 250;
@@ -97,11 +110,18 @@ const ID_EVERYONENOTE: i32 = 907;
 const ID_WINDOWPOS: i32 = 906;
 /// One note per tab (General to Advanced): `+ page`.
 const ID_ADMINNOTE: i32 = 910;
+/// Administrator's window: the "Lock this tab" box, for the tab showing.
+const ID_LOCK: i32 = 930;
 const ID_OK: i32 = 1; // IDOK: Enter
 const ID_CANCEL: i32 = 2; // IDCANCEL: Esc
 const ID_APPLY: i32 = 262;
 
 const TABS: [&str; 5] = ["General", "File types", "File managers", "Advanced", "About"];
+const ADMIN_TABS: [&str; 5] = ["General", "File types", "File managers", "Advanced", "Updates"];
+
+/// A checkbox's third state (`BST_INDETERMINATE`): in the administrator's window, users choose.
+const FREE: usize = 2;
+const USERS_CHOOSE: &str = "Users choose";
 
 // Messages from the update threads (`super::update`), each carrying a boxed value.
 /// A `Result<Version, String>`: the newest published version.
@@ -150,6 +170,9 @@ struct State {
     /// Preview saved, a theme picked from the tray) is never written back over.
     saved: Settings,
     startup_saved: bool,
+    /// The administrator starts qlite for everyone (HKLM `Run`) and this user has no entry of
+    /// their own: the box shows ticked and greyed, and Apply never writes a user entry.
+    everyone_starts: bool,
     /// The key in the key box.
     key: Hotkey,
     /// Debug mode as the user set it; shown ticked regardless while a file manager is on.
@@ -170,6 +193,27 @@ struct State {
     locked: Vec<(&'static str, &'static str)>,
     /// Their controls: (control id, page).
     locked_ids: Vec<(i32, usize)>,
+    /// The administrator's window: what it edits instead of the user's file.
+    admin: Option<Admin>,
+}
+
+/// The administrator's window's state.
+struct Admin {
+    /// The file as read at open (then as last saved): saving writes only what differs.
+    before: AdminFile,
+    /// The key box shows "Users choose".
+    key_free: bool,
+    /// Each tab's "Lock this tab" as it was filled: one left as it was keeps whatever that
+    /// tab's sections were (a hand-written file may lock only some of them).
+    lock_shown: [bool; 5],
+    /// Each tab's "Lock this tab" now.
+    lock_now: [bool; 5],
+    /// The tab showing.
+    page: usize,
+}
+
+fn is_admin() -> bool {
+    with(|s| s.admin.is_some()).unwrap_or(false)
 }
 
 /// The About tab's state: what the update jobs have found and are doing.
@@ -238,54 +282,28 @@ pub fn run(updated_from: Option<&str>) {
         }
         let hinst: HINSTANCE = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
         common_controls(hinst);
-        register(hinst);
+        register(hinst, CLASS);
 
         let path = qlite::settings::default_path();
         let loaded = super::load_settings();
         let (saved, locked) = (loaded.settings, loaded.locked);
         let managed = locked.contains(&("updates", "check")) && !saved.update_check;
         let startup_saved = tray::startup_on();
+        let everyone_starts = !startup_saved && tray::machine_startup().is_some();
         let check_on_open = saved.update_check;
         let for_everyone = everyone_offer();
 
-        // Centred on the monitor under the pointer (where the tray menu was).
-        let mut pt = POINT::default();
-        let _ = GetCursorPos(&mut pt);
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi);
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-        let Ok(main) = CreateWindowExW(
-            WS_EX_CONTROLPARENT,
-            CLASS,
-            w!("qlite settings"),
-            style,
-            mi.rcWork.left,
-            mi.rcWork.top,
-            100,
-            100,
-            None,
-            None,
-            hinst,
-            None,
-        ) else {
-            return;
-        };
-        let dpi = GetDpiForWindow(main).max(96);
-        let mut r = RECT { left: 0, top: 0, right: scale(CLIENT_W, dpi), bottom: scale(CLIENT_H, dpi) };
-        let _ = AdjustWindowRectExForDpi(&mut r, style, false, WS_EX_CONTROLPARENT, dpi);
-        let (w, h) = (r.right - r.left, r.bottom - r.top);
-        let x = (mi.rcWork.left + mi.rcWork.right - w) / 2;
-        let y = (mi.rcWork.top + mi.rcWork.bottom - h) / 2;
-        let _ = SetWindowPos(main, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-        theme::title_bar(main, theme::resolve(saved.theme));
+        let Some((main, dpi)) = open_main(hinst, CLASS, w!("qlite settings"), saved.theme) else { return };
 
         let state = State {
+            admin: None,
             path,
             key: saved.preview_key,
             debug: saved.debug,
             window: saved.window,
             saved,
             startup_saved,
+            everyone_starts,
             main,
             tab: HWND::default(),
             pages: [HWND::default(); 5],
@@ -325,6 +343,42 @@ pub fn run(updated_from: Option<&str>) {
     }
 }
 
+/// Creates the main window, centred on the monitor under the pointer (where the tray menu
+/// was), sized for its DPI. Returns it and that DPI.
+unsafe fn open_main(hinst: HINSTANCE, class: PCWSTR, title: PCWSTR, choice: Choice) -> Option<(HWND, u32)> {
+        // Centred on the monitor under the pointer (where the tray menu was).
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi);
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+        let Ok(main) = CreateWindowExW(
+            WS_EX_CONTROLPARENT,
+            class,
+            title,
+            style,
+            mi.rcWork.left,
+            mi.rcWork.top,
+            100,
+            100,
+            None,
+            None,
+            hinst,
+            None,
+        ) else {
+            return None;
+        };
+        let dpi = GetDpiForWindow(main).max(96);
+        let mut r = RECT { left: 0, top: 0, right: scale(CLIENT_W, dpi), bottom: scale(CLIENT_H, dpi) };
+        let _ = AdjustWindowRectExForDpi(&mut r, style, false, WS_EX_CONTROLPARENT, dpi);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let x = (mi.rcWork.left + mi.rcWork.right - w) / 2;
+        let y = (mi.rcWork.top + mi.rcWork.bottom - h) / 2;
+        let _ = SetWindowPos(main, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        theme::title_bar(main, theme::resolve(choice));
+    Some((main, dpi))
+}
+
 /// Turns on Common Controls 6 for this process and registers the tab control. Failing that
 /// (it never should), the window still works with the plain controls.
 pub(super) unsafe fn common_controls(hinst: HINSTANCE) {
@@ -349,7 +403,7 @@ pub(super) unsafe fn common_controls(hinst: HINSTANCE) {
     let _ = init(&icc);
 }
 
-unsafe fn register(hinst: HINSTANCE) {
+unsafe fn register(hinst: HINSTANCE, class: PCWSTR) {
     let dpi = windows::Win32::UI::HiDpi::GetDpiForSystem();
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -359,7 +413,7 @@ unsafe fn register(hinst: HINSTANCE) {
         hIconSm: super::icon::load(super::icon::small_px(dpi)).unwrap_or_default(),
         hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
         hbrBackground: GetSysColorBrush(COLOR_WINDOW),
-        lpszClassName: CLASS,
+        lpszClassName: class,
         ..Default::default()
     };
     RegisterClassExW(&wc);
@@ -421,8 +475,10 @@ unsafe fn note(p: HWND, id: i32, text: &str, rect: (i32, i32, i32, i32)) -> HWND
 unsafe fn group(p: HWND, text: &str, rect: (i32, i32, i32, i32)) -> HWND {
     add(p, BTN, text, BS_GROUPBOX as u32, WINDOW_EX_STYLE(0), -1, rect, Ink::Normal)
 }
+/// A setting's checkbox; in the administrator's window it has a third state, users choose.
 unsafe fn check(p: HWND, id: i32, text: &str, rect: (i32, i32, i32, i32)) -> HWND {
-    add(p, BTN, text, BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, WINDOW_EX_STYLE(0), id, rect, Ink::Normal)
+    let style = if is_admin() { BS_AUTO3STATE } else { BS_AUTOCHECKBOX };
+    add(p, BTN, text, style as u32 | WS_TABSTOP.0, WINDOW_EX_STYLE(0), id, rect, Ink::Normal)
 }
 unsafe fn button(p: HWND, id: i32, text: &str, rect: (i32, i32, i32, i32)) -> HWND {
     add(p, BTN, text, BS_PUSHBUTTON as u32 | WS_TABSTOP.0, WINDOW_EX_STYLE(0), id, rect, Ink::Normal)
@@ -432,7 +488,8 @@ unsafe fn button(p: HWND, id: i32, text: &str, rect: (i32, i32, i32, i32)) -> HW
 unsafe fn build(hinst: HINSTANCE) {
     let main = with(|s| s.main).unwrap_or_default();
     let tab = add(main, w!("SysTabControl32"), "", WS_TABSTOP.0 | WS_CLIPSIBLINGS.0, WINDOW_EX_STYLE(0), ID_TAB, (10, 10, CLIENT_W - 20, CLIENT_H - 64), Ink::Normal);
-    for (i, name) in TABS.iter().enumerate() {
+    let admin = is_admin();
+    for (i, name) in (if admin { ADMIN_TABS } else { TABS }).iter().enumerate() {
         let mut text = wide(name);
         let item = TCITEMW { mask: TCIF_TEXT, pszText: windows::core::PWSTR(text.as_mut_ptr()), ..Default::default() };
         SendMessageW(tab, TCM_INSERTITEMW, WPARAM(i), LPARAM(&item as *const _ as isize));
@@ -457,24 +514,33 @@ unsafe fn build(hinst: HINSTANCE) {
     let old = SetWindowLongPtrW(keybox, GWLP_WNDPROC, keybox_proc as *const () as isize);
     KEYBOX_PROC.with(|p| *p.borrow_mut() = Some(std::mem::transmute::<isize, WNDPROC>(old)));
     button(general, ID_KEYRESET, "Use Space", (326, 29, 100, 26));
-    note(general, ID_KEYNOTE, KEY_HINT, (136, 62, 316, 30));
+    if admin {
+        button(general, ID_KEYFREE, USERS_CHOOSE, (326, 62, 100, 26));
+        note(general, ID_KEYNOTE, KEY_HINT, (136, 62, 182, 30));
+    } else {
+        note(general, ID_KEYNOTE, KEY_HINT, (136, 62, 316, 30));
+    }
     group(general, "Colours", (8, 106, 452, 56));
-    for (i, name) in ["Follow Windows", "Light", "Dark"].iter().enumerate() {
+    let themes: &[&str] = if admin { &["Follow Windows", "Light", "Dark", USERS_CHOOSE] } else { &["Follow Windows", "Light", "Dark"] };
+    let step = if admin { 108 } else { 140 };
+    for (i, name) in themes.iter().enumerate() {
         let first = if i == 0 { WS_GROUP.0 } else { 0 };
-        add(general, BTN, name, BS_AUTORADIOBUTTON as u32 | WS_TABSTOP.0 | first, WINDOW_EX_STYLE(0), ID_THEME + i as i32, (22 + i as i32 * 140, 130, 130, 22), Ink::Normal);
+        add(general, BTN, name, BS_AUTORADIOBUTTON as u32 | WS_TABSTOP.0 | first, WINDOW_EX_STYLE(0), ID_THEME + i as i32, (22 + i as i32 * step, 130, step - 6, 22), Ink::Normal);
     }
     group(general, "How previews open", (8, 170, 452, 176));
     for (i, (_, name)) in VIEW_LABELS.iter().enumerate() {
         let y = 196 + i as i32 * 32;
         label(general, name, (22, y + 3, 130, 20));
         let combo = add(general, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0 | if i == 0 { WS_GROUP.0 } else { 0 }, WINDOW_EX_STYLE(0), ID_VIEW + i as i32, (160, y, 230, 200), Ink::Normal);
-        for text in ["Fill (window width)", "Fit (whole page in view)"] {
+        for text in ["Fill (window width)", "Fit (whole page in view)", USERS_CHOOSE].iter().take(if admin { 3 } else { 2 }) {
             let t = wide(text);
             SendMessageW(combo, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
         }
     }
     note(general, -1, "F, or the Fill / Fit button in a Preview, also changes these.", (22, 322, 420, 20));
-    if super::package::packaged() {
+    if admin {
+        // Starting for everyone is the administrator's window's own box.
+    } else if super::package::packaged() {
         // A Store install starts through its startup task, switched in Windows' Settings.
         button(general, ID_STARTUP, "Start with Windows...", (10, 358, 180, 28));
     } else {
@@ -492,6 +558,9 @@ unsafe fn build(hinst: HINSTANCE) {
     let below = 36 + (SWITCHES.len() as i32 + 1) / 2 * ROW + 8;
     button(types, ID_ALL, "Tick all", (14, below, 96, 28));
     button(types, ID_NONE, "Untick all", (118, below, 96, 28));
+    if admin {
+        button(types, ID_FREEALL, "Users choose all", (222, below, 130, 28));
+    }
     check(types, ID_AUTOPLAY, "Start audio and video playing as soon as they open", (14, below + 38, 440, 22));
 
     // File managers.
@@ -522,65 +591,95 @@ unsafe fn build(hinst: HINSTANCE) {
     label(advanced, "rows and", (196, 36, 60, 20));
     add(advanced, EDIT, "", (ES_NUMBER | ES_RIGHT) as u32 | WS_TABSTOP.0, WS_EX_CLIENTEDGE, ID_COLS, (258, 32, 60, 24), Ink::Normal);
     label(advanced, "columns", (326, 36, 80, 20));
+    if admin {
+        note(advanced, -1, "Empty: users choose.", (22, 56, 300, 14));
+    }
     group(advanced, "Safety", (8, 80, 452, 80));
     check(advanced, ID_SANDBOX, "Lock each Preview down before it opens a file (recommended)", (22, 104, 430, 22));
     note(advanced, ID_SANDBOXNOTE, "", (40, 128, 410, 30));
     group(advanced, "Troubleshooting", (8, 170, 452, 128));
     check(advanced, ID_DEBUG, "Debug logging", (22, 196, 200, 22));
-    button(advanced, ID_OPENLOG, "Open debug log", (318, 194, 128, 28));
     note(advanced, ID_DEBUGNOTE, "", (40, 222, 270, 30));
-    add(advanced, STATIC, "", 0, WINDOW_EX_STYLE(0), ID_WINDOWPOS, (22, 262, 290, 20), Ink::Normal); // filled by refresh()
-    button(advanced, ID_FORGET, "Forget", (318, 258, 128, 28));
+    // Each user's own: their log and where their Preview opens.
+    if !admin {
+        button(advanced, ID_OPENLOG, "Open debug log", (318, 194, 128, 28));
+        add(advanced, STATIC, "", 0, WINDOW_EX_STYLE(0), ID_WINDOWPOS, (22, 262, 290, 20), Ink::Normal); // filled by refresh()
+        button(advanced, ID_FORGET, "Forget", (318, 258, 128, 28));
+    }
     group(advanced, "Programs and installers", (8, 306, 452, 112));
     check(advanced, ID_HASH, "Work out each program's SHA-256 (uses some CPU)", (22, 330, 430, 22));
     check(advanced, ID_VIRUSTOTAL, "Add a link to look the hash up on VirusTotal", (40, 354, 410, 22));
     note(advanced, -1, "The link opens VirusTotal's page in your browser. qlite sends nothing itself.", (58, 378, 392, 34));
 
-    // About.
-    group(about, "Updates", (8, 6, 452, 240));
-    label(about, &format!("Installed version: {}", upd::CURRENT), (22, 34, 420, 20));
-    note(about, ID_UPDSTATUS, "", (22, 58, 424, 54));
-    button(about, ID_CHECKNOW, "Check now", (22, 118, 110, 28));
-    button(about, ID_UPDATENOW, "Update now", (142, 118, 120, 28));
-    note(about, ID_UPDNOTE, "Open previews will close.", (22, 152, 424, 20));
-    check(about, ID_UPDCHECK, "Check for updates when Settings opens", (22, 180, 420, 22));
-    label(about, "Get:", (22, 211, 40, 20));
-    let channel = add(about, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_CHANNEL, (66, 207, 280, 200), Ink::Normal);
-    for (_, name) in CHANNEL_LABELS {
-        let t = wide(name);
-        SendMessageW(channel, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
-    }
-    group(about, "More", (8, 254, 452, 128));
-    button(about, ID_NOTES, "Release notes", (22, 280, 130, 28));
-    button(about, ID_LICENCES, "Licences", (162, 280, 130, 28));
-    // Beta and test builds ask for word on how they do.
-    if Version::current().is_some_and(Version::is_pre) {
-        button(about, ID_FEEDBACK, "Send feedback", (302, 280, 144, 28));
-    }
-    // An administrator on a shared copy: in Update now's place (Check now's too, when checks
-    // are off), since a user's own update can't change a shared folder.
-    let (managed, everyone) = with(|s| (s.about.managed, s.about.for_everyone)).unwrap_or_default();
-    if everyone {
-        let x = if managed { 22 } else { 142 };
-        let b = button(about, ID_FOREVERYONE, "Update for everyone...", (x, 118, 190, 28));
-        // The UAC shield on the button (BCM_SETSHIELD): it asks for administrator rights.
-        SendMessageW(b, 0x160C, WPARAM(0), LPARAM(1));
-        note(about, ID_EVERYONENOTE, "Opens an administrator window that updates qlite for every user here. Settings closes.", (22, 152, 424, 20));
-    }
-    note(
-        about,
-        ID_NETNOTE,
-        "The only time qlite uses the network is the check above: a plain request to github.com when Settings opens, or when you press Check now. Untick it to switch that off.",
-        (22, 316, 424, 58),
-    );
+    if admin {
+        // Updates: only the two settings. Updating is the administrator's window's job.
+        group(about, "Updates", (8, 6, 452, 100));
+        check(about, ID_UPDCHECK, "Check for updates when Settings opens", (22, 30, 420, 22));
+        label(about, "Get:", (22, 65, 40, 20));
+        let channel = add(about, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_CHANNEL, (66, 61, 280, 200), Ink::Normal);
+        for name in CHANNEL_LABELS.iter().map(|(_, n)| *n).chain(Some(USERS_CHOOSE)) {
+            let t = wide(name);
+            SendMessageW(channel, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
+        }
+        note(about, -1, "With update checks off for everyone, qlite makes no network requests at all; you update it from the administrator's window.", (22, 116, 430, 40));
+        note(
+            about,
+            -1,
+            "Lock this tab, at the bottom of each tab, takes the whole tab out of users' hands: what you set applies, what you leave to users takes qlite's default, and their own values are ignored.",
+            (22, 166, 430, 58),
+        );
+    } else {
+        // About.
+        group(about, "Updates", (8, 6, 452, 240));
+        label(about, &format!("Installed version: {}", upd::CURRENT), (22, 34, 420, 20));
+        note(about, ID_UPDSTATUS, "", (22, 58, 424, 54));
+        button(about, ID_CHECKNOW, "Check now", (22, 118, 110, 28));
+        button(about, ID_UPDATENOW, "Update now", (142, 118, 120, 28));
+        note(about, ID_UPDNOTE, "Open previews will close.", (22, 152, 424, 20));
+        check(about, ID_UPDCHECK, "Check for updates when Settings opens", (22, 180, 420, 22));
+        label(about, "Get:", (22, 211, 40, 20));
+        let channel = add(about, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_CHANNEL, (66, 207, 280, 200), Ink::Normal);
+        for (_, name) in CHANNEL_LABELS {
+            let t = wide(name);
+            SendMessageW(channel, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
+        }
+        group(about, "More", (8, 254, 452, 128));
+        button(about, ID_NOTES, "Release notes", (22, 280, 130, 28));
+        button(about, ID_LICENCES, "Licences", (162, 280, 130, 28));
+        // Beta and test builds ask for word on how they do.
+        if Version::current().is_some_and(Version::is_pre) {
+            button(about, ID_FEEDBACK, "Send feedback", (302, 280, 144, 28));
+        }
+        // An administrator on a shared copy: in Update now's place (Check now's too, when checks
+        // are off), since a user's own update can't change a shared folder.
+        let (managed, everyone) = with(|s| (s.about.managed, s.about.for_everyone)).unwrap_or_default();
+        if everyone {
+            let x = if managed { 22 } else { 142 };
+            let b = button(about, ID_FOREVERYONE, "Administer for everyone...", (x, 118, 190, 28));
+            // The UAC shield on the button (BCM_SETSHIELD): it asks for administrator rights.
+            SendMessageW(b, 0x160C, WPARAM(0), LPARAM(1));
+            note(about, ID_EVERYONENOTE, "Opens the administrator window: updates, settings and test builds for every user here. Settings closes.", (22, 152, 424, 20));
+        }
+        note(
+            about,
+            ID_NETNOTE,
+            "The only time qlite uses the network is the check above: a plain request to github.com when Settings opens, or when you press Check now. Untick it to switch that off.",
+            (22, 316, 424, 58),
+        );
 
-    for page in 0..4 {
-        note([general, types, apps, advanced][page], ID_ADMINNOTE + page as i32, "", (10, 434, 440, 20));
+        for page in 0..4 {
+            note([general, types, apps, advanced][page], ID_ADMINNOTE + page as i32, "", (10, 434, 440, 20));
+        }
     }
 
     // Along the bottom.
     let y = CLIENT_H - 44;
-    button(main, ID_OPENFILE, "Open settings file", (10, y, 140, 30));
+    if admin {
+        // One box for the tab showing: [`show_page`] sets it from that tab's state.
+        add(main, BTN, "Lock this tab for users", BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, WINDOW_EX_STYLE(0), ID_LOCK, (14, y + 4, 196, 22), Ink::Normal);
+    } else {
+        button(main, ID_OPENFILE, "Open settings file", (10, y, 140, 30));
+    }
     add(main, BTN, "OK", BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0, WINDOW_EX_STYLE(0), ID_OK, (CLIENT_W - 286, y, 88, 30), Ink::Normal);
     button(main, ID_CANCEL, "Cancel", (CLIENT_W - 190, y, 88, 30));
     button(main, ID_APPLY, "Apply", (CLIENT_W - 94, y, 84, 30));
@@ -609,6 +708,31 @@ fn set_check(id: i32, on: bool) {
 
 fn checked(id: i32) -> bool {
     unsafe { SendMessageW(item(id), BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1 }
+}
+
+/// A three-state box: `Some(on)` for everyone, None when users choose.
+fn set_tri(id: i32, value: Option<bool>) {
+    let state = value.map_or(FREE, usize::from);
+    unsafe {
+        SendMessageW(item(id), BM_SETCHECK, WPARAM(state), LPARAM(0));
+    }
+}
+
+fn tri(id: i32) -> Option<bool> {
+    match unsafe { SendMessageW(item(id), BM_GETCHECK, WPARAM(0), LPARAM(0)).0 } as usize {
+        FREE => None,
+        state => Some(state == 1),
+    }
+}
+
+fn selection(id: i32) -> usize {
+    usize::try_from(unsafe { SendMessageW(item(id), CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 }).unwrap_or(0)
+}
+
+fn select(id: i32, i: usize) {
+    unsafe {
+        SendMessageW(item(id), CB_SETCURSEL, WPARAM(i), LPARAM(0));
+    }
 }
 
 fn set_text(hwnd: HWND, text: &str) {
@@ -694,9 +818,13 @@ fn apply_locks() {
 
 /// Puts the settings into the controls.
 fn fill() {
-    let Some((saved, startup, key, debug, window)) = with(|s| {
+    if is_admin() {
+        admin_fill();
+        return;
+    }
+    let Some((saved, startup, everyone, key, debug, window)) = with(|s| {
         s.loading = true;
-        (s.saved.clone(), s.startup_saved, s.key, s.debug, s.window)
+        (s.saved.clone(), s.startup_saved, s.everyone_starts, s.key, s.debug, s.window)
     }) else {
         return;
     };
@@ -710,7 +838,10 @@ fn fill() {
             SendMessageW(item(ID_VIEW + i as i32), CB_SETCURSEL, WPARAM(sel), LPARAM(0));
         }
     }
-    set_check(ID_STARTUP, startup);
+    set_check(ID_STARTUP, startup || everyone);
+    if everyone && !super::package::packaged() {
+        set_text(item(ID_STARTUP), "Start qlite with Windows (on for everyone)");
+    }
     for (i, t) in SWITCHES.iter().enumerate() {
         set_check(ID_TYPE + i as i32, saved.types.is_on(t.name));
     }
@@ -733,6 +864,9 @@ fn fill() {
     let _ = window;
     refresh();
     apply_locks();
+    if everyone {
+        enable(ID_STARTUP, false);
+    }
     enable(ID_APPLY, false);
     with(|s| s.loading = false);
 }
@@ -740,6 +874,10 @@ fn fill() {
 /// The parts that follow other controls: debug mode while a file manager is on, the Space
 /// switch, the sandbox and window notes.
 fn refresh() {
+    if is_admin() {
+        admin_refresh();
+        return;
+    }
     let any_app = opt_in_apps().enumerate().any(|(i, _)| checked(ID_APP + i as i32));
     let copy_path = opt_in_apps().enumerate().any(|(i, m)| spec(m).keeps_space && checked(ID_APP + i as i32));
     let debug = with(|s| s.debug).unwrap_or(false);
@@ -829,12 +967,17 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
     s.virustotal = checked(ID_VIRUSTOTAL);
     s.update_check = checked(ID_UPDCHECK);
     s.update_channel = shown_channel();
-    Ok((s, checked(ID_STARTUP)))
+    // Ticked for everyone by the administrator is not an entry of this user's own.
+    let everyone = with(|s| s.everyone_starts).unwrap_or(false);
+    Ok((s, checked(ID_STARTUP) && !everyone))
 }
 
 /// Saves what changed and tells the Helper. False if nothing could be saved (the user was
 /// told why), so OK keeps the window open.
 fn apply() -> bool {
+    if is_admin() {
+        return admin_apply();
+    }
     let main = with(|s| s.main).unwrap_or_default();
     let (new, startup) = match gather() {
         Ok(v) => v,
@@ -891,6 +1034,16 @@ fn select_tab(i: usize) {
 
 fn show_page(i: usize) {
     let Some(pages) = with(|s| s.pages) else { return };
+    if let Some(locked) = with(|s| {
+        s.admin.as_mut().map(|a| {
+            a.page = i.min(4);
+            a.lock_now[a.page]
+        })
+    })
+    .flatten()
+    {
+        set_check(ID_LOCK, locked);
+    }
     unsafe {
         for (n, page) in pages.iter().enumerate() {
             let _ = ShowWindow(*page, if n == i { SW_SHOW } else { SW_HIDE });
@@ -1025,7 +1178,7 @@ fn command(hwnd: HWND, id: i32, code: u32) {
         // A new channel asks again at once, so the line says what that channel offers.
         ID_CHANNEL if code == CBN_SELCHANGE => {
             changed();
-            if !with(|s| s.loading || s.about.busy != Busy::Idle || s.about.packaged).unwrap_or(true) {
+            if !with(|s| s.loading || s.about.busy != Busy::Idle || s.about.packaged || s.admin.is_some()).unwrap_or(true) {
                 about_check();
             }
         }
@@ -1064,8 +1217,37 @@ fn command(hwnd: HWND, id: i32, code: u32) {
                 message(hwnd, "There's no debug log yet. Tick Debug logging, press Apply, then preview a few files.");
             }
         }
+        ID_KEYFREE => {
+            with(|s| {
+                if let Some(a) = s.admin.as_mut() {
+                    a.key_free = true;
+                }
+            });
+            set_text(item(ID_KEYBOX), USERS_CHOOSE);
+            changed();
+        }
+        ID_LOCK if code == BN_CLICKED => {
+            let on = checked(ID_LOCK);
+            with(|s| {
+                if let Some(a) = s.admin.as_mut() {
+                    a.lock_now[a.page] = on;
+                }
+            });
+            changed();
+        }
+        ID_FREEALL => {
+            for i in 0..SWITCHES.len() as i32 {
+                set_tri(ID_TYPE + i, None);
+            }
+            changed();
+        }
         ID_KEYRESET => {
-            with(|s| s.key = Hotkey::default());
+            with(|s| {
+                s.key = Hotkey::default();
+                if let Some(a) = s.admin.as_mut() {
+                    a.key_free = false;
+                }
+            });
             set_text(item(ID_KEYBOX), &Hotkey::default().label());
             key_note(KEY_HINT, false);
             changed();
@@ -1120,6 +1302,9 @@ fn about_status(text: &str, error: bool) {
 
 /// The update buttons, from what the checks and the update have found.
 fn about_refresh() {
+    if is_admin() {
+        return;
+    }
     let Some((latest, busy, packaged, cant, managed)) = with(|s| (s.about.latest, s.about.busy, s.about.packaged, s.about.cant_update, s.about.managed)) else { return };
     let everyone = with(|s| s.about.for_everyone).unwrap_or(false);
     if managed {
@@ -1269,6 +1454,15 @@ fn held_mods() -> Modifiers {
 
 /// The key box: takes the next key press (with its modifiers) as the preview key instead
 /// of typing it. Tab still moves on, so the window stays keyboard-friendly.
+/// What the key box shows when no key is being pressed.
+fn key_label() -> String {
+    match with(|s| (s.key, s.admin.as_ref().is_some_and(|a| a.key_free))) {
+        Some((_, true)) => USERS_CHOOSE.to_string(),
+        Some((key, false)) => key.label(),
+        None => Hotkey::default().label(),
+    }
+}
+
 extern "system" fn keybox_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let original = KEYBOX_PROC.with(|p| *p.borrow()).flatten();
     let pass = || unsafe { CallWindowProcW(original, hwnd, msg, wparam, lparam) };
@@ -1297,14 +1491,18 @@ extern "system" fn keybox_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             }
             match Hotkey::from_press(vk, mods) {
                 Ok(key) => {
-                    with(|s| s.key = key);
+                    with(|s| {
+                        s.key = key;
+                        if let Some(a) = s.admin.as_mut() {
+                            a.key_free = false;
+                        }
+                    });
                     set_text(hwnd, &key.label());
                     key_note(KEY_LISTENING, false);
                     changed();
                 }
                 Err(why) => {
-                    let key = with(|s| s.key).unwrap_or_default();
-                    set_text(hwnd, &key.label());
+                    set_text(hwnd, &key_label());
                     let mut why = why;
                     if let Some(first) = why.get(..1) {
                         why = first.to_uppercase() + &why[1..];
@@ -1317,9 +1515,8 @@ extern "system" fn keybox_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_KEYUP | WM_SYSKEYUP => {
             // Modifiers let go without a key: show the chosen key again. Eating the Alt
             // release also keeps it from opening the window menu.
-            let key = with(|s| s.key).unwrap_or_default();
             if is_mod {
-                set_text(hwnd, &key.label());
+                set_text(hwnd, &key_label());
             }
             LRESULT(0)
         }
@@ -1333,8 +1530,7 @@ extern "system" fn keybox_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             r
         }
         WM_KILLFOCUS => {
-            let key = with(|s| s.key).unwrap_or_default();
-            set_text(hwnd, &key.label());
+            set_text(hwnd, &key_label());
             key_note(KEY_HINT, false);
             pass()
         }
@@ -1346,4 +1542,326 @@ extern "system" fn keybox_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         _ => pass(),
     }
+}
+
+/// The settings window over the administrator's file (`qlite.exe --admin-settings`), opened
+/// elevated from the administrator's window.
+pub fn run_admin() {
+    unsafe {
+        if let Ok(open) = FindWindowW(ADMIN_CLASS, PCWSTR::null()) {
+            if !open.0.is_null() {
+                let _ = ShowWindow(open, SW_RESTORE);
+                let _ = SetForegroundWindow(open);
+                return;
+            }
+        }
+        let Some(path) = qlite::settings::admin_path() else { return };
+        if !super::trust::elevated() {
+            message(HWND::default(), "Settings for everyone can only be changed as administrator. Open qlite.exe with Run as administrator.");
+            return;
+        }
+        // The file as every user's qlite reads it; one an administrator doesn't own can't be
+        // built on, since users ignore it.
+        let text = match super::trust::open_checked(&path, super::trust::How::Read, super::trust::Whose::Admin) {
+            Ok(mut file) => {
+                let mut text = String::new();
+                let _ = std::io::Read::read_to_string(&mut file, &mut text);
+                text
+            }
+            Err(super::trust::Refused::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(refused) if super::trust::admin_folder().1 != qlite::update::FolderState::Missing => {
+                message(HWND::default(), &not_owned(&path, refused.reason()));
+                return;
+            }
+            Err(_) => String::new(),
+        };
+        let before = AdminFile::read(&text);
+
+        let hinst: HINSTANCE = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
+        common_controls(hinst);
+        register(hinst, ADMIN_CLASS);
+        let saved = before.settings.clone();
+        let Some((main, dpi)) = open_main(hinst, ADMIN_CLASS, w!("qlite settings for everyone"), saved.theme) else { return };
+        let state = State {
+            path: Some(path),
+            key: saved.preview_key,
+            debug: saved.debug,
+            window: None,
+            saved,
+            startup_saved: false,
+            everyone_starts: false,
+            main,
+            tab: HWND::default(),
+            pages: [HWND::default(); 5],
+            placed: Vec::new(),
+            inks: Vec::new(),
+            font: HFONT::default(),
+            dpi,
+            loading: true,
+            about: About { latest: None, busy: Busy::Idle, packaged: false, cant_update: false, updated_from: None, managed: false, for_everyone: false },
+            locked_ids: Vec::new(),
+            locked: Vec::new(),
+            admin: Some(Admin { before, key_free: false, lock_shown: [false; 5], lock_now: [false; 5], page: 0 }),
+        };
+        STATE.with(|s| *s.borrow_mut() = Some(state));
+        build(hinst);
+        fill();
+        layout();
+        show_page(0);
+        let _ = ShowWindow(main, SW_SHOW);
+        let _ = SetForegroundWindow(main);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if IsDialogMessageW(main, &msg).as_bool() {
+                continue;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        with(|s| {
+            let _ = DeleteObject(s.font);
+        });
+    }
+}
+
+fn not_owned(path: &std::path::Path, why: &str) -> String {
+    format!(
+        "qlite ignores {} because {why}, so settings saved there would reach no one.\n\n\
+         In Explorer: right-click C:\\ProgramData\\qlite > Properties > Security > Advanced, change the owner to this computer's \
+         Administrators group and tick \"Replace owner on subcontainers and objects\". Or delete that folder and qlite makes a new one.",
+        path.display()
+    )
+}
+
+/// The tab each setting's section is on, by the controls that show it.
+fn page_sections(page: usize) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for (_, p, section, _) in setting_controls() {
+        if p == page && !out.contains(&section) {
+            out.push(section);
+        }
+    }
+    out
+}
+
+/// The keys this window shows: what it sets or frees. Every other key in the file stays.
+fn shown_keys() -> Vec<(&'static str, &'static str)> {
+    let mut out: Vec<(&'static str, &'static str)> = Vec::new();
+    for (_, _, section, key) in setting_controls() {
+        if !out.contains(&(section, key)) {
+            out.push((section, key));
+        }
+    }
+    out
+}
+
+fn admin_fill() {
+    let Some(before) = with(|s| {
+        s.loading = true;
+        s.admin.as_ref().map(|a| a.before.clone())
+    })
+    .flatten() else {
+        return;
+    };
+    let v = &before.settings;
+    let on = |section: &str, key: &str, value: bool| before.sets(section, key).then_some(value);
+    with(|s| {
+        if let Some(a) = s.admin.as_mut() {
+            a.key_free = !before.sets("keys", "preview");
+        }
+    });
+    set_text(item(ID_KEYBOX), &key_label());
+    let theme = if before.sets("view", "theme") { [Choice::System, Choice::Light, Choice::Dark].iter().position(|c| *c == v.theme).unwrap_or(0) } else { 3 };
+    for i in 0..4 {
+        set_check(ID_THEME + i as i32, i == theme);
+    }
+    for (i, (key, _)) in VIEW_LABELS.iter().enumerate() {
+        let sel = match (before.sets("view", key), v.view_mode(key)) {
+            (false, _) => 2,
+            (true, ViewMode::Fill) => 0,
+            (true, _) => 1,
+        };
+        select(ID_VIEW + i as i32, sel);
+    }
+    for (i, t) in SWITCHES.iter().enumerate() {
+        set_tri(ID_TYPE + i as i32, on("types", t.name, v.types.is_on(t.name)));
+    }
+    for (i, m) in opt_in_apps().enumerate() {
+        if let Some(key) = spec(m).setting {
+            set_tri(ID_APP + i as i32, on("apps", key, v.apps.on(m)));
+        }
+    }
+    set_tri(ID_SPACE, on("apps", "space_to_app", v.space_to_app));
+    set_tri(ID_AUTOPLAY, on("media", "autoplay", v.autoplay));
+    set_text(item(ID_ROWS), &if before.sets("sheet", "max_rows") { v.max_rows.to_string() } else { String::new() });
+    set_text(item(ID_COLS), &if before.sets("sheet", "max_cols") { v.max_cols.to_string() } else { String::new() });
+    set_tri(ID_SANDBOX, on("security", "sandbox", v.sandbox));
+    set_tri(ID_HASH, on("program", "hash", v.program_hash));
+    set_tri(ID_VIRUSTOTAL, on("program", "virustotal", v.virustotal));
+    set_tri(ID_DEBUG, on("debug", "enabled", v.debug));
+    set_tri(ID_UPDCHECK, on("updates", "check", v.update_check));
+    let channel = if before.sets("updates", "channel") { CHANNEL_LABELS.iter().position(|(c, _)| *c == v.update_channel).unwrap_or(0) } else { CHANNEL_LABELS.len() };
+    select(ID_CHANNEL, channel);
+    let mut shown = [false; 5];
+    for (page, slot) in shown.iter_mut().enumerate() {
+        let sections = page_sections(page);
+        *slot = !sections.is_empty() && sections.iter().all(|s| before.locks.contains(s));
+    }
+    let page = with(|s| {
+        s.admin.as_mut().map(|a| {
+            a.lock_shown = shown;
+            a.lock_now = shown;
+            a.page
+        })
+    })
+    .flatten()
+    .unwrap_or(0);
+    set_check(ID_LOCK, shown[page]);
+    refresh();
+    enable(ID_APPLY, false);
+    with(|s| s.loading = false);
+}
+
+fn admin_refresh() {
+    let (text, ink) = match tri(ID_SANDBOX) {
+        Some(true) => ("On for everyone: previews can read files but not change them.", Ink::Note),
+        Some(false) => ("Off for everyone: only for remote-desktop add-ins that must load into every program.", Ink::Error),
+        None => ("Each user chooses (on unless they turn it off).", Ink::Note),
+    };
+    set_text(item(ID_SANDBOXNOTE), text);
+    set_text(item(ID_DEBUGNOTE), "Each user's log goes to their own %LOCALAPPDATA%\\qlite.");
+    with(|s| {
+        if let Some(i) = s.inks.iter_mut().find(|(h, _)| ctrl_id(*h) == ID_SANDBOXNOTE) {
+            i.1 = ink;
+        }
+    });
+    unsafe {
+        let _ = InvalidateRect(item(ID_SANDBOXNOTE), None, true);
+    }
+}
+
+/// The file as the controls show it. Err names the problem (and the tab it is on).
+fn admin_gather() -> Result<AdminFile, (usize, &'static str)> {
+    let (before, key, key_free, lock_shown, lock_now) =
+        with(|s| s.admin.as_ref().map(|a| (a.before.clone(), s.key, a.key_free, a.lock_shown, a.lock_now))).flatten().ok_or((0, ""))?;
+    let mut s = before.settings.clone();
+    let shown = shown_keys();
+    // Keys this window doesn't show stay as the file has them.
+    let mut set: Vec<(&'static str, &'static str)> = before.set.iter().copied().filter(|k| !shown.contains(k)).collect();
+    let mut take = |key: (&'static str, &'static str), value: bool| {
+        if !set.contains(&key) && value {
+            set.push(key);
+        }
+    };
+    if !key_free {
+        s.preview_key = key;
+        take(("keys", "preview"), true);
+    }
+    if let Some(i) = (0..3).find(|i| checked(ID_THEME + i)) {
+        s.theme = [Choice::System, Choice::Light, Choice::Dark][i as usize];
+        take(("view", "theme"), true);
+    }
+    for (i, (key, _)) in VIEW_LABELS.iter().enumerate() {
+        match selection(ID_VIEW + i as i32) {
+            2 => {}
+            sel => {
+                s.set_view_mode(key, if sel == 1 { ViewMode::Fit } else { ViewMode::Fill });
+                take(("view", key), true);
+            }
+        }
+    }
+    for (i, t) in SWITCHES.iter().enumerate() {
+        if let Some(on) = tri(ID_TYPE + i as i32) {
+            s.types.set(t.name, on);
+            take(("types", t.name), true);
+        }
+    }
+    for (i, m) in opt_in_apps().enumerate() {
+        if let (Some(on), Some(key)) = (tri(ID_APP + i as i32), spec(m).setting) {
+            s.apps.set(m, on);
+            take(("apps", key), true);
+        }
+    }
+    let bools: [(i32, &'static str, &'static str, fn(&mut Settings, bool)); 7] = [
+        (ID_SPACE, "apps", "space_to_app", |s, v| s.space_to_app = v),
+        (ID_AUTOPLAY, "media", "autoplay", |s, v| s.autoplay = v),
+        (ID_SANDBOX, "security", "sandbox", |s, v| s.sandbox = v),
+        (ID_HASH, "program", "hash", |s, v| s.program_hash = v),
+        (ID_VIRUSTOTAL, "program", "virustotal", |s, v| s.virustotal = v),
+        (ID_DEBUG, "debug", "enabled", |s, v| s.debug = v),
+        (ID_UPDCHECK, "updates", "check", |s, v| s.update_check = v),
+    ];
+    for (id, section, key, put) in bools {
+        if let Some(on) = tri(id) {
+            put(&mut s, on);
+            take((section, key), true);
+        }
+    }
+    for (id, key) in [(ID_ROWS, "max_rows"), (ID_COLS, "max_cols")] {
+        let text = text_of(item(id));
+        if text.trim().is_empty() {
+            continue;
+        }
+        let n = text.trim().parse::<usize>().ok().filter(|&n| n > 0).ok_or((3, "Rows and columns need to be whole numbers above 0, or empty for users to choose."))?;
+        if key == "max_rows" {
+            s.max_rows = n;
+        } else {
+            s.max_cols = n;
+        }
+        take(("sheet", key), true);
+    }
+    if let Some((c, _)) = CHANNEL_LABELS.get(selection(ID_CHANNEL)) {
+        s.update_channel = *c;
+        take(("updates", "channel"), true);
+    }
+    // Locks: a box left as it was filled keeps that tab's sections as the file had them.
+    let mut locks: Vec<&'static str> = Vec::new();
+    let all_pages: Vec<&'static str> = (0..5).flat_map(page_sections).collect();
+    locks.extend(before.locks.iter().copied().filter(|l| !all_pages.contains(l)));
+    for page in 0..5 {
+        let sections = page_sections(page);
+        let now = lock_now[page];
+        if now == lock_shown[page] {
+            locks.extend(sections.iter().copied().filter(|s| before.locks.contains(s)));
+        } else if now {
+            locks.extend(sections);
+        }
+    }
+    Ok(AdminFile { settings: s, set, locks })
+}
+
+/// Saves what changed into the administrator's file, making its folder (owned by the
+/// Administrators group) if need be. False if nothing could be saved (the administrator was
+/// told why), so OK keeps the window open.
+fn admin_apply() -> bool {
+    let main = with(|s| s.main).unwrap_or_default();
+    let after = match admin_gather() {
+        Ok(a) => a,
+        Err((page, why)) => {
+            select_tab(page);
+            message(main, why);
+            return false;
+        }
+    };
+    let Some(before) = with(|s| s.admin.as_ref().map(|a| a.before.clone())).flatten() else { return false };
+    let edits = after.edits_from(&before);
+    if !edits.is_empty() {
+        if let Err(why) = super::admin_window::save_admin_file(&edits) {
+            message(main, &why);
+            return false;
+        }
+        // This session's qlite at once; every other user's follows the file by itself.
+        if let Some(helper) = instance::helper_window() {
+            instance::send(helper, RELOAD_SETTINGS, None);
+        }
+    }
+    with(|s| {
+        s.saved = after.settings.clone();
+        if let Some(a) = s.admin.as_mut() {
+            a.before = after;
+        }
+    });
+    // Filled again from what was saved, so the lock boxes start over from the file.
+    fill();
+    true
 }

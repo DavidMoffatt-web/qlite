@@ -90,7 +90,7 @@ fn an_archive_listing_deletes_only_the_copies_it_made() {
 
 /// The files that may rename over, or write into, a path that might already exist, and what
 /// keeps each from touching a file that isn't qlite's.
-const REPLACERS: [(&str, &str); 4] = [
+const REPLACERS: [(&str, &str); 5] = [
     // Renames only between names of qlite's own files, and overwrites a target only after
     // checking it is qlite's: an `.old` or `.swap` that starts with `MZ`, a LICENSE.txt or
     // THIRD-PARTY-NOTICES.txt that is qlite's, and `<name>.new-<pid>` made with `create_new`.
@@ -102,6 +102,10 @@ const REPLACERS: [(&str, &str); 4] = [
     // `open_checked`'s Replace cuts a file short only once the open file has passed the checks
     // (not a link, not a hard link); used for `qlite-error.log` in qlite's own log folder.
     ("src/win/trust.rs", "write"),
+    // Renames `settings.toml.new` over the administrator's `settings.toml` in
+    // `%ProgramData%\qlite`, both opened through `open_checked` (administrator-owned, no link)
+    // first: only the administrator's own file is replaced.
+    ("src/win/admin_window.rs", "rename"),
 ];
 
 #[test]

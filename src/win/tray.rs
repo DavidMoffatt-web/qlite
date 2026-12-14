@@ -20,7 +20,7 @@ use windows::{
         System::{
             Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
             LibraryLoader::GetModuleHandleW,
-            Registry::{RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ},
+            Registry::{RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_REG_SZ},
             RemoteDesktop::ProcessIdToSessionId,
             Threading::GetCurrentProcessId,
         },
@@ -28,7 +28,8 @@ use windows::{
     },
 };
 
-/// Per-user startup entries: values under this key run at sign-in.
+/// Startup entries: values under this key run at sign-in, under HKCU for one user and under
+/// HKLM for everyone.
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const WM_TRAY: u32 = WM_APP + 1;
 const ICON_ID: u32 = 1;
@@ -193,23 +194,43 @@ pub fn startup_on() -> bool {
 
 /// Writes the startup entry with `command`, or removes it.
 pub fn set_startup(command: Option<&str>) {
+    let _ = write_entry(HKEY_CURRENT_USER, command);
+}
+
+/// The command of the machine-wide startup entry (HKLM `Run`, value `qlite`), which starts
+/// qlite for every user at sign-in, if an administrator set one. Any user can read it.
+pub fn machine_startup() -> Option<String> {
+    let name = wide(STARTUP_ENTRY_NAME);
+    let mut buf = [0u16; 1024];
+    let mut bytes = (buf.len() * 2) as u32;
+    unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, RUN_KEY, PCWSTR(name.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut bytes)).ok().ok()?;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len]))
+}
+
+/// Writes the machine-wide startup entry with `command`, or removes it. Needs an elevated
+/// administrator; the error is Windows' own (access denied otherwise).
+pub fn set_machine_startup(command: Option<&str>) -> windows::core::Result<()> {
+    write_entry(HKEY_LOCAL_MACHINE, command)
+}
+
+/// Sets or deletes the `qlite` value under `root`'s `Run` key. Only that one value: nothing
+/// else in the key is read or changed.
+fn write_entry(root: HKEY, command: Option<&str>) -> windows::core::Result<()> {
     let name = wide(STARTUP_ENTRY_NAME);
     unsafe {
         match command {
             Some(cmd) => {
                 let data = wide(cmd);
-                let _ = RegSetKeyValueW(
-                    HKEY_CURRENT_USER,
-                    RUN_KEY,
-                    PCWSTR(name.as_ptr()),
-                    REG_SZ.0,
-                    Some(data.as_ptr().cast()),
-                    (data.len() * 2) as u32,
-                );
+                RegSetKeyValueW(root, RUN_KEY, PCWSTR(name.as_ptr()), REG_SZ.0, Some(data.as_ptr().cast()), (data.len() * 2) as u32).ok()
             }
-            None => {
-                let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, PCWSTR(name.as_ptr()));
-            }
+            None => match RegDeleteKeyValueW(root, RUN_KEY, PCWSTR(name.as_ptr())) {
+                // Already gone is what was asked for.
+                e if e == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND => Ok(()),
+                e => e.ok(),
+            },
         }
     }
 }
@@ -265,7 +286,14 @@ unsafe fn show_menu(hwnd: HWND) {
         // The package's startup task is switched in Settings, which the item opens.
         let _ = AppendMenuW(menu, MF_STRING, CMD_STARTUP, w!("Start with Windows..."));
     } else {
-        let _ = AppendMenuW(menu, MF_STRING | checked(startup_on()), CMD_STARTUP, w!("Start with Windows"));
+        let mine = startup_on();
+        if !mine && machine_startup().is_some() {
+            // The administrator starts qlite for everyone; a user entry too would only start a
+            // second Helper that exits again. A user who has one can still untick it.
+            let _ = AppendMenuW(menu, MF_STRING | MF_CHECKED | MF_GRAYED, CMD_STARTUP, w!("Start with Windows (on for everyone)"));
+        } else {
+            let _ = AppendMenuW(menu, MF_STRING | checked(mine), CMD_STARTUP, w!("Start with Windows"));
+        }
     }
     if let Ok(themes) = CreatePopupMenu() {
         let current = THEME.load(Ordering::Relaxed);

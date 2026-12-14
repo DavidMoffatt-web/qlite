@@ -94,18 +94,25 @@ pub fn act(out: &dyn Say, args: &AdminUpdate) -> i32 {
     }
     // The folder now: once qlite.exe is renamed aside this process's own path moves with it.
     let folder = this_copy();
+    let Some(target) = target(out, args) else { return exit::INSTALL };
     if args.rollback && args.zip.is_some() {
         out.line("Use either --admin-update <zip> or --admin-update --rollback, not both.");
         return exit::USAGE;
     }
-    let (outcome, source) = steps(out, args);
+    let installed = file_version(&target);
+    let (outcome, source) = steps(out, args, &target, installed);
     let (to, result) = outcome.log(args.rollback);
     // One line in the update log for every attempt, however it ended.
     let line = update::log_line(&LogEntry {
         time: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
         user: &std::env::var("USERNAME").unwrap_or_else(|_| "unknown".to_string()),
-        action: if args.rollback { "rollback" } else { "update" },
-        from: update::CURRENT,
+        action: match (args.rollback, args.test) {
+            (true, false) => "rollback",
+            (false, false) => "update",
+            (true, true) => "rollback test copy",
+            (false, true) => "update test copy",
+        },
+        from: &installed.map_or_else(|| "?".to_string(), |v| v.to_string()),
         to: &to,
         source: &source,
         result: &result,
@@ -195,23 +202,106 @@ impl FrontEnd for Console<'_> {
     }
 }
 
+/// The qlite.exe a run updates: the main copy's (this one's, or the one beside this test
+/// copy), or with `--test-copy` the test copy's, which is made from the main copy first if it
+/// isn't there yet. None (said why) if there is nothing to update.
+fn target(out: &dyn Say, args: &AdminUpdate) -> Option<std::path::PathBuf> {
+    let Some(here) = this_copy() else {
+        out.line("Can't find qlite.exe's folder, or this copy isn't named qlite.exe, so it can't be updated.");
+        return None;
+    };
+    let main = qlite::test_copy::main_of(&here, qlite::test_copy::has_exe);
+    if !args.test {
+        return Some(main.join("qlite.exe"));
+    }
+    let test = qlite::test_copy::test_of(&here, qlite::test_copy::has_exe);
+    let exe = test.join("qlite.exe");
+    if exe.is_file() || args.rollback {
+        return Some(exe);
+    }
+    out.line(&format!("Making the test copy in {} from {}...", test.display(), main.display()));
+    if let Err(e) = make_test_copy(&main, &test) {
+        out.line(&format!("Couldn't make the test copy: {e}. {}", run_as_admin(out)));
+        return None;
+    }
+    Some(exe)
+}
+
+/// Copies the main copy's files into a new test copy folder, which takes the permissions of
+/// the folder it is in (Program Files: users read and run, only administrators change).
+fn make_test_copy(main: &std::path::Path, test: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(test)?;
+    for name in ["qlite.exe", "pdfium.dll", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt"] {
+        let from = main.join(name);
+        if from.is_file() {
+            std::fs::copy(&from, test.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// The version a qlite.exe says it is (its version resource's ProductVersion), read as data
+/// without running it or loading it as a program. None if it has none or can't be read.
+pub fn file_version(exe: &std::path::Path) -> Option<update::Version> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::System::LibraryLoader::{
+        FindResourceW, LoadLibraryExW, LoadResource, LockResource, SizeofResource, LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+    };
+    if std::env::current_exe().ok().is_some_and(|me| run::same_folder(&me, exe)) {
+        return update::Version::current();
+    }
+    let wide: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let module = LoadLibraryExW(windows::core::PCWSTR(wide.as_ptr()), None, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE).ok()?;
+        // RT_VERSION is 16, the resource is id 1.
+        let found = FindResourceW(module, windows::core::PCWSTR(1 as *const u16), windows::core::PCWSTR(16 as *const u16));
+        let text = (!found.is_invalid())
+            .then(|| {
+                let data = LoadResource(module, found).ok()?;
+                let ptr = LockResource(data) as *const u16;
+                let len = SizeofResource(module, found) as usize / 2;
+                (!ptr.is_null()).then(|| product_version(std::slice::from_raw_parts(ptr, len))).flatten()
+            })
+            .flatten();
+        let _ = windows::Win32::Foundation::FreeLibrary(module);
+        update::Version::parse(&text?)
+    }
+}
+
+/// The ProductVersion string in a version resource's UTF-16 words: the key, its end, the
+/// padding, then the value up to its end.
+fn product_version(words: &[u16]) -> Option<String> {
+    let key: Vec<u16> = "ProductVersion\0".encode_utf16().collect();
+    let at = words.windows(key.len()).position(|w| w == key.as_slice())? + key.len();
+    let rest = &words[at..];
+    let start = rest.iter().position(|&c| c != 0)?;
+    let value = &rest[start..];
+    let end = value.iter().position(|&c| c == 0).unwrap_or(value.len());
+    Some(String::from_utf16_lossy(&value[..end]))
+}
+
 /// The run, and what it ended in on the console. Returns the outcome and the log's source.
-fn steps(out: &dyn Say, args: &AdminUpdate) -> (Outcome, String) {
-    let exe = std::env::current_exe().unwrap_or_default();
+fn steps(out: &dyn Say, args: &AdminUpdate, exe: &std::path::Path, installed: Option<update::Version>) -> (Outcome, String) {
     let mut console = Console(out);
     if args.rollback {
-        let source = run::copy_dir(&exe).map_or_else(|| "?".to_string(), |d| d.display().to_string());
-        let outcome = run::rollback(&exe, &mut console);
+        let source = run::copy_dir(exe).map_or_else(|| "?".to_string(), |d| d.display().to_string());
+        let outcome = run::rollback(exe, &mut console);
         say_rollback(out, &outcome);
         return (outcome, source);
     }
+    let channel = if args.test {
+        // The test copy's own channel, from the administrator's file (beta unless it says test).
+        qlite::test_copy::channel(&super::trust::admin_settings().unwrap_or_default())
+    } else {
+        // The channel the administrator's settings file names (or the user's, where it doesn't).
+        super::load_settings().settings.update_channel
+    };
     let mut source: Box<dyn ReleaseSource> = match &args.zip {
         Some(zip) => Box::new(LocalZip::new(zip.clone())),
-        // The channel the administrator's settings file names (or the user's, where it doesn't).
-        None => Box::new(super::update::GitHub { known: None, channel: super::load_settings().settings.update_channel }),
+        None => Box::new(super::update::GitHub { known: None, channel }),
     };
-    let outcome = run::install(&exe, source.as_mut(), &mut console);
-    say_install(out, &outcome, run::copy_dir(&exe));
+    let outcome = run::install_over(exe, installed, source.as_mut(), &mut console);
+    say_install(out, &outcome, run::copy_dir(exe));
     (outcome, source.name())
 }
 

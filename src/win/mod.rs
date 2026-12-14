@@ -2,6 +2,7 @@
 
 pub mod debug;
 mod admin_update;
+mod admin_watch;
 mod admin_window;
 mod copy_out;
 mod copy_path;
@@ -27,6 +28,7 @@ mod sandbox;
 mod self_watch;
 mod settings_save;
 mod settings_window;
+mod test_copy;
 mod signature;
 mod theme;
 mod tray;
@@ -113,6 +115,7 @@ pub fn run(role: Role) {
             _ if admin_window => "admin",
             Role::Helper => "helper",
             Role::Settings { .. } => "settings",
+            Role::AdminSettings => "admin-settings",
             _ => "viewer",
         },
         debug_on,
@@ -140,16 +143,19 @@ pub fn run(role: Role) {
             viewer::run(args, settings)
         }
         Role::Settings { updated_from } => settings_window::run(updated_from.as_deref()),
+        Role::AdminSettings => settings_window::run_admin(),
         Role::DecodePhoto(_) | Role::AdminUpdate(_) | Role::AdminWindow | Role::Remote(_) | Role::CopyOut(_) => {}
     }
 }
 
 /// Whether this plain start is an administrator's elevated one of a shared copy (a folder
 /// the same user can't change without elevation). Not a Helper restarting itself, which is
-/// never elevated anyway. One token query for everyone else.
+/// never elevated anyway, and not an explicit `--helper`: that is a startup entry, which runs
+/// elevated at sign-in for an administrator when UAC is off, and must start the tray then.
+/// One token query for everyone else.
 fn admin_start() -> bool {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if qlite::cli::restart_flag(&args) || !trust::elevated() {
+    if qlite::cli::restart_flag(&args) || args.iter().any(|a| a == "--helper") || !trust::elevated() {
         return false;
     }
     let shared = std::env::current_exe().ok().and_then(|exe| qlite::update::run::copy_dir(&exe).and_then(trust::shared_folder));

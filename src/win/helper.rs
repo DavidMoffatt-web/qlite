@@ -150,6 +150,13 @@ fn claim_helper(restart: Option<Option<u32>>) -> (Option<HANDLE>, bool) {
 }
 
 /// The Helper's exit, for `self_watch` to call once the new one is up.
+/// The administrator's file changed: read the settings again, and move to the other copy if
+/// the test users list now says so.
+fn admin_changed() {
+    reload_settings();
+    super::test_copy::check(exit_for_restart);
+}
+
 fn exit_for_restart() {
     post(Event::Tray(TrayCommand::Exit));
 }
@@ -241,6 +248,10 @@ pub fn run() {
                 }
                 // And from now on, follow qlite.exe if it is replaced.
                 self_watch::start(exit_for_restart, started_from);
+                // On a shared host with a test copy: move to the copy this user belongs on.
+                super::test_copy::check(exit_for_restart);
+                // And the administrator's settings file, so its changes reach this user live.
+                super::admin_watch::start(admin_changed);
                 h
             }
             Err(e) => {
