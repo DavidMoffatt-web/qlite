@@ -28,7 +28,7 @@ fn stand_in(staging: &Path, _items: usize, done: Box<dyn FnOnce(CopyOutcome) + S
     let dests = DEST.lock().unwrap().clone();
     let dest = dests.iter().map(|(_, d)| d).find(|d| d.join(".mine").exists() && marker_matches(staging, d));
     match dest {
-        Some(d) => match copy_out::copy_into(staging, d) {
+        Some(d) => match copy_out::copy_into(staging, d, None) {
             Ok(c) => done(CopyOutcome::Done(c.message(d))),
             Err(e) => done(CopyOutcome::Failed(e)),
         },
@@ -162,7 +162,7 @@ fn the_copy_never_replaces_and_numbers_before_the_extension() {
     let out = dir.join("out");
     std::fs::create_dir(&out).unwrap();
     std::fs::write(out.join("a.txt"), b"old").unwrap();
-    let c = copy_out::copy_into(&staging, &out).unwrap();
+    let c = copy_out::copy_into(&staging, &out, None).unwrap();
     assert_eq!(c, copy_out::Copied { files: 2, bytes: 4 });
     assert_eq!(std::fs::read(out.join("a.txt")).unwrap(), b"old");
     assert_eq!(std::fs::read(out.join("a (2).txt")).unwrap(), b"new");
@@ -182,7 +182,7 @@ fn links_in_the_staging_folder_are_never_followed() {
     std::os::unix::fs::symlink(secret.join("s.txt"), staging.join("top-link.txt")).unwrap();
     let out = dir.join("out");
     std::fs::create_dir(&out).unwrap();
-    copy_out::copy_into(&staging, &out).unwrap();
+    copy_out::copy_into(&staging, &out, None).unwrap();
     assert!(!out.join("d").join("link").exists());
     assert!(!out.join("top-link.txt").exists());
 }
@@ -212,4 +212,74 @@ fn copy_messages_round_trip() {
         let (s, back) = handover::parse_copy_done(&handover::copy_done(Path::new("C:\\s"), &o)).unwrap();
         assert_eq!((s, back), (PathBuf::from("C:\\s"), o));
     }
+}
+
+const DOWNLOADED: &str = "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://example.com/\r\nHostUrl=https://example.com/a.zip\r\n";
+
+#[test]
+fn the_zone_is_read_from_the_zone_transfer_section() {
+    assert_eq!(copy_out::zone_id(DOWNLOADED), Some(3));
+    assert_eq!(copy_out::zone_id("[zonetransfer]\n zoneid = 4 \n"), Some(4));
+    assert_eq!(copy_out::zone_id("[Other]\nZoneId=3\n[ZoneTransfer]\nLastWriterPackageFamilyName=x\n"), None);
+    assert_eq!(copy_out::zone_id(""), None);
+}
+
+#[test]
+fn copies_carry_an_internet_or_restricted_mark_and_nothing_weaker() {
+    use copy_out::{mark_for, Origin::*};
+    let plain = |z: u32| format!("[ZoneTransfer]\r\nZoneId={z}\r\n");
+    // Made on this PC, or from the intranet or trusted sites: no mark, as Explorer does.
+    assert_eq!(mark_for(&[Read(None)]), None);
+    assert_eq!(mark_for(&[Read(Some(plain(1))), Read(Some(plain(2)))]), None);
+    // A downloaded archive's mark is copied as it is, where it came from included.
+    assert_eq!(mark_for(&[Read(Some(DOWNLOADED.into()))]).as_deref(), Some(DOWNLOADED));
+    // Unknown, or nothing known at all: from the Internet.
+    assert_eq!(mark_for(&[Unknown]), Some(plain(3)));
+    assert_eq!(mark_for(&[]), Some(plain(3)));
+    // The strongest of the file shown now and the one before; a real mark beats a made-up one.
+    assert_eq!(mark_for(&[Read(None), Read(Some(DOWNLOADED.into()))]).as_deref(), Some(DOWNLOADED));
+    assert_eq!(mark_for(&[Unknown, Read(Some(DOWNLOADED.into()))]).as_deref(), Some(DOWNLOADED));
+    assert_eq!(mark_for(&[Read(Some(DOWNLOADED.into())), Read(Some(plain(4)))]), Some(plain(4)));
+    // An oversized mark becomes a plain one of its zone.
+    let big = format!("{DOWNLOADED}{}", "x".repeat(copy_out::MARK_CAP));
+    assert_eq!(mark_for(&[Read(Some(big))]), Some(plain(3)));
+}
+
+/// On Windows `name:Zone.Identifier` is the file's alternate stream; elsewhere it is a file
+/// beside it, which is enough to check what is read and written.
+fn stream(p: &Path) -> PathBuf {
+    let mut s = p.as_os_str().to_owned();
+    s.push(copy_out::ZONE_STREAM);
+    PathBuf::from(s)
+}
+
+#[test]
+fn the_archives_mark_is_read_from_its_stream() {
+    let dir = TempDir::new("copy-origin");
+    let archive = dir.join("a.zip");
+    std::fs::write(&archive, b"zip").unwrap();
+    assert_eq!(copy_out::read_origin(&archive), copy_out::Origin::Read(None));
+    std::fs::write(stream(&archive), DOWNLOADED).unwrap();
+    assert_eq!(copy_out::read_origin(&archive), copy_out::Origin::Read(Some(DOWNLOADED.into())));
+}
+
+#[test]
+fn every_copied_file_gets_the_mark_and_folders_do_not() {
+    let dir = TempDir::new("copy-mark");
+    let staging = dir.join("staging");
+    std::fs::create_dir_all(staging.join("d").join("e")).unwrap();
+    std::fs::write(staging.join("setup.exe"), b"MZ").unwrap();
+    std::fs::write(staging.join("d").join("e").join("doc.docx"), b"PK").unwrap();
+    let out = dir.join("out");
+    std::fs::create_dir(&out).unwrap();
+    let c = copy_out::copy_into(&staging, &out, Some(DOWNLOADED)).unwrap();
+    assert_eq!(c, copy_out::Copied { files: 2, bytes: 4 });
+    assert_eq!(std::fs::read_to_string(stream(&out.join("setup.exe"))).unwrap(), DOWNLOADED);
+    assert_eq!(std::fs::read_to_string(stream(&out.join("d").join("e").join("doc.docx"))).unwrap(), DOWNLOADED);
+    assert!(!stream(&out.join("d")).exists());
+    // No mark asked for, none written.
+    let out2 = dir.join("out2");
+    std::fs::create_dir(&out2).unwrap();
+    copy_out::copy_into(&staging, &out2, None).unwrap();
+    assert!(!stream(&out2.join("setup.exe")).exists());
 }

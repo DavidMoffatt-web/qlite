@@ -7,6 +7,12 @@
 //! of it), and never replaces anything: a name that is taken gets " (2)", " (3)"... The
 //! Helper never opens the archive itself; whatever a damaged or hostile archive does, it does
 //! to the sandboxed Preview.
+//!
+//! Each copied file carries the archive's Mark-of-the-Web, as Explorer and 7-Zip do for
+//! files taken out of a downloaded archive, so an .exe from a downloaded zip still meets
+//! SmartScreen and a document still opens in Protected View. The mark is read from the file
+//! the Helper itself handed that Preview ([`read_origin`], [`mark_for`]), never from a path
+//! the Preview names.
 
 use std::{
     fs::{self, File},
@@ -34,9 +40,104 @@ impl Copied {
     }
 }
 
+/// The alternate stream Windows keeps a file's Mark-of-the-Web in.
+pub const ZONE_STREAM: &str = ":Zone.Identifier";
+/// Longest mark copied as it is; a longer one is replaced by a plain mark of its zone.
+pub const MARK_CAP: usize = 4096;
+/// The Internet zone. Zones 3 (Internet) and 4 (Restricted) are carried to the copies.
+pub const INTERNET: u32 = 3;
+
+/// What is known about where the shown archive came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// Its mark could not be read, or the Helper doesn't know which file it is: treated as
+    /// from the Internet.
+    Unknown,
+    /// Its `Zone.Identifier` text, or `None` for a file with no mark (made on this PC).
+    Read(Option<String>),
+}
+
+/// The zone a `Zone.Identifier` text names (`ZoneId=` under `[ZoneTransfer]`).
+pub fn zone_id(text: &str) -> Option<u32> {
+    let mut in_section = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_section = line.eq_ignore_ascii_case("[ZoneTransfer]");
+        } else if in_section {
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("ZoneId") {
+                    return v.trim().parse().ok();
+                }
+            }
+        }
+    }
+    None
+}
+
+/// A plain mark for `zone`.
+fn plain_mark(zone: u32) -> String {
+    format!("[ZoneTransfer]\r\nZoneId={zone}\r\n")
+}
+
+/// The mark to give every copied file, from what is known about the archive (the file the
+/// Preview shows now and, in case it moved on a moment ago, the one before): the strongest
+/// of them. A mark of zone 3 or 4 is copied as it is (its HostUrl and ReferrerUrl too);
+/// zones below 3 and unmarked files give no mark; no origin at all counts as unknown.
+pub fn mark_for(origins: &[Origin]) -> Option<String> {
+    let unknown = [Origin::Unknown];
+    let origins = if origins.is_empty() { &unknown[..] } else { origins };
+    let mut best: Option<(u32, String)> = None;
+    for o in origins {
+        let (zone, text) = match o {
+            Origin::Unknown => (INTERNET, plain_mark(INTERNET)),
+            Origin::Read(None) => continue,
+            Origin::Read(Some(t)) => match zone_id(t) {
+                Some(z) if z >= INTERNET && t.len() <= MARK_CAP => (z, t.clone()),
+                Some(z) if z >= INTERNET => (z, plain_mark(z)),
+                _ => continue,
+            },
+        };
+        // Strongest zone wins; at the same zone a real mark beats a made-up one.
+        if best.as_ref().is_none_or(|(z, t)| zone > *z || (zone == *z && *t == plain_mark(*z))) {
+            best = Some((zone, text));
+        }
+    }
+    best.map(|(_, t)| t)
+}
+
+/// Reads the mark of `file` (the archive). No such stream, or a file system without streams
+/// (FAT, some shares), is no mark; anything else that stops the read is [`Origin::Unknown`].
+pub fn read_origin(file: &Path) -> Origin {
+    use io::Read;
+    let mut stream = file.as_os_str().to_owned();
+    stream.push(ZONE_STREAM);
+    let mut f = match File::open(Path::new(&stream)) {
+        Ok(f) => f,
+        // 123 = ERROR_INVALID_NAME: no alternate streams on that volume.
+        Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(123) => return Origin::Read(None),
+        Err(_) => return Origin::Unknown,
+    };
+    let mut bytes = Vec::new();
+    match (&mut f).take(MARK_CAP as u64 + 1).read_to_end(&mut bytes) {
+        Ok(_) => Origin::Read(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(_) => Origin::Unknown,
+    }
+}
+
+/// Gives the new file `file` the mark `mark`. A volume that can't hold one (FAT, some shares)
+/// leaves the copy unmarked, as Explorer does; the stream is made new, never replaced.
+fn write_mark(file: &Path, mark: &str) {
+    use io::Write;
+    let mut stream = file.as_os_str().to_owned();
+    stream.push(ZONE_STREAM);
+    if let Ok(mut f) = File::options().write(true).create_new(true).open(Path::new(&stream)) {
+        let _ = f.write_all(mark.as_bytes());
+    }
+}
+
 /// Copies everything in `staging` into `dest`, each top-level file or folder under a name
-/// not taken there yet.
-pub fn copy_into(staging: &Path, dest: &Path) -> Result<Copied, String> {
+/// not taken there yet. Each file copied gets `mark` (see [`mark_for`]), if there is one.
+pub fn copy_into(staging: &Path, dest: &Path, mark: Option<&str>) -> Result<Copied, String> {
     let mut done = Copied::default();
     let mut items = 0;
     let mut children: Vec<_> = fs::read_dir(staging).map_err(|e| format!("Couldn't read the unpacked files: {e}"))?.flatten().collect();
@@ -46,17 +147,17 @@ pub fn copy_into(staging: &Path, dest: &Path) -> Result<Copied, String> {
         let meta = fs::symlink_metadata(child.path()).map_err(|e| e.to_string())?;
         if meta.is_dir() {
             let made = make_unique(dest, &name.to_string_lossy(), |p| fs::create_dir(p))?;
-            copy_dir(&child.path(), &made, 1, &mut done, &mut items)?;
+            copy_dir(&child.path(), &made, 1, &mut done, &mut items, mark)?;
         } else if meta.is_file() {
             let (made, f) = make_unique_file(dest, &name.to_string_lossy())?;
-            copy_file(&child.path(), f, &made, &mut done)?;
+            copy_file(&child.path(), f, &made, &mut done, mark)?;
         }
     }
     Ok(done)
 }
 
 /// Copies the contents of `from` into the new, empty folder `to`.
-fn copy_dir(from: &Path, to: &Path, depth: usize, done: &mut Copied, items: &mut usize) -> Result<(), String> {
+fn copy_dir(from: &Path, to: &Path, depth: usize, done: &mut Copied, items: &mut usize, mark: Option<&str>) -> Result<(), String> {
     if depth > MAX_DEPTH {
         return Err("The folders go too deep to copy".to_string());
     }
@@ -71,16 +172,20 @@ fn copy_dir(from: &Path, to: &Path, depth: usize, done: &mut Copied, items: &mut
         let target = to.join(child.file_name());
         if meta.is_dir() {
             fs::create_dir(&target).map_err(|e| format!("Couldn't make {}: {e}", target.display()))?;
-            copy_dir(&child.path(), &target, depth + 1, done, items)?;
+            copy_dir(&child.path(), &target, depth + 1, done, items, mark)?;
         } else if meta.is_file() {
             let f = File::options().write(true).create_new(true).open(&target).map_err(|e| format!("Couldn't write {}: {e}", target.display()))?;
-            copy_file(&child.path(), f, &target, done)?;
+            copy_file(&child.path(), f, &target, done, mark)?;
         }
     }
     Ok(())
 }
 
-fn copy_file(from: &Path, mut to: File, name: &Path, done: &mut Copied) -> Result<(), String> {
+fn copy_file(from: &Path, mut to: File, name: &Path, done: &mut Copied, mark: Option<&str>) -> Result<(), String> {
+    // Marked before any byte is written, so the file is never there unmarked once filled.
+    if let Some(m) = mark {
+        write_mark(name, m);
+    }
     let mut src = File::open(from).map_err(|e| e.to_string())?;
     let n = io::copy(&mut src, &mut to).map_err(|e| format!("Couldn't write {}: {e}", name.display()))?;
     done.files += 1;
