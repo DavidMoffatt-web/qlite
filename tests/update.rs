@@ -480,8 +480,9 @@ fn each_update_adds_one_line_to_the_log_and_never_removes_one() {
     let entry = |action, from, to, source, result| log_line(&LogEntry { time: 1_709_251_200, user: "alice", action, from, to, source, result });
     let first = entry("update", "0.1.3", "0.2.0", "\\\\srv\\share\\qlite-0.2.0-win-x64.zip", "ok");
     assert_eq!(first, "2024-03-01T00:00:00Z\talice\tupdate\t0.1.3 -> 0.2.0\t\\\\srv\\share\\qlite-0.2.0-win-x64.zip\tok");
-    append_log(&path, &first).unwrap();
-    append_log(&path, &entry("rollback", "0.2.0", "previous", "C:\\Program Files\\qlite", "ok")).unwrap();
+    let open = || std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
+    append_log(&mut open(), &first).unwrap();
+    append_log(&mut open(), &entry("rollback", "0.2.0", "previous", "C:\\Program Files\\qlite", "ok")).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     assert_eq!(text.lines().count(), 2);
     assert!(text.starts_with(&first) && text.ends_with("ok\n"));
@@ -489,9 +490,6 @@ fn each_update_adds_one_line_to_the_log_and_never_removes_one() {
     let sneaky = log_line(&LogEntry { time: 0, user: "a\nb\tc", action: "update", from: "1.0.0", to: "1.0.1", source: "x\r\ny", result: "ok" });
     assert_eq!(sneaky.lines().count(), 1);
     assert_eq!(sneaky.split('\t').count(), 6);
-    // The log never makes its folder: that is for the caller to decide (see `log_place`).
-    assert!(append_log(&dir.join("missing").join("update.log"), "x").is_err());
-    assert!(!dir.join("missing").exists());
 }
 
 #[test]

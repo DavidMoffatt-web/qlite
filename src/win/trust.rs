@@ -2,13 +2,21 @@
 //! it, before an administrator does, so the administrator's settings file and the update log are
 //! only used there when the folder and the file are an administrator's (the decision is
 //! `qlite::settings::admin_file_trusted`, with the SIDs in `ADMIN_OWNERS`) and neither is a
-//! link. Read-only apart from the one call that makes the folder for an elevated update.
+//! link. [`open_checked`] opens a file first and asks the open file, so nothing can be swapped
+//! in between the check and the use; every file a process at the user's normal level or
+//! above writes (logs) or trusts (the administrator's settings) is opened through it.
 //! Also: whether this copy is a shared one (its folder isn't the user's to change) and whether
 //! the user is an administrator who could elevate, for the administrator's update window.
 
 use std::{
     ffi::c_void,
-    os::windows::{ffi::OsStrExt, fs::MetadataExt},
+    fs::{File, OpenOptions},
+    io::Read,
+    os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -22,12 +30,19 @@ use windows::{
         Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS, HANDLE, HLOCAL},
         Security::{
             AccessCheck, DuplicateToken,
-            Authorization::{ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT},
+            Authorization::{
+                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, GetSecurityInfo, SDDL_REVISION_1,
+                SE_FILE_OBJECT,
+            },
             GetTokenInformation, SecurityIdentification, TokenElevation, TokenElevationType, TokenElevationTypeLimited, TokenLinkedToken, TokenUser,
             DACL_SECURITY_INFORMATION, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PSECURITY_DESCRIPTOR, PSID,
+            SECURITY_ATTRIBUTES,
             TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_USER,
         },
-        Storage::FileSystem::{FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE},
+        Storage::FileSystem::{
+            CreateDirectoryW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        },
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     },
 };
@@ -36,11 +51,164 @@ use super::debug;
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
-/// An owner and a link flag of `path`; None if there is nothing there.
+/// An owner and a link flag of `path`; None if there is nothing there. Only a first look, to
+/// decide where to go: what is then used is opened with [`open_checked`].
 fn look(path: &Path) -> Option<(Option<String>, bool)> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     let reparse = meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
     Some((owner_sid(path), reparse))
+}
+
+/// How [`open_checked`] opens a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// Read; it must be there.
+    Read,
+    /// Add to the end, creating it if need be.
+    Append,
+    /// Write from the start, creating it if need be; what was there is cut away only once the
+    /// file has passed the checks.
+    Replace,
+}
+
+/// Whose a file must be for [`open_checked`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose {
+    /// An administrator's, in an administrator's folder (`%ProgramData%\qlite`).
+    Admin,
+    /// Anyone's: the user's own folders, where only links are a danger.
+    Anyone,
+}
+
+/// Why [`open_checked`] gave no file.
+#[derive(Debug)]
+pub enum Refused {
+    /// It couldn't be opened (for [`How::Read`], `NotFound` when it isn't there).
+    Io(std::io::Error),
+    /// The folder isn't an administrator's, or is a link.
+    Folder,
+    /// The file is a link or a hard link, or (for [`Whose::Admin`]) isn't an administrator's.
+    File,
+}
+
+impl Refused {
+    /// For the debug log.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Refused::Io(_) => "it couldn't be opened",
+            Refused::Folder => "its folder isn't owned by an administrator or is a link",
+            Refused::File => "it is a link, or isn't owned by an administrator",
+        }
+    }
+}
+
+/// Opens `path` without following a link at its last step, then checks the open file itself
+/// (see `qlite::settings::Seen`): it must not be a link or junction, nor one of several names
+/// (hard links) of a file, and for [`Whose::Admin`] it and its folder must be an
+/// administrator's. The folder is checked first and held open, without letting anyone delete
+/// or rename it, until the file is open, so it can't be swapped for another in between. What
+/// passes is read or written through the same handle, so what was checked is what is used.
+/// One or two extra system calls on top of the open.
+pub fn open_checked(path: &Path, how: How, whose: Whose) -> Result<File, Refused> {
+    let _folder = match whose {
+        Whose::Admin => {
+            let dir = path.parent().ok_or(Refused::Folder)?;
+            let folder = OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+                .open(dir)
+                .map_err(|_| Refused::Folder)?;
+            if !seen_trusted(&folder, true) {
+                return Err(Refused::Folder);
+            }
+            Some(folder)
+        }
+        Whose::Anyone => None,
+    };
+    let mut options = OpenOptions::new();
+    match how {
+        How::Read => options.read(true),
+        How::Append => options.append(true).create(true),
+        How::Replace => options.write(true).create(true),
+    };
+    let file = options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path).map_err(Refused::Io)?;
+    if !seen_trusted(&file, whose == Whose::Admin) {
+        return Err(Refused::File);
+    }
+    if how == How::Replace {
+        file.set_len(0).map_err(Refused::Io)?;
+    }
+    Ok(file)
+}
+
+/// What [`open_checked`] asks of an open file or folder: [`settings::Seen::trusted`] for an
+/// administrator's, else [`settings::Seen::plain`]. The owner is only read when it matters.
+fn seen_trusted(file: &File, admin: bool) -> bool {
+    let handle = HANDLE(file.as_raw_handle());
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(handle, &mut info) }.is_err() {
+        return false;
+    }
+    let owner = if admin { handle_owner(handle) } else { None };
+    let seen = Seen { owner: owner.as_deref(), reparse: info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0, links: info.nNumberOfLinks };
+    if admin {
+        seen.trusted()
+    } else {
+        seen.plain()
+    }
+}
+
+/// The owner of an open file as a string SID.
+fn handle_owner(handle: HANDLE) -> Option<String> {
+    unsafe {
+        let mut owner = PSID::default();
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        let status = GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, Some(&mut owner), None, None, None, Some(&mut descriptor));
+        if status != ERROR_SUCCESS || owner.0.is_null() {
+            return None;
+        }
+        let sid = sid_text(owner);
+        let _ = LocalFree(HLOCAL(descriptor.0));
+        sid
+    }
+}
+
+unsafe fn sid_text(sid: PSID) -> Option<String> {
+    let mut text = PWSTR::null();
+    let out = ConvertSidToStringSidW(sid, &mut text).ok().and_then(|()| text.to_string().ok());
+    if !text.is_null() {
+        let _ = LocalFree(HLOCAL(text.0.cast()));
+    }
+    out
+}
+
+/// Makes `%ProgramData%\qlite` for an elevated update, owned by Administrators and closed to
+/// everyone else: Administrators and SYSTEM may do anything in it, Users only read. A folder
+/// made there with nothing said would take ProgramData's rules, under which any user may add
+/// files to it. A folder that is already there (an administrator's own) is left as it is.
+pub fn make_admin_folder(dir: &Path) -> std::io::Result<()> {
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        // Owner Administrators; protected list (nothing from ProgramData): full control for
+        // SYSTEM and Administrators, read and list for Users, all inherited by what is made inside.
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            windows::core::w!("O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"),
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )
+        .map_err(std::io::Error::other)?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0,
+            bInheritHandle: false.into(),
+        };
+        let made = CreateDirectoryW(PCWSTR(wide.as_ptr()), Some(&attributes));
+        let _ = LocalFree(HLOCAL(sd.0));
+        made.map_err(std::io::Error::other)
+    }
 }
 
 /// The owner of `path` as a string SID.
@@ -53,36 +221,33 @@ fn owner_sid(path: &Path) -> Option<String> {
         if status != ERROR_SUCCESS || owner.0.is_null() {
             return None;
         }
-        let mut text = PWSTR::null();
-        let sid = ConvertSidToStringSidW(owner, &mut text).ok().map(|()| text.to_string().ok()).flatten();
-        if !text.is_null() {
-            let _ = LocalFree(HLOCAL(text.0.cast()));
-        }
+        let sid = sid_text(owner);
         let _ = LocalFree(HLOCAL(descriptor.0));
         sid
     }
 }
 
-/// `%ProgramData%\qlite\settings.toml` if it is there and may be honoured. A file that is
-/// there but isn't an administrator's is ignored, and said so once in the debug log.
-pub fn admin_settings() -> Option<PathBuf> {
-    let dir = settings::admin_dir()?;
-    let file = dir.join("settings.toml");
-    let (file_owner, file_link) = look(&file)?;
-    let (dir_owner, dir_link) = look(&dir).unwrap_or((None, false));
-    let (dir_seen, file_seen) = (Seen { owner: dir_owner.as_deref(), reparse: dir_link }, Seen { owner: file_owner.as_deref(), reparse: file_link });
-    if settings::admin_file_trusted(dir_seen, file_seen) {
-        return Some(file);
-    }
+/// The text of `%ProgramData%\qlite\settings.toml` if it is there and may be honoured (read
+/// through [`open_checked`]). A file that is there but isn't an administrator's is ignored,
+/// and said so once in the debug log.
+pub fn admin_settings() -> Option<String> {
+    let path = settings::admin_path()?;
+    // Usually there is none: one look, as cheap as before, before opening anything (every
+    // Viewer reads settings on its way to the first paint).
+    std::fs::symlink_metadata(&path).ok()?;
+    let refused = match open_checked(&path, How::Read, Whose::Admin) {
+        Ok(mut file) => {
+            let mut text = String::new();
+            return file.read_to_string(&mut text).ok().map(|_| text);
+        }
+        Err(Refused::Io(_)) => return None,
+        Err(refused) => refused,
+    };
     static SAID: AtomicBool = AtomicBool::new(false);
     if !SAID.load(Ordering::Relaxed) {
         debug::emit(|| {
             SAID.store(true, Ordering::Relaxed);
-            let why = match (dir_seen.trusted(), file_seen.trusted()) {
-                (false, _) => "its folder isn't owned by an administrator or is a link",
-                _ => "it isn't owned by an administrator or is a link",
-            };
-            DebugEvent::AdminSettingsIgnored { reason: why }
+            DebugEvent::AdminSettingsIgnored { reason: refused.reason() }
         });
     }
     None
@@ -93,16 +258,10 @@ pub fn admin_folder() -> (Option<PathBuf>, FolderState) {
     let Some(dir) = settings::admin_dir() else { return (None, FolderState::Untrusted) };
     let state = match look(&dir) {
         None => FolderState::Missing,
-        Some((owner, reparse)) if (Seen { owner: owner.as_deref(), reparse }).trusted() => FolderState::Trusted,
+        Some((owner, reparse)) if (Seen { owner: owner.as_deref(), reparse, links: 1 }).trusted() => FolderState::Trusted,
         Some(_) => FolderState::Untrusted,
     };
     (Some(dir), state)
-}
-
-/// Whether the file at `path`, if there is one, is an administrator's and not a link: the
-/// update log is appended to only then.
-pub fn file_ok(path: &Path) -> bool {
-    look(path).is_none_or(|(owner, reparse)| Seen { owner: owner.as_deref(), reparse }.trusted())
 }
 
 /// This process's user as a string SID (`S-1-5-21-...`).
@@ -117,12 +276,7 @@ pub fn user_sid() -> Option<String> {
         let _ = CloseHandle(token);
         got.ok()?;
         let user = &*buf.as_ptr().cast::<TOKEN_USER>();
-        let mut text = PWSTR::null();
-        let sid = ConvertSidToStringSidW(user.User.Sid, &mut text).ok().and_then(|()| text.to_string().ok());
-        if !text.is_null() {
-            let _ = LocalFree(HLOCAL(text.0.cast()));
-        }
-        sid
+        sid_text(user.User.Sid)
     }
 }
 

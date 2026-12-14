@@ -716,8 +716,9 @@ pub fn choose_path(exe_dir: Option<&Path>, appdata: Option<&Path>) -> Option<Pat
 /// The settings file's name beside qlite.exe that makes qlite portable.
 pub const PORTABLE_FILE: &str = "settings.toml";
 
-/// `%LOCALAPPDATA%\qlite`: the user's own folder for the trace log, the error log and the
-/// bench CSV. The exe's folder is shared (and often read-only) on a Shared host.
+/// `%LOCALAPPDATA%\qlite`: the user's own folder for the debug log and the logs of every
+/// process but the Viewer, which writes in `AppData\LocalLow\qlite` (`win::low_dir`). The
+/// exe's folder is shared (and often read-only) on a Shared host.
 pub fn log_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("qlite"))
 }
@@ -773,18 +774,25 @@ pub fn admin_owner_allowed(owner: Option<&str>) -> bool {
     owner.is_some_and(|sid| ADMIN_OWNERS.iter().any(|a| a.eq_ignore_ascii_case(sid)))
 }
 
-/// What was seen of one path: its owner and whether it is a reparse point (a link or
-/// junction).
+/// What was seen of one open file or folder: its owner, whether it is a reparse point (a
+/// link or junction), and how many names (hard links) it has.
 #[derive(Clone, Copy, Debug)]
 pub struct Seen<'a> {
     pub owner: Option<&'a str>,
     pub reparse: bool,
+    pub links: u32,
 }
 
 impl Seen<'_> {
-    /// An administrator's own, and not a link to somewhere else.
+    /// Itself, not a way to somewhere else: neither a link nor a second name of a file that
+    /// lives elsewhere.
+    pub fn plain(&self) -> bool {
+        !self.reparse && self.links <= 1
+    }
+
+    /// An administrator's own, and [`plain`](Self::plain).
     pub fn trusted(&self) -> bool {
-        !self.reparse && admin_owner_allowed(self.owner)
+        self.plain() && admin_owner_allowed(self.owner)
     }
 }
 
@@ -894,14 +902,15 @@ pub fn admin_lock_names(admin: &str) -> (Vec<&'static str>, Vec<String>) {
     (out, unknown)
 }
 
-/// [`load_or_create`] for `path` (the defaults when None), with the administrator's file
-/// `admin` merged over it if it can be read. An unreadable one is ignored.
-pub fn load(path: Option<&Path>, admin: Option<&Path>) -> Loaded {
+/// [`load_or_create`] for `path` (the defaults when None), with the text of the
+/// administrator's file `admin` merged over it. The caller reads that file, through a handle
+/// it has checked (see [`admin_file_trusted`]).
+pub fn load(path: Option<&Path>, admin: Option<&str>) -> Loaded {
     let mut loaded = match path {
         Some(p) => load_or_create(p),
         None => Settings::parse(DEFAULT_FILE),
     };
-    if let Some(text) = admin.and_then(|a| std::fs::read_to_string(a).ok()) {
+    if let Some(text) = admin {
         loaded.locked = merge_admin(&mut loaded.settings, &text);
         loaded.unknown_locks = admin_lock_names(text.strip_prefix('\u{feff}').unwrap_or(&text)).1;
     }

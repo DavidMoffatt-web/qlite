@@ -97,10 +97,6 @@ fn reload_settings() {
 static SANDBOX: AtomicBool = AtomicBool::new(false);
 
 fn set_sandbox(on: bool) {
-    if on && !SANDBOX.swap(true, Ordering::Relaxed) {
-        // Before the first sandboxed Viewer: it can't label its log folder itself.
-        super::sandbox::prepare_folder();
-    }
     SANDBOX.store(on, Ordering::Relaxed);
 }
 
@@ -195,6 +191,8 @@ pub fn run() {
     // its own on open). The key is needed before the hook goes in.
     let loaded = super::load_settings();
     set_sandbox(loaded.settings.sandbox);
+    // Older versions left the log folder writable at low integrity; one check once it isn't.
+    super::sandbox::restore_folder();
     super::decoder_broker::start();
     apply_hook_settings(&loaded.settings.keys());
     let key_name = loaded.settings.preview_key.name();
@@ -603,10 +601,21 @@ impl ViewerProcess for Win32 {
                 args.push("--debug".as_ref());
             }
             let settings = qlite::settings::default_path();
-            let env: Vec<(&str, &std::ffi::OsStr)> =
+            let mut env: Vec<(&str, &std::ffi::OsStr)> =
                 settings.iter().map(|s| (qlite::settings::SETTINGS_ENV, s.as_os_str())).collect();
             let started = Instant::now();
-            match super::low_spawn::start(&exe, &args, &env, None, false) {
+            // It can't open the debug log itself: it is given a handle that may only append.
+            let log = debug::for_viewer();
+            if let Some((_, (name, value))) = &log {
+                env.push((name, value.as_ref()));
+            }
+            let spawned = super::low_spawn::start(&exe, &args, &env, None, log.as_ref().map(|(h, _)| *h), false);
+            if let Some((handle, _)) = log {
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+            }
+            match spawned {
                 Ok(child) => {
                     let pid = child.pid;
                     debug::emit(|| DebugEvent::ViewerSpawn {

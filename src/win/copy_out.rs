@@ -175,7 +175,7 @@ pub fn requested(data: &str) -> bool {
     if !is_preview_window(hwnd) {
         return false;
     }
-    let roots: Vec<PathBuf> = qlite::settings::log_dir().map(|d| d.join("tmp")).into_iter().chain([std::env::temp_dir()]).collect();
+    let roots: Vec<PathBuf> = super::low_dir().map(|d| d.join("tmp")).into_iter().chain([std::env::temp_dir()]).collect();
     if !copy_out::is_staging(&req.staging, &roots) {
         return false;
     }

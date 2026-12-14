@@ -581,28 +581,22 @@ fn a_malformed_admin_file_is_ignored_and_a_bad_line_costs_only_itself() {
 }
 
 #[test]
-fn load_merges_the_admin_file_if_it_can_be_read() {
+fn load_merges_the_admin_file_text_over_the_users() {
     let dir = TempDir::new("admin");
-    let (user, admin) = (dir.join("user.toml"), dir.join("admin.toml"));
+    let user = dir.join("user.toml");
     std::fs::write(&user, "[sheet]\nmax_rows = 100\nmax_cols = 7\n").unwrap();
-    std::fs::write(&admin, "[sheet]\nmax_rows = 9\n").unwrap();
-    let loaded = qlite::settings::load(Some(&user), Some(&admin));
+    let admin = "[sheet]\nmax_rows = 9\n";
+    let loaded = qlite::settings::load(Some(&user), Some(admin));
     assert_eq!((loaded.settings.max_rows, loaded.settings.max_cols), (9, 7));
     assert_eq!(loaded.locked, vec![("sheet", "max_rows")]);
-    // The admin file is never written; the user's file keeps its own value.
-    assert_eq!(std::fs::read_to_string(&admin).unwrap(), "[sheet]\nmax_rows = 9\n");
+    // The user's file keeps its own value.
     assert!(std::fs::read_to_string(&user).unwrap().contains("max_rows = 100"));
-    // No admin file, a missing one, or one that isn't text: the user's settings as they are.
-    let missing = dir.join("missing.toml");
-    std::fs::write(dir.join("binary.toml"), [0xffu8, 0xfe, 0x00, 0x80]).unwrap();
-    for none in [None, Some(missing.as_path()), Some(dir.join("binary.toml").as_path())] {
-        let loaded = qlite::settings::load(Some(&user), none);
-        assert_eq!(loaded.settings.max_rows, 100);
-        assert!(loaded.locked.is_empty());
-    }
-    assert!(!missing.exists(), "a missing admin file is not created");
+    // No admin file (or one that couldn't be read or trusted): the user's settings as they are.
+    let loaded = qlite::settings::load(Some(&user), None);
+    assert_eq!(loaded.settings.max_rows, 100);
+    assert!(loaded.locked.is_empty());
     // No user file path (no %APPDATA%): the defaults, with the admin's values on top.
-    assert_eq!(qlite::settings::load(None, Some(&admin)).settings.max_rows, 9);
+    assert_eq!(qlite::settings::load(None, Some(admin)).settings.max_rows, 9);
 }
 
 #[test]
@@ -636,7 +630,7 @@ fn the_admin_file_is_honoured_only_when_its_folder_and_it_are_an_administrators(
         assert!(!admin_owner_allowed(Some(sid)), "{sid:?}");
     }
     assert!(!admin_owner_allowed(None));
-    let seen = |owner, reparse| Seen { owner, reparse };
+    let seen = |owner, reparse| Seen { owner, reparse, links: 1 };
     let admin = seen(Some("S-1-5-32-544"), false);
     let user = seen(Some("S-1-5-21-1-2-3-1001"), false);
     assert!(admin_file_trusted(admin, seen(Some("S-1-5-18"), false)));
@@ -645,6 +639,18 @@ fn the_admin_file_is_honoured_only_when_its_folder_and_it_are_an_administrators(
     assert!(!admin_file_trusted(seen(Some("S-1-5-32-544"), true), admin), "a folder that is a link");
     assert!(!admin_file_trusted(admin, seen(Some("S-1-5-32-544"), true)), "a file that is a link");
     assert!(!admin_file_trusted(seen(None, false), admin), "an owner that couldn't be read");
+    let hard_linked = Seen { owner: Some("S-1-5-32-544"), reparse: false, links: 2 };
+    assert!(!admin_file_trusted(admin, hard_linked), "a second name of a file that lives elsewhere");
+}
+
+#[test]
+fn a_plain_file_is_neither_a_link_nor_a_second_name() {
+    use qlite::settings::Seen;
+    let user = Some("S-1-5-21-1-2-3-1001");
+    assert!(Seen { owner: user, reparse: false, links: 1 }.plain(), "anyone's own file is plain");
+    assert!(Seen { owner: None, reparse: false, links: 0 }.plain(), "a link count a file system doesn't keep");
+    assert!(!Seen { owner: user, reparse: true, links: 1 }.plain(), "a link or junction");
+    assert!(!Seen { owner: user, reparse: false, links: 2 }.plain(), "a hard link");
 }
 
 #[test]

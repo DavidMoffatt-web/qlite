@@ -150,8 +150,8 @@ administrator updates the shared copy with `--admin-update`. The Microsoft Store
 **How do I uninstall it?**
 A Store copy uninstalls like any app, from Settings > Apps, which also removes its settings. For
 the zip, untick **Start with Windows** in the tray, choose **Exit**, and delete the folder you unzipped it
-to. Your settings are in `%APPDATA%\qlite` and a small working folder in `%LOCALAPPDATA%\qlite`; delete
-those too if you like.
+to. Your settings are in `%APPDATA%\qlite`, logs in `%LOCALAPPDATA%\qlite` and a small working folder
+in `%USERPROFILE%\AppData\LocalLow\qlite`; delete those too if you like.
 
 ## License
 

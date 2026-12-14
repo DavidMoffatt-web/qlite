@@ -110,27 +110,49 @@ pub fn act(out: &dyn Say, args: &AdminUpdate) -> i32 {
         source: &source,
         result: &result,
     });
-    match log_target(folder.as_deref()) {
-        Some(path) => {
-            if let Err(e) = update::append_log(&path, &line) {
-                out.line(&format!("Warning: couldn't write {}: {e}", path.display()));
-            }
-        }
-        None => out.line("Warning: there is nowhere safe to write the update log."),
-    }
+    write_log(out, folder.as_deref(), &line);
     outcome.exit_code()
 }
 
-/// Where the log goes: `%ProgramData%\qlite\update.log` if that folder is an administrator's
-/// (made now, when elevated and it isn't there yet), else `qlite-update.log` beside qlite.exe,
-/// a folder this run just proved it can write. Never makes `%ProgramData%\qlite` for a
-/// process that isn't elevated, since whoever makes it owns it.
-fn log_target(exe_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
-    let beside = || exe_dir.map(|d| d.join(update::LOG_BESIDE));
+/// Adds `line` to the update log (see [`log_target`]), through a handle checked once open:
+/// `%ProgramData%\qlite\update.log` only if it and its folder are an administrator's and it
+/// isn't a link, else `qlite-update.log` beside qlite.exe if that isn't a link.
+fn write_log(out: &dyn Say, exe_dir: Option<&std::path::Path>, line: &str) {
+    use super::trust::{open_checked, How, Refused, Whose};
+    let beside = exe_dir.map(|d| (d.join(update::LOG_BESIDE), Whose::Anyone));
+    let target = log_target(exe_dir);
+    let mut tried = Vec::new();
+    for (path, whose) in target.into_iter().chain(beside) {
+        if tried.contains(&path) {
+            continue;
+        }
+        match open_checked(&path, How::Append, whose) {
+            Ok(mut file) => {
+                if let Err(e) = update::append_log(&mut file, line) {
+                    out.line(&format!("Warning: couldn't write {}: {e}", path.display()));
+                }
+                return;
+            }
+            Err(Refused::Io(e)) => out.line(&format!("Warning: couldn't write {}: {e}", path.display())),
+            Err(refused) => out.line(&format!("Warning: not writing {}: {}.", path.display(), refused.reason())),
+        }
+        tried.push(path);
+    }
+    out.line("Warning: there is nowhere safe to write the update log.");
+}
+
+/// Where the log goes first: `%ProgramData%\qlite\update.log` if that folder is an
+/// administrator's (made now, closed to other users, when elevated and it isn't there yet),
+/// else `qlite-update.log` beside qlite.exe, a folder this run just proved it can write.
+/// Never makes `%ProgramData%\qlite` for a process that isn't elevated, since whoever makes it
+/// owns it.
+fn log_target(exe_dir: Option<&std::path::Path>) -> Option<(std::path::PathBuf, super::trust::Whose)> {
+    use super::trust::Whose;
+    let beside = || exe_dir.map(|d| (d.join(update::LOG_BESIDE), Whose::Anyone));
     let (dir, state) = super::trust::admin_folder();
     let Some(dir) = dir else { return beside() };
     let place = match update::log_place(state, super::trust::elevated()) {
-        update::LogPlace::CreateProgramData => match std::fs::create_dir(&dir) {
+        update::LogPlace::CreateProgramData => match super::trust::make_admin_folder(&dir) {
             // Made by this elevated process, so an administrator's; look again to be sure.
             Ok(()) if super::trust::admin_folder().1 == update::FolderState::Trusted => update::LogPlace::ProgramData,
             _ => update::LogPlace::BesideExe,
@@ -138,7 +160,7 @@ fn log_target(exe_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
         place => place,
     };
     match place {
-        update::LogPlace::ProgramData => Some(dir.join("update.log")).filter(|p| super::trust::file_ok(p)).or_else(beside),
+        update::LogPlace::ProgramData => Some((dir.join("update.log"), Whose::Admin)),
         _ => beside(),
     }
 }

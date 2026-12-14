@@ -24,8 +24,9 @@ Everything qlite stores stays on your computer:
   position;
 - logs in `%LOCALAPPDATA%\qlite`: an error log if qlite crashes, and a debug log only if you
   turn debug mode on. These hold error messages, file names and timings, never file contents;
-- copies of email attachments you preview, in `%LOCALAPPDATA%\qlite\tmp`, removed when the
-  preview closes;
+- copies of email attachments you preview, in `%USERPROFILE%\AppData\LocalLow\qlite\tmp`,
+  removed when the preview closes. Previews write only in that folder (LocalLow is the one
+  Windows sets aside for sandboxed programs), so they can't change qlite's logs;
 - a startup entry in the registry, only if you turn on **Start with Windows**.
 
 When qlite is installed from the Microsoft Store, Windows keeps these files in qlite's package

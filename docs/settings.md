@@ -70,5 +70,5 @@ your choice for that kind of file.
 To keep qlite on a USB stick or in a folder of its own, put an empty `settings.toml` next to
 `qlite.exe`. qlite then reads and writes that file and leaves `%APPDATA%` alone.
 
-Previews still keep a small working folder in `%LOCALAPPDATA%\qlite`, and nothing goes in the
-registry unless you tick **Start with Windows**.
+Previews still keep a small working folder in `%USERPROFILE%\AppData\LocalLow\qlite`, logs go
+to `%LOCALAPPDATA%\qlite`, and nothing goes in the registry unless you tick **Start with Windows**.

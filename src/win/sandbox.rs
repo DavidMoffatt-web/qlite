@@ -5,7 +5,7 @@
 //!
 //! - Low integrity: the process can still read the user's files, but can't create, change or
 //!   delete any of them, nor write the registry, nor send input to other programs' windows.
-//!   It keeps one folder to write in, the log folder (see [`writable_folder`]).
+//!   It keeps one folder to write in, `AppData\LocalLow\qlite` (see [`writable_folder`]).
 //! - No extension points: DLLs that other software registers to be loaded into every
 //!   program (AppInit DLLs, global hooks, input method add-ins) stay out.
 //! - No dynamic code: memory can't be made executable, so data can't be run as code.
@@ -28,7 +28,8 @@
 //! `[security] sandbox = false` in the settings file turns all of it off.
 
 use std::{
-    os::windows::ffi::OsStrExt,
+    fs::{File, OpenOptions},
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
     time::Instant,
@@ -41,12 +42,16 @@ use windows::{
         Foundation::{CloseHandle, LocalFree, BOOL, ERROR_SUCCESS, HANDLE, HLOCAL},
         Security::{
             Authorization::{
-                ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SetNamedSecurityInfoW,
-                SetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
+                SE_KERNEL_OBJECT,
             },
-            CreateWellKnownSid, GetSecurityDescriptorSacl, GetTokenInformation, SetTokenInformation, TokenIntegrityLevel, WinLowLabelSid, ACL,
-            LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT,
-            TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+            CreateWellKnownSid, GetSecurityDescriptorSacl, GetTokenInformation, SetKernelObjectSecurity, SetTokenInformation,
+            TokenIntegrityLevel, WinLowLabelSid, ACL, LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SID_AND_ATTRIBUTES,
+            TOKEN_ADJUST_DEFAULT, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+        },
+        Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, WRITE_OWNER,
         },
         System::{
             JobObjects::{
@@ -158,14 +163,6 @@ pub unsafe fn integrity(process: HANDLE) -> Option<u32> {
     Some(sid.add(8 + 4 * (subs - 1)).cast::<u32>().read_unaligned())
 }
 
-/// The Helper's share: labels the log folder Low, as a Viewer otherwise does for itself, so
-/// a Viewer started at low integrity finds it writable.
-pub fn prepare_folder() {
-    unsafe {
-        let _ = label_folder();
-    }
-}
-
 /// Labels a kernel object made by this process Low, so a sandboxed Viewer may change it (the
 /// Helper's Viewer-ready event).
 pub fn label_low_object(handle: HANDLE) {
@@ -244,107 +241,121 @@ unsafe fn ui_limits(job: Option<HANDLE>) -> Step {
     SetInformationJobObject(job, JobObjectBasicUIRestrictions, std::ptr::from_ref(&ui).cast(), size).map_err(|e| e.to_string())
 }
 
-/// Keeps the log folder (`%LOCALAPPDATA%\qlite`) writable after the drop to low integrity, by
-/// labelling it Low once, and points this process's temporary folder at `tmp` inside it:
-/// that is where an email's attachments are copied to be previewed. The label is on the
-/// folder and what is made in it from then on; nothing else of the user's is touched.
+/// Points this process's temporary folder at `tmp` in `AppData\LocalLow\qlite` (made if need
+/// be: LocalLow is Low already, so this works at low integrity too). That is where an email's
+/// attachments are copied to be previewed. Nothing is labelled.
 unsafe fn writable_folder() -> Step {
-    let tmp = label_folder()?;
+    let tmp = super::low_dir().ok_or("no LocalLow folder")?.join("tmp");
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     // Before any other thread exists. Windows' own decoders use these too.
     std::env::set_var("TMP", &tmp);
     std::env::set_var("TEMP", &tmp);
     Ok(())
 }
 
-/// Makes the log folder and its `tmp`, labels them Low (see [`writable_folder`]), and gives
-/// the `tmp` folder's path. A process already at low integrity can't label, but finds the
-/// folder labelled if the Helper or an earlier Viewer did it.
-unsafe fn label_folder() -> Result<std::path::PathBuf, String> {
-    let dir = qlite::settings::log_dir().ok_or("no LOCALAPPDATA")?;
-    let tmp = dir.join("tmp");
-    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-    if !labelled_low(&dir, true) {
-        label_low(&dir)?;
+/// For the Helper at start: puts `%LOCALAPPDATA%\qlite`, which qlite up to 0.2.0 labelled Low
+/// so that sandboxed Viewers could write in it, back to the user's normal level, so a Viewer
+/// can no longer change what the Helper and an elevated update write there. Once it is done
+/// the folder has no Low label, and later starts stop after one check.
+///
+/// Everything is done through handles opened without following links: the folder is held
+/// open so it can't be renamed or swapped meanwhile, and each item directly inside is
+/// relabelled by its own handle. A link, junction or hard link (which a Viewer could have
+/// made) is skipped and counted, never followed, and nothing is deleted. Items deeper down
+/// (old attachment copies in `tmp`) keep their labels, which harms nothing: no process above
+/// low integrity uses them any more.
+pub fn restore_folder() {
+    let Some(dir) = qlite::settings::log_dir() else { return };
+    let start = Instant::now();
+    let (mut restored, mut skipped) = (0u32, 0u32);
+    // Without delete sharing: nobody can rename or replace it while it is held.
+    let Some(folder) = open_object(&dir, FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0) else { return };
+    match facts(&folder) {
+        Some((false, _, true)) => {}
+        // Already restored, or never labelled: the usual case.
+        Some((false, _, false)) => return,
+        _ => {
+            skipped += 1;
+            let us = start.elapsed().as_micros() as u64;
+            super::debug::emit(|| Event::FolderRestored { restored, skipped, us });
+            return;
+        }
     }
-    // Files already there (logs from before, or from an older qlite) may carry a label of
-    // their own, which wins over the folder's: relabel any that aren't Low. A handful of files,
-    // tens of microseconds.
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
-            let path = entry.path();
-            if !labelled_low(&path, false) {
-                let _ = label_low(&path);
+            let Some(item) = open_object(&entry.path(), FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0) else {
+                skipped += 1;
+                continue;
+            };
+            match facts(&item) {
+                Some((false, links, low)) if links <= 1 => {
+                    if low && set_medium(&item).is_ok() {
+                        restored += 1;
+                    }
+                }
+                _ => skipped += 1,
             }
         }
     }
-    Ok(tmp)
+    // The folder last: until now a Viewer could only add what the loop above then looked at.
+    if set_medium(&folder).is_ok() {
+        restored += 1;
+    }
+    let us = start.elapsed().as_micros() as u64;
+    super::debug::emit(|| Event::FolderRestored { restored, skipped, us });
 }
 
-fn wide(path: &Path) -> Vec<u16> {
-    path.as_os_str().encode_wide().chain(Some(0)).collect()
+/// Opens a file or folder to read and change its label, never following a link at the last
+/// step.
+fn open_object(path: &Path, share: u32) -> Option<File> {
+    OpenOptions::new()
+        .access_mode(READ_CONTROL.0 | WRITE_OWNER.0)
+        .share_mode(share)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+        .ok()
 }
 
-/// Whether the file or folder is labelled Low; with `inherits`, a label its contents inherit.
-unsafe fn labelled_low(dir: &Path, inherits: bool) -> bool {
-    let path = wide(dir);
+/// Of an open item: whether it is a link or junction, how many names it has, and whether it
+/// is labelled Low.
+fn facts(file: &File) -> Option<(bool, u32, bool)> {
+    let handle = HANDLE(file.as_raw_handle());
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(handle, &mut info) }.ok()?;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    Some((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0, info.nNumberOfLinks, unsafe { labelled_low(handle) }))
+}
+
+/// Whether the open item carries a Low label.
+unsafe fn labelled_low(handle: HANDLE) -> bool {
     let mut sacl: *mut ACL = std::ptr::null_mut();
     let mut sd = PSECURITY_DESCRIPTOR::default();
-    let got = GetNamedSecurityInfoW(
-        PCWSTR(path.as_ptr()),
-        SE_FILE_OBJECT,
-        LABEL_SECURITY_INFORMATION,
-        None,
-        None,
-        None,
-        Some(&mut sacl),
-        &mut sd,
-    );
+    let got = GetSecurityInfo(handle, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, None, None, None, Some(&mut sacl), Some(&mut sd));
     if got != ERROR_SUCCESS {
         return false;
     }
     // A label is one ACE: header (type, flags, size), access mask, then the SID
     // S-1-16-<level>, whose one sub-authority is the level.
     const LABEL_ACE: u8 = 0x11;
-    const INHERIT_BOTH: u8 = 0x03; // files and folders made inside
     const LOW: u32 = 0x1000;
     let low = !sacl.is_null() && (*sacl).AceCount >= 1 && (*sacl).AclSize as usize >= 8 + 8 + 12 && {
         let ace = sacl.cast::<u8>().add(std::mem::size_of::<ACL>());
-        let (kind, flags) = (*ace, *ace.add(1));
         let sid = ace.add(8);
-        let sub_authorities = *sid.add(1);
-        let level = sid.add(8).cast::<u32>().read_unaligned();
-        kind == LABEL_ACE && (!inherits || flags & INHERIT_BOTH == INHERIT_BOTH) && sub_authorities == 1 && level == LOW
+        *ace == LABEL_ACE && *sid.add(1) == 1 && sid.add(8).cast::<u32>().read_unaligned() == LOW
     };
     let _ = LocalFree(HLOCAL(sd.0));
     low
 }
 
-/// Labels a folder Low, inherited by what is in it, or a file Low: low-integrity processes
-/// may write there.
-unsafe fn label_low(dir: &Path) -> Step {
-    let path = wide(dir);
-    let mut sd = PSECURITY_DESCRIPTOR::default();
-    // Mandatory label, inherited by files (OI) and folders (CI), no-write-up, level Low.
-    ConvertStringSecurityDescriptorToSecurityDescriptorW(w!("S:(ML;OICI;NW;;;LW)"), SDDL_REVISION_1, &mut sd, None)
-        .map_err(|e| e.to_string())?;
-    let (mut present, mut defaulted) = (BOOL(0), BOOL(0));
-    let mut sacl: *mut ACL = std::ptr::null_mut();
-    let r = GetSecurityDescriptorSacl(sd, &mut present, &mut sacl, &mut defaulted).map_err(|e| e.to_string()).and_then(|()| {
-        let set = SetNamedSecurityInfoW(
-            PCWSTR(path.as_ptr()),
-            SE_FILE_OBJECT,
-            LABEL_SECURITY_INFORMATION,
-            PSID::default(),
-            PSID::default(),
-            None,
-            Some(sacl.cast_const()),
-        );
-        if set == ERROR_SUCCESS {
-            Ok(())
-        } else {
-            Err(format!("error {}", set.0))
-        }
-    });
-    let _ = LocalFree(HLOCAL(sd.0));
-    r
+/// Labels the open item Medium, the level everything of the user's has when it carries no
+/// label. Set on the handle with the kernel call, which changes that one item only: the
+/// higher-level calls also walk into a folder's contents, following any junction there.
+fn set_medium(file: &File) -> Step {
+    unsafe {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(w!("S:(ML;;NW;;;ME)"), SDDL_REVISION_1, &mut sd, None).map_err(|e| e.to_string())?;
+        let r = SetKernelObjectSecurity(HANDLE(file.as_raw_handle()), LABEL_SECURITY_INFORMATION, sd).map_err(|e| e.to_string());
+        let _ = LocalFree(HLOCAL(sd.0));
+        r
+    }
 }

@@ -19,6 +19,11 @@ can't start other programs, can't send messages or key presses to your other win
 read the clipboard. Photos are decoded in a separate process with the same limits. Windows
 enforces this, so it holds even if a file manages to take over the program reading it.
 
+A preview writes in one folder only, `AppData\LocalLow\qlite` (LocalLow is the folder Windows
+keeps for sandboxed programs). Its lines in the debug log go through a handle that can only add
+to the end of the log. The tray process and an administrator's update never write anywhere a
+preview can, and they refuse to write through a link.
+
 What the sandbox does not stop is reading: a preview taken over by a file could read your files
 or the screen, and Windows doesn't keep a low-integrity program off the network. PDFs are read by
 pdfium and pictures by Windows' own codecs, so keep Windows and `pdfium.dll` up to date.
@@ -53,5 +58,6 @@ turn it off for everyone and update the shared copy instead; see
 
 - Settings in `%APPDATA%\qlite\settings.toml`, or next to `qlite.exe` when
   [portable](settings.md#portable).
-- A small working folder for previews in `%LOCALAPPDATA%\qlite`.
+- Logs in `%LOCALAPPDATA%\qlite`, and a small working folder for previews in
+  `%USERPROFILE%\AppData\LocalLow\qlite`.
 - A startup entry in the registry, only if you tick **Start with Windows**.
