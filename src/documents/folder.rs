@@ -17,6 +17,21 @@ pub const EXTENSIONS: &[&str] = &[];
 pub const FORMAT: Format = Format { name: "folder", extensions: EXTENSIONS, folders: true, open };
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+    // A Viewer in an AppContainer lists the folder through the handle it was given.
+    if super::file_access::brokered() {
+        let entries = super::file_access::list_folder(path)
+            .map_err(|e| format!("This folder can't be read: {e}"))?;
+        return Ok(from_entries(
+            entries.map(|e| Entry {
+                name: e.name,
+                is_dir: e.is_dir,
+                size: Some(e.size),
+                modified: e.modified,
+                local: None,
+            }),
+            ctx,
+        ));
+    }
     let dir = std::fs::read_dir(path).map_err(|e| format!("This folder can't be read: {e}"))?;
     Ok(from_entries(
         dir.flatten().map(|e| {

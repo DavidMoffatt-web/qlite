@@ -3,13 +3,16 @@
 //! and no UI. A file without a signature of its own is looked up in the system's catalogs,
 //! which is how Windows vouches for its own files.
 
-use std::{os::windows::ffi::OsStrExt, path::Path};
+use std::{
+    os::windows::{ffi::OsStrExt, io::AsRawHandle},
+    path::Path,
+};
 
 use qlite::documents::program::Trust;
 use windows::{
     core::{w, GUID, PCWSTR},
     Win32::{
-        Foundation::{GENERIC_READ, HANDLE, HWND},
+        Foundation::{HANDLE, HWND},
         Security::{
             Cryptography::Catalog::{
                 CryptCATAdminAcquireContext2, CryptCATAdminCalcHashFromFileHandle2, CryptCATAdminEnumCatalogFromHash,
@@ -17,7 +20,6 @@ use windows::{
             },
             WinTrust::*,
         },
-        Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING},
         System::Com::{CoInitializeEx, COINIT_MULTITHREADED},
     },
 };
@@ -68,20 +70,33 @@ pub fn check(path: &Path) -> Trust {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let file = wide(path);
-    let mut info = WINTRUST_FILE_INFO { cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32, pcwszFilePath: PCWSTR(file.as_ptr()), ..Default::default() };
+    // Read through a handle of its own (WinVerifyTrust moves its position), which a Viewer in an
+    // AppContainer gets from the Helper; Windows still takes the path for the file's name.
+    let Ok(own) = qlite::documents::file_access::open_own(path) else { return Trust::Unchecked("the file can't be read".into()) };
+    let handle = HANDLE(own.as_raw_handle());
+    let mut info = WINTRUST_FILE_INFO {
+        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: PCWSTR(file.as_ptr()),
+        hFile: handle,
+        ..Default::default()
+    };
     let mut data = WINTRUST_DATA { dwUnionChoice: WTD_CHOICE_FILE, Anonymous: WINTRUST_DATA_0 { pFile: &mut info }, ..Default::default() };
     let hr = verify(&mut data);
     match hr {
-        TRUST_E_NOSIGNATURE | TRUST_E_SUBJECT_FORM_UNKNOWN | TRUST_E_PROVIDER_UNKNOWN => catalog(&file).unwrap_or(Trust::NotSigned),
+        TRUST_E_NOSIGNATURE | TRUST_E_SUBJECT_FORM_UNKNOWN | TRUST_E_PROVIDER_UNKNOWN => {
+            // From the start again, as a fresh handle would be.
+            let _ = std::io::Seek::seek(&mut &own, std::io::SeekFrom::Start(0));
+            catalog(&file, handle).unwrap_or(Trust::NotSigned)
+        }
         hr => verdict(hr),
     }
 }
 
-/// Looks the file's hash up in the system catalogs. `None` if no catalog lists it.
-fn catalog(file: &[u16]) -> Option<Trust> {
+/// Looks the file's hash (read through `handle`) up in the system catalogs. `None` if no
+/// catalog lists it.
+fn catalog(file: &[u16], handle: HANDLE) -> Option<Trust> {
     unsafe {
-        let h = CreateFileW(PCWSTR(file.as_ptr()), GENERIC_READ.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, HANDLE::default()).ok()?;
-        let handle = Handle(h);
+        let handle = Borrowed(handle);
         for alg in [w!("SHA256"), w!("SHA1")] {
             let mut admin = 0isize;
             if CryptCATAdminAcquireContext2(&mut admin, None, alg, None, 0).is_err() {
@@ -132,15 +147,8 @@ fn catalog(file: &[u16]) -> Option<Trust> {
     }
 }
 
-struct Handle(HANDLE);
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = windows::Win32::Foundation::CloseHandle(self.0);
-        }
-    }
-}
+/// A handle someone else closes.
+struct Borrowed(HANDLE);
 
 /// The certificates in a PKCS#12 store whose password is empty (or absent), which is how many
 /// exported stores come. Windows opens it into a memory store, certificates only: no key is

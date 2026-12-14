@@ -154,7 +154,14 @@ pub fn start(
 /// Starts `exe args` in the AppContainer `sid`, with no capabilities: it can't open the
 /// user's files by name, use the network or reach other processes. `inherit` are inheritable
 /// handles of this process the child gets (nothing else is inherited).
-pub fn start_in_container(sid: PSID, exe: &Path, args: &[&OsStr], set: &[(&str, &OsStr)], inherit: &[HANDLE]) -> Result<Started, String> {
+pub fn start_in_container(
+    sid: PSID,
+    exe: &Path,
+    args: &[&OsStr],
+    set: &[(&str, &OsStr)],
+    std: Option<(HANDLE, HANDLE)>,
+    inherit: &[HANDLE],
+) -> Result<Started, String> {
     let mut line = Vec::new();
     push_arg(&mut line, exe.as_os_str());
     for a in args {
@@ -163,7 +170,12 @@ pub fn start_in_container(sid: PSID, exe: &Path, args: &[&OsStr], set: &[(&str, 
     line.push(0);
     let env = environment(set);
     let app: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
-    unsafe { create(As::Container(sid), &app, &mut line, &env, CREATE_UNICODE_ENVIRONMENT, None, inherit) }
+    let mut flags = CREATE_UNICODE_ENVIRONMENT;
+    if std.is_some() {
+        // A decoder: no console window either.
+        flags |= CREATE_NO_WINDOW;
+    }
+    unsafe { create(As::Container(sid), &app, &mut line, &env, flags, std, inherit) }
 }
 
 /// Who a process is started as.

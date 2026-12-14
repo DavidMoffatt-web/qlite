@@ -274,12 +274,8 @@ pub fn parse_decoder_request(data: &str) -> Option<DecoderRequest> {
     let path = if path.is_empty() {
         None
     } else {
-        let p = PathBuf::from(path);
-        let absolute = p.is_absolute() || path.starts_with("\\\\") || path.as_bytes().get(1) == Some(&b':');
-        if !absolute || path.contains('|') {
-            return None;
-        }
-        Some(p)
+        // A file to preview: a drive or share path, never a device or `\\?\` path.
+        Some(crate::helper::intake::preview_path(path)?)
     };
     // A handle value names an entry in the Viewer's table: positive, a multiple of 4. The
     // negative pseudo-handles (-1 "this process", -2 "this thread") would be read in whichever
@@ -307,6 +303,81 @@ pub fn parse_give_file(data: &str) -> Option<(isize, PathBuf)> {
     let handle: isize = handle.parse().ok()?;
     let path = crate::helper::intake::preview_path(path)?;
     (handle > 0 && handle % 4 == 0).then_some((handle, path))
+}
+
+/// A Viewer in an AppContainer -> the broker (the decoder broker's window): open a file for
+/// me. Such a Viewer can't open the user's files by name, so the Helper opens what it may and
+/// copies the handle in. The data is [`file_request`]; the answer is the handle's value in
+/// the Viewer, or 0 (refused, or not there). For [`FileKind::AllowServers`] the answer is 1
+/// if the user said yes.
+pub const FILE_REQUEST: usize = 0x716c_6672; // "qlfr"
+
+/// What a [`FILE_REQUEST`] asks for. Each is judged against the *anchor*: a file the Viewer
+/// was given, named by its handle there (the Helper reads where it really is from the handle,
+/// so the Viewer can't lie about it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    /// A file beside the anchor: the anchor itself again (a pinned window's file, saved),
+    /// its Mark of the Web, or a checksum file for it (by name). Or a file the Helper gave.
+    File,
+    /// The folder the anchor is in (to watch it), or the anchor itself if it is a folder.
+    Folder,
+    /// A picture the anchor (Markdown, SVG, a notebook) links to, judged by the link rules.
+    Picture,
+    /// Ask the user whether the anchor may load pictures from these computers.
+    AllowServers,
+}
+
+impl FileKind {
+    fn letter(self) -> char {
+        match self {
+            FileKind::File => 'f',
+            FileKind::Folder => 'd',
+            FileKind::Picture => 'p',
+            FileKind::AllowServers => 'a',
+        }
+    }
+}
+
+/// What a [`FILE_REQUEST`] message asks for: the Viewer's process id, what kind, the anchor's
+/// handle value in the Viewer (0 for none), and the path, or for
+/// [`FileKind::AllowServers`] the computers (`\\host`, separated by `;`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct FileRequest {
+    pub pid: u32,
+    pub kind: FileKind,
+    pub anchor: isize,
+    pub text: String,
+}
+
+/// The data of a [`FILE_REQUEST`] message: `pid|kind|anchor|text`.
+pub fn file_request(pid: u32, kind: FileKind, anchor: isize, text: &str) -> String {
+    format!("{pid}|{}|{anchor}|{text}", kind.letter())
+}
+
+/// The request in a [`FILE_REQUEST`] message, or None. Shape only: a path must look like a file
+/// to preview (a drive or share path, nothing that reads as a device), servers like `\\name`.
+/// Whether the Viewer may have it is the broker's check.
+pub fn parse_file_request(data: &str) -> Option<FileRequest> {
+    let mut parts = data.splitn(4, '|');
+    let pid: u32 = parts.next()?.parse().ok()?;
+    let kind = match parts.next()? {
+        "f" => FileKind::File,
+        "d" => FileKind::Folder,
+        "p" => FileKind::Picture,
+        "a" => FileKind::AllowServers,
+        _ => return None,
+    };
+    let anchor: isize = parts.next()?.parse().ok()?;
+    let text = parts.next()?;
+    let server = |s: &str| {
+        s.strip_prefix(r"\\").is_some_and(|h| !h.is_empty() && h.len() <= 255 && h.chars().all(|c| c.is_alphanumeric() || "-._@".contains(c)))
+    };
+    let shaped = match kind {
+        FileKind::AllowServers => !text.is_empty() && text.split(';').all(server),
+        _ => crate::helper::intake::preview_path(text).is_some(),
+    };
+    (pid != 0 && anchor >= 0 && anchor % 4 == 0 && shaped).then(|| FileRequest { pid, kind, anchor, text: text.to_string() })
 }
 
 /// A Viewer in an AppContainer -> the Helper: put this text on the clipboard (the Viewer's

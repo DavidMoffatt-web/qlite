@@ -63,7 +63,7 @@ fn open_checked(path: &Path, ctx: &OpenContext, links: Arc<Check>) -> Result<Box
 
 /// Parses the file again in `pal`'s colours, when the theme changes.
 fn reparse(src: &LocalPictures, pal: &Palette) -> Option<Flowed> {
-    let bytes = std::fs::read(&src.path).ok()?;
+    let bytes = crate::documents::file_access::read(&src.path).ok()?;
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     Some(parse(&String::from_utf8_lossy(bytes), &src.links, pal))
 }
@@ -77,19 +77,13 @@ struct LocalPictures {
 
 impl PictureSource for LocalPictures {
     fn load(&mut self, key: &str) -> Option<Vec<u8>> {
-        read_picture(Path::new(key))
+        read_picture(&self.links, Path::new(key))
     }
 }
 
-pub(crate) fn read_picture(path: &Path) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let f = std::fs::File::open(path).ok()?;
-    if f.metadata().ok()?.len() > MAX_PICTURE {
-        return None;
-    }
-    let mut out = Vec::new();
-    f.take(MAX_PICTURE).read_to_end(&mut out).ok()?;
-    Some(out)
+/// A picture `links` led to, if it is not too big to read.
+pub(crate) fn read_picture(links: &Check, path: &Path) -> Option<Vec<u8>> {
+    links.read_picture(path, MAX_PICTURE)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -432,7 +426,7 @@ impl Builder {
         let shown = if alt.is_empty() { "picture".to_string() } else { alt };
         let note = match target {
             Target::Open(path) => {
-                let (w, h) = picture_size(&path).unwrap_or(DEFAULT_BOX);
+                let (w, h) = self.checks.as_ref().and_then(|l| picture_size(l, &path)).unwrap_or(DEFAULT_BOX);
                 self.para().inlines.push(Inline::Picture { key: Some(path.to_string_lossy().into_owned()), w, h });
                 return;
             }
@@ -487,10 +481,10 @@ fn code_cell(budget: &Budget, code: &str, style: RunStyle, shade: Color) -> Cell
 }
 
 /// A picture's size in pixels from its header (PNG, GIF, JPEG, BMP, WebP), without decoding.
-fn picture_size(path: &Path) -> Option<(i32, i32)> {
+fn picture_size(links: &Check, path: &Path) -> Option<(i32, i32)> {
     use std::io::Read;
     let mut head = Vec::new();
-    std::fs::File::open(path).ok()?.take(256 * 1024).read_to_end(&mut head).ok()?;
+    links.open_picture(path).ok()?.take(256 * 1024).read_to_end(&mut head).ok()?;
     let (w, h) = crate::documents::codec::picture::header_size(&head)?;
     Some((w.clamp(1, 20_000) as i32, h.clamp(1, 20_000) as i32))
 }

@@ -366,7 +366,7 @@ pub fn formats() -> &'static [Format] {
     FORMATS
 }
 
-fn extension(path: &Path) -> String {
+pub fn extension(path: &Path) -> String {
     path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
 

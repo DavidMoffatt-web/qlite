@@ -2,7 +2,8 @@
 //! request or a refusal.
 //!
 //! Two Helper windows take WM_COPYDATA from low integrity: the one Viewers report pins,
-//! saves and "Copy to..." to, and the decoder broker. Windows doesn't say who sent a
+//! saves and "Copy to..." to, and the broker (photo decoders, and files for Viewers in an
+//! AppContainer). Windows doesn't say who sent a
 //! WM_COPYDATA, so every message is read as if a stranger at low integrity wrote it: each
 //! tag says what such a sender may cause, and anything else is refused. The Win32 window
 //! procedures only hand the tag and bytes here and act on what comes back. QuickLook's pipe
@@ -12,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 use super::Event;
 use crate::handover::{
-    parse_copy_out, parse_decoder_request, COPY_TEXT, parse_save, virustotal_url, CopyOutRequest, DecoderRequest, COPY_OUT, LOOK_UP_HASH,
-    PINNED, PIN_REFUSED, RELOAD_SETTINGS, RETIRED, SAVE_SETTING, SPAWN_DECODER, UNPINNED,
+    parse_copy_out, parse_decoder_request, parse_file_request, COPY_TEXT, parse_save, virustotal_url, CopyOutRequest, DecoderRequest,
+    FileRequest, COPY_OUT, FILE_REQUEST, LOOK_UP_HASH, PINNED, PIN_REFUSED, RELOAD_SETTINGS, RETIRED, SAVE_SETTING, SPAWN_DECODER, UNPINNED,
 };
 
 /// Which of the Helper's windows the message reached.
@@ -41,6 +42,8 @@ pub enum Request {
     CopyText(String),
     /// Start a photo decoder. Which process the handles may come from is the broker's check.
     SpawnDecoder(DecoderRequest),
+    /// Open a file for a Viewer in an AppContainer. What it may have is the broker's check.
+    File(FileRequest),
 }
 
 /// The request in a message with `tag` and `data` that reached `window`, or None to refuse it.
@@ -48,6 +51,7 @@ pub fn read(window: Window, tag: usize, data: Option<&str>) -> Option<Request> {
     match window {
         Window::DecoderBroker => match tag {
             SPAWN_DECODER => parse_decoder_request(data?).map(Request::SpawnDecoder),
+            FILE_REQUEST => parse_file_request(data?).map(Request::File),
             _ => None,
         },
         Window::Helper => match tag {

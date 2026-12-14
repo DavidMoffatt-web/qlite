@@ -87,6 +87,7 @@ fn reload_settings() {
     std::thread::spawn(|| {
         let loaded = super::load_settings();
         set_sandbox(loaded.settings.sandbox, loaded.settings.container);
+        super::container::set_trusted(loaded.settings.trusted_servers.clone());
         post(Event::SettingsLoaded(loaded));
     });
 }
@@ -112,8 +113,6 @@ fn wants_container(path: &Path) -> bool {
     CONTAINER.load(Ordering::Relaxed)
         && super::container::usable()
         && qlite::documents::file_access::container_ready(path)
-        // A folder without a dot in its name looks like a file without an extension.
-        && !(path.extension().is_none() && path.is_dir())
 }
 
 /// Posts an event to the worker thread. Cheap enough for the hook: a channel send and one
@@ -214,6 +213,7 @@ pub fn run() {
     // its own on open). The key is needed before the hook goes in.
     let loaded = super::load_settings();
     set_sandbox(loaded.settings.sandbox, loaded.settings.container);
+    super::container::set_trusted(loaded.settings.trusted_servers.clone());
     // Older versions left the log folder writable at low integrity; one check once it isn't.
     super::sandbox::restore_folder();
     super::decoder_broker::start();
@@ -376,7 +376,7 @@ extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             // Copy text from a Viewer in an AppContainer.
             Some(Request::CopyText(text)) => super::viewer::clipboard(hwnd, &text),
-            Some(Request::SpawnDecoder(_)) | None => false,
+            Some(Request::SpawnDecoder(_) | Request::File(_)) | None => false,
         };
         return LRESULT(handled as isize);
     }

@@ -8,7 +8,7 @@
 //! outside the strip goes to it unchanged.
 
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 
@@ -22,8 +22,9 @@ use super::{
 pub type OpenChecked = fn(&Path, &OpenContext, Arc<Check>) -> Result<Box<dyn Document>, String>;
 
 /// Opens the document again with these servers loaded too, giving it and the servers its links
-/// still skip.
-pub type Reopen = Box<dyn FnMut(&[String]) -> Result<(Box<dyn Document>, Vec<String>), String>>;
+/// still skip; `None` if the user said no where they were asked again (a Viewer in an
+/// AppContainer: the Helper asks, see `file_access::allow_servers`).
+pub type Reopen = Box<dyn FnMut(&[String]) -> Result<Option<(Box<dyn Document>, Vec<String>)>, String>>;
 
 // Metrics at 96 dpi (the strip does not zoom with the content).
 const H: i32 = 52;
@@ -67,9 +68,8 @@ pub struct LinkStrip {
 /// its folder, and adds the strip if any link named a computer that wasn't opened. Files with no
 /// such links cost nothing more: the Mark of the Web is read only when there is a strip.
 pub fn open(path: &Path, ctx: &OpenContext, open: OpenChecked) -> Result<Box<dyn Document>, String> {
-    let dir: PathBuf = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let servers = ctx.trusted_servers.clone();
-    let links = Arc::new(Check::new(&dir, Trusted { servers: servers.clone(), this_file: Vec::new() }));
+    let links = Arc::new(Check::for_file(path, Trusted { servers: servers.clone(), this_file: Vec::new() }));
     let doc = open(path, ctx, links.clone())?;
     let skipped = links.skipped();
     if skipped.is_empty() {
@@ -77,11 +77,14 @@ pub fn open(path: &Path, ctx: &OpenContext, open: OpenChecked) -> Result<Box<dyn
     }
     let (file, host) = (path.to_path_buf(), ctx.host);
     let reopen: Reopen = Box::new(move |allowed| {
+        if !super::file_access::allow_servers(&file, allowed) {
+            return Ok(None);
+        }
         // Copied rather than mapped: the first document still holds the file.
         let ctx = OpenContext { copy_files: true, trusted_servers: servers.clone(), host, ..OpenContext::default() };
-        let links = Arc::new(Check::new(&dir, Trusted { servers: servers.clone(), this_file: allowed.to_vec() }));
+        let links = Arc::new(Check::for_file(&file, Trusted { servers: servers.clone(), this_file: allowed.to_vec() }));
         let doc = open(&file, &ctx, links.clone())?;
-        Ok((doc, links.skipped()))
+        Ok(Some((doc, links.skipped())))
     });
     Ok(wrap(doc, skipped, linked::from_internet(path), reopen))
 }
@@ -199,26 +202,29 @@ impl LinkStrip {
 
     fn press(&mut self, button: Button) {
         match button {
+            // In an AppContainer the Helper asks instead, in a window of its own: a Viewer
+            // there could draw any answer it liked in this strip.
+            Button::Load if super::file_access::brokered() => self.load(),
             Button::Load => self.state = State::Asking,
             Button::Cancel => self.state = State::Note,
             Button::Hide => self.state = State::Hidden,
-            Button::LoadAnyway => {
-                let mut allowed = self.allowed.clone();
-                allowed.extend(self.servers.iter().cloned());
-                match (self.reopen)(&allowed) {
-                    Ok((doc, still)) => {
-                        self.inner = doc;
-                        self.allowed = allowed;
-                        self.servers = still;
-                        self.state = State::Note;
-                    }
-                    Err(why) => {
-                        self.failed = Some(why);
-                        self.state = State::Note;
-                    }
-                }
-            }
+            Button::LoadAnyway => self.load(),
         }
+    }
+
+    fn load(&mut self) {
+        let mut allowed = self.allowed.clone();
+        allowed.extend(self.servers.iter().cloned());
+        match (self.reopen)(&allowed) {
+            Ok(Some((doc, still))) => {
+                self.inner = doc;
+                self.allowed = allowed;
+                self.servers = still;
+            }
+            Ok(None) => {}
+            Err(why) => self.failed = Some(why),
+        }
+        self.state = State::Note;
     }
 
     fn button_at(&self, x: i32, y: i32) -> Option<Button> {
@@ -360,7 +366,7 @@ mod tests {
         let seen = asked.clone();
         let reopen: Reopen = Box::new(move |allowed| {
             seen.borrow_mut().push(allowed.to_vec());
-            Ok((Box::new(Plain(Rc::new(RefCell::new(0)), "loaded")) as Box<dyn Document>, Vec::new()))
+            Ok(Some((Box::new(Plain(Rc::new(RefCell::new(0)), "loaded")) as Box<dyn Document>, Vec::new())))
         });
         let doc = wrap(Box::new(Plain(clicks.clone(), "first")), vec![r"\\fs09".into()], from_internet, reopen);
         (doc, asked, clicks)

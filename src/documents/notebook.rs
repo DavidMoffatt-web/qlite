@@ -79,7 +79,7 @@ impl PictureSource for Outputs {
     fn load(&mut self, key: &str) -> Option<Vec<u8>> {
         match key.strip_prefix("out:") {
             Some(i) => Some(decode(&self.map, self.pictures.get(i.parse::<usize>().ok()?)?, usize::MAX)),
-            None => markdown::read_picture(Path::new(key)),
+            None => markdown::read_picture(&self.links, Path::new(key)),
         }
     }
 }

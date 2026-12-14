@@ -268,10 +268,10 @@ fn our_preview(hwnd: HWND) -> Option<u32> {
     }
 }
 
-/// The temporary folders a Preview stages in: a sandboxed one's under LocalLow, an
-/// unsandboxed one's the usual one.
+/// The temporary folders a Preview stages in: a sandboxed one's under LocalLow, one in the
+/// AppContainer its own, an unsandboxed one's the usual one.
 fn staging_roots() -> Vec<PathBuf> {
-    super::low_dir().map(|d| d.join("tmp")).into_iter().chain([std::env::temp_dir()]).collect()
+    super::low_dir().map(|d| d.join("tmp")).into_iter().chain(super::container::temp_folder()).chain([std::env::temp_dir()]).collect()
 }
 
 /// A staging folder, opened once and held open (nobody can rename or delete it, or any

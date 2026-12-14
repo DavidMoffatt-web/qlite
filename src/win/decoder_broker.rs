@@ -88,6 +88,9 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         let data = data.map(|d| d.to_string_lossy().into_owned());
         let handle = match intake::read(intake::Window::DecoderBroker, tag, data.as_deref()) {
             Some(Request::SpawnDecoder(r)) => unsafe { serve(&r) },
+            // Files for a Viewer in an AppContainer: on this thread too, so a slow share holds
+            // up only the Viewer that asked (and decoders), never the keyboard hook.
+            Some(Request::File(r)) => super::container::serve(&r),
             _ => None,
         };
         return LRESULT(handle.unwrap_or(0));
@@ -158,6 +161,15 @@ unsafe fn serve(r: &qlite::handover::DecoderRequest) -> Option<isize> {
             let _ = CloseHandle(output);
             return None;
         }
+        // A Viewer in an AppContainer gets a decoder in the container too, and sends it the
+        // photo: one started by path, at plain low integrity, would read a file the Viewer
+        // can't, and a decoder bug would lead out of the container.
+        let contained = super::container::is_contained_process(viewer);
+        if contained && r.path.is_some() {
+            let _ = CloseHandle(input);
+            let _ = CloseHandle(output);
+            return None;
+        }
         let exe = std::env::current_exe().ok();
         let mut args: Vec<&OsStr> = Vec::new();
         match &r.path {
@@ -167,8 +179,13 @@ unsafe fn serve(r: &qlite::handover::DecoderRequest) -> Option<isize> {
             }
             None => args.push(OsStr::new("--decode-photo-stdin")),
         }
+        let env = [(super::sandbox::DECODER_ENV, OsStr::new("1"))];
         let started = exe.ok_or_else(String::new).and_then(|exe| {
-            super::low_spawn::start(&exe, &args, &[(super::sandbox::DECODER_ENV, OsStr::new("1"))], Some((input, output)), None, true)
+            if contained {
+                super::container::start_decoder(&exe, &args, &env, (input, output))
+            } else {
+                super::low_spawn::start(&exe, &args, &env, Some((input, output)), None, true)
+            }
         });
         let _ = CloseHandle(input);
         let _ = CloseHandle(output);
@@ -201,6 +218,18 @@ unsafe fn serve(r: &qlite::handover::DecoderRequest) -> Option<isize> {
 pub fn window() -> Option<HWND> {
     let class = wide(DECODER_BROKER_CLASS);
     unsafe { FindWindowExW(HWND_MESSAGE, None, PCWSTR(class.as_ptr()), PCWSTR::null()).ok().filter(|h| !h.0.is_null()) }
+}
+
+/// Sends the broker a tagged WM_COPYDATA with `data` and waits up to `timeout_ms` for the
+/// answer, or None if none came.
+pub fn ask(broker: HWND, tag: usize, data: &str, timeout_ms: u32) -> Option<usize> {
+    let data: Vec<u16> = OsStr::new(data).encode_wide().collect();
+    let cds = COPYDATASTRUCT { dwData: tag, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as *mut _ };
+    let mut result = 0usize;
+    let ok = unsafe {
+        SendMessageTimeoutW(broker, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const COPYDATASTRUCT as isize), SMTO_ABORTIFHUNG, timeout_ms, Some(&mut result))
+    };
+    (ok.0 != 0).then_some(result)
 }
 
 /// A decoder the Helper started for this Viewer. Our handle can end it and wait for it.

@@ -255,6 +255,10 @@ unsafe fn ui_limits(job: Option<HANDLE>, no_clipboard_write: bool) -> Step {
 /// be: LocalLow is Low already, so this works at low integrity too). That is where an email's
 /// attachments are copied to be previewed. Nothing is labelled.
 unsafe fn writable_folder() -> Step {
+    // In an AppContainer: the container's own temporary folder, which the Helper set.
+    if super::container::active() {
+        return std::fs::create_dir_all(std::env::temp_dir()).map_err(|e| e.to_string());
+    }
     let tmp = super::low_dir().ok_or("no LocalLow folder")?.join("tmp");
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     // Before any other thread exists. Windows' own decoders use these too.

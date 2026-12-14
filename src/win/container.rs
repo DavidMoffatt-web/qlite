@@ -19,6 +19,7 @@ use std::{
     io,
     os::windows::{
         ffi::OsStrExt,
+        fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, IntoRawHandle},
     },
     path::{Path, PathBuf},
@@ -28,7 +29,13 @@ use std::{
     },
 };
 
-use qlite::documents::file_access::{self, Want};
+use qlite::{
+    documents::{
+        file_access::{self, Broker, Entries, FolderEntry, Want},
+        linked::{Check, Target, Trusted},
+    },
+    handover::{FileKind, FileRequest},
+};
 use windows::{
     core::{w, HRESULT, PCWSTR, PWSTR},
     Win32::{
@@ -38,18 +45,26 @@ use windows::{
         },
         Security::{
             Authorization::{
-                GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE,
+                ConvertSidToStringSidW, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE,
                 SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
             },
             CopySid, CreateWellKnownSid, FreeSid, WinBuiltinAnyPackageSid, GetLengthSid, GetTokenInformation,
-            Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName, GetAppContainerNamedObjectPath},
+            Isolation::{CreateAppContainerProfile, GetAppContainerFolderPath, DeriveAppContainerSidFromAppContainerName, GetAppContainerNamedObjectPath},
             TokenIsAppContainer, ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY,
         },
-        Storage::FileSystem::{GetFileType, FILE_TYPE_DISK},
-        System::Threading::{
-            GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION,
+        Storage::FileSystem::{
+            FileAttributeTagInfo, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, GetFileInformationByHandleEx, GetFileType,
+            GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_TYPE_DISK,
+            GETFINALPATHNAMEBYHANDLE_FLAGS, VOLUME_NAME_DOS,
         },
-        UI::WindowsAndMessaging::GetWindowThreadProcessId,
+        System::{
+            Com::CoTaskMemFree,
+            Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION},
+        },
+        UI::WindowsAndMessaging::{
+            GetWindowThreadProcessId, MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+        },
     },
 };
 
@@ -134,24 +149,20 @@ unsafe fn make_sid() -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Lets AppContainers read and run the exe and the DLLs beside it (pdfium, the HTML renderer),
-/// as Program Files already does: the entry is for ALL APPLICATION PACKAGES, the same one
-/// Windows puts there. Not the container's own SID: with an entry for it on the exe, Windows
-/// refused to start the low-integrity Viewers from that exe (0xC0000022), seen on David's PC.
-/// Only these files are changed, each without inheritance; a grant that fails (a shared copy
-/// the user can't change) is logged, and if the Viewer then can't start, [`note_exit`] falls
-/// back.
+/// Lets AppContainers read and run the exe and pdfium.dll beside it, as Program Files already
+/// does: the entry is for ALL APPLICATION PACKAGES, the same one Windows puts there. Not the
+/// container's own SID: with an entry for it on the exe, Windows refused to start the
+/// low-integrity Viewers from that exe (0xC0000022), seen on David's PC. Only these two files,
+/// by name, each without inheritance (never other DLLs that happen to sit beside a copy in
+/// Downloads); a grant that fails (a shared copy the user can't change) is logged, and if the
+/// Viewer then can't start, [`note_exit`] falls back.
 fn grant_exe() {
     let Ok(exe) = std::env::current_exe() else { return };
     let mut files = vec![exe.clone()];
     if let Some(dir) = exe.parent() {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            files.extend(
-                entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll")) && p.is_file()),
-            );
+        let pdfium = dir.join("pdfium.dll");
+        if pdfium.is_file() {
+            files.push(pdfium);
         }
     }
     // S-1-15-2-1: ALL APPLICATION PACKAGES.
@@ -206,15 +217,44 @@ unsafe fn grant(path: &Path, sid: PSID, mask: u32) -> Result<(), String> {
 }
 
 /// Opens `path` to read, sharing it as `File::open` does (others may still write, rename or
-/// delete it).
+/// delete it). A folder opens too, for listing and watching.
 fn open_shared(path: &Path) -> io::Result<File> {
-    File::open(path)
+    std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0).open(path)
+}
+
+/// The container's own temporary folder (`...\Packages\qlite.preview\AC\Temp`), the one place
+/// in the user's profile it may write: a Viewer there copies an archive's file or an email's
+/// attachment out to it, as a low-integrity one does to LocalLow.
+pub fn temp_folder() -> Option<PathBuf> {
+    static TEMP: OnceLock<Option<PathBuf>> = OnceLock::new();
+    TEMP.get_or_init(|| unsafe {
+        let sid = sid()?;
+        let mut text = PWSTR::null();
+        ConvertSidToStringSidW(sid, &mut text).ok()?;
+        let folder = GetAppContainerFolderPath(PCWSTR(text.0));
+        let _ = LocalFree(HLOCAL(text.0.cast()));
+        let folder = folder.ok()?;
+        let path = folder.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(folder.0 as *const c_void));
+        Some(path?.join("Temp"))
+    })
+    .clone()
+}
+
+/// TEMP and TMP for a process in the container: its own temporary folder.
+fn with_temp<'a>(env: &[(&'a str, &'a std::ffi::OsStr)], temp: &'a Option<PathBuf>) -> Vec<(&'a str, &'a std::ffi::OsStr)> {
+    let mut env = env.to_vec();
+    if let Some(t) = temp {
+        env.push(("TEMP", t.as_os_str()));
+        env.push(("TMP", t.as_os_str()));
+    }
+    env
 }
 
 /// Starts `exe args` in the container to show `path`, with the text of the settings (`env`
 /// already holds them), the debug log handle `log`, and the Helper's `ready` event. None when
-/// `path` can't be opened here (a folder, gone, no access) or the container can't be made:
-/// the caller starts a Viewer at low integrity instead.
+/// `path` can't be opened here (gone, no access) or the container can't be made: the caller
+/// starts a Viewer at low integrity instead.
 pub fn start(
     exe: &Path,
     args: &[&std::ffi::OsStr],
@@ -225,6 +265,7 @@ pub fn start(
 ) -> Option<Result<Started, String>> {
     let sid = sid()?;
     let file = open_shared(path).ok()?;
+    note_given(path);
     let file = HANDLE(file.into_raw_handle());
     let ready = ready.and_then(inheritable_copy);
     unsafe {
@@ -232,7 +273,8 @@ pub fn start(
     }
     let file_value = (file.0 as usize).to_string();
     let ready_value = ready.map(|h| (h.0 as usize).to_string());
-    let mut env: Vec<(&str, &std::ffi::OsStr)> = env.to_vec();
+    let temp = temp_folder();
+    let mut env = with_temp(env, &temp);
     env.push((FILE_ENV, std::ffi::OsStr::new(&file_value)));
     if let Some(v) = &ready_value {
         env.push((READY_ENV, std::ffi::OsStr::new(v)));
@@ -240,7 +282,7 @@ pub fn start(
     let mut inherit = vec![file];
     inherit.extend(log);
     inherit.extend(ready);
-    let started = super::low_spawn::start_in_container(sid, exe, args, &env, &inherit);
+    let started = super::low_spawn::start_in_container(sid, exe, args, &env, None, &inherit);
     unsafe {
         let _ = CloseHandle(file);
         if let Some(r) = ready {
@@ -248,6 +290,14 @@ pub fn start(
         }
     }
     Some(started)
+}
+
+/// Starts a photo decoder in the container on the pipe ends `std`, for a Viewer there. It gets
+/// the photo on the pipe, never a path.
+pub fn start_decoder(exe: &Path, args: &[&std::ffi::OsStr], env: &[(&str, &std::ffi::OsStr)], std: (HANDLE, HANDLE)) -> Result<Started, String> {
+    let sid = sid().ok_or("no AppContainer")?;
+    let temp = temp_folder();
+    super::low_spawn::start_in_container(sid, exe, args, &with_temp(env, &temp), Some(std), &[])
 }
 
 /// An inheritable copy of `h`, to pass to one child.
@@ -268,6 +318,11 @@ pub fn is_contained(pid: u32) -> bool {
         let _ = CloseHandle(process);
         contained
     }
+}
+
+/// Whether the process open in `process` runs in an AppContainer.
+pub fn is_contained_process(process: HANDLE) -> bool {
+    unsafe { token_is_container(process) }
 }
 
 unsafe fn token_is_container(process: HANDLE) -> bool {
@@ -310,9 +365,15 @@ pub fn give_file(hwnd: HWND, path: &Path) -> bool {
 }
 
 unsafe fn give_to(process: HANDLE, hwnd: HWND, path: &Path) -> bool {
-    let Ok(file) = file_access::open(path) else { return false };
+    let file = match file_access::brokered() {
+        // A Viewer in the container passing a file on: one it was given.
+        true => file_access::open(path).and_then(|o| o.file().try_clone()),
+        false => open_shared(path),
+    };
+    let Ok(file) = file else { return false };
+    note_given(path);
     let mut theirs = HANDLE::default();
-    if DuplicateHandle(GetCurrentProcess(), HANDLE(file.file().as_raw_handle()), process, &mut theirs, 0, false, DUPLICATE_SAME_ACCESS).is_err() {
+    if DuplicateHandle(GetCurrentProcess(), HANDLE(file.as_raw_handle()), process, &mut theirs, 0, false, DUPLICATE_SAME_ACCESS).is_err() {
         return false;
     }
     let data = qlite::handover::give_file_message(theirs.0 as isize, path);
@@ -356,6 +417,206 @@ pub fn note_started() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The broker's part: files for Viewers in the container (`handover::FILE_REQUEST`), served on
+// the broker's thread. A request names an *anchor*, a handle the Viewer holds; the Helper reads
+// where that file really is from the handle, so a Viewer reaches only what lies beside a file
+// it was given (see `handover::FileKind` for each kind's rule).
+
+/// Paths given to a Viewer in the container from this process, lower case, newest last: a
+/// pinned window's file may be asked for again by name after an editor replaced it (its old
+/// handle then points at the old file).
+static GIVEN_BY_US: Mutex<Vec<String>> = Mutex::new(Vec::new());
+const MAX_GIVEN_BY_US: usize = 32;
+
+fn note_given(path: &Path) {
+    let key = path.to_string_lossy().to_lowercase();
+    let mut given = GIVEN_BY_US.lock().unwrap_or_else(|p| p.into_inner());
+    given.retain(|p| *p != key);
+    if given.len() >= MAX_GIVEN_BY_US {
+        given.remove(0);
+    }
+    given.push(key);
+}
+
+fn given_by_us(path: &Path) -> bool {
+    let key = path.to_string_lossy().to_lowercase();
+    GIVEN_BY_US.lock().unwrap_or_else(|p| p.into_inner()).contains(&key)
+}
+
+/// `[security] trusted_servers`, as the Helper last read it, for pictures on servers.
+static TRUSTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Servers the user allowed for one file (lower-case real path), in the Helper's own window.
+static ALLOWED: Mutex<Vec<(String, Vec<String>)>> = Mutex::new(Vec::new());
+
+/// The Helper read the settings.
+pub fn set_trusted(servers: Vec<String>) {
+    *TRUSTED.lock().unwrap_or_else(|p| p.into_inner()) = servers;
+}
+
+/// Serves a [`FileRequest`]: the handle's value in the Viewer, or None (refused, or the file
+/// isn't there). Only for a Viewer in the container running this exe.
+pub fn serve(r: &FileRequest) -> Option<isize> {
+    unsafe {
+        let viewer = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, false, r.pid).ok()?;
+        let out = (|| {
+            if r.pid == std::process::id() || !token_is_container(viewer) || !super::instance::same_exe(viewer) {
+                return None;
+            }
+            let anchor = if r.anchor != 0 { take_anchor(viewer, r.anchor) } else { None };
+            if r.kind == FileKind::AllowServers {
+                let (_, from) = anchor?;
+                return ask_user(&from, &r.text).then_some(1);
+            }
+            let file = pick(r.kind, anchor.as_ref(), Path::new(&r.text))?;
+            let mut theirs = HANDLE::default();
+            DuplicateHandle(GetCurrentProcess(), HANDLE(file.as_raw_handle()), viewer, &mut theirs, 0, false, DUPLICATE_SAME_ACCESS).ok()?;
+            Some(theirs.0 as isize)
+        })();
+        let _ = CloseHandle(viewer);
+        out
+    }
+}
+
+/// The anchor: a copy of handle `value` from the Viewer, if it is a file or folder on a disk,
+/// and where that file really is.
+unsafe fn take_anchor(viewer: HANDLE, value: isize) -> Option<(File, PathBuf)> {
+    let mut ours = HANDLE::default();
+    DuplicateHandle(viewer, HANDLE(value as *mut c_void), GetCurrentProcess(), &mut ours, 0, false, DUPLICATE_SAME_ACCESS).ok()?;
+    let file = File::from_raw_handle(ours.0);
+    if GetFileType(ours) != FILE_TYPE_DISK {
+        return None;
+    }
+    let path = final_path(&file)?;
+    Some((file, path))
+}
+
+/// Where the file open in `file` really is, as a plain path (`C:\...` or `\\server\share\...`).
+fn final_path(file: &File) -> Option<PathBuf> {
+    let mut buf = vec![0u16; 1024];
+    let flags = GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0);
+    let n = unsafe { GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut buf, flags) } as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    Some(PathBuf::from(plain(&String::from_utf16_lossy(&buf[..n]))))
+}
+
+/// `\\?\C:\x` as `C:\x`, `\\?\UNC\server\x` as `\\server\x`.
+fn plain(path: &str) -> String {
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(path).to_string(),
+    }
+}
+
+/// The file the Viewer may have for request `kind` of `path`, opened; None if it may not.
+fn pick(kind: FileKind, anchor: Option<&(File, PathBuf)>, path: &Path) -> Option<File> {
+    match kind {
+        FileKind::File => {
+            if given_by_us(path) {
+                return open_shared(path).ok();
+            }
+            let (_, real) = anchor?;
+            let (dir, own) = (real.parent()?, real.file_name()?.to_str()?);
+            // Only the name is taken from the request: the folder is always the anchor's.
+            let name = path.file_name()?.to_str()?;
+            let zone = format!("{own}{}", qlite::copy_out::ZONE_STREAM);
+            let beside = name.eq_ignore_ascii_case(own) || name.eq_ignore_ascii_case(&zone) || qlite::documents::program::hash::is_sums_file(own, name);
+            if !beside {
+                return None;
+            }
+            open_beside(&dir.join(name))
+        }
+        FileKind::Folder => {
+            if given_by_us(path) {
+                return open_shared(path).ok();
+            }
+            let (file, real) = anchor?;
+            let folder = if file.metadata().ok()?.is_dir() { real.as_path() } else { real.parent()? };
+            // Only ever that folder, and only when it is the one asked for (by its name: the
+            // Viewer may reach it by another path, a mapped drive say).
+            let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+            if name(folder).is_none() || name(folder) != name(path) {
+                return None;
+            }
+            open_shared(folder).ok()
+        }
+        FileKind::Picture => {
+            let (_, from) = anchor?;
+            if !links_pictures(from) || !is_picture(path) {
+                return None;
+            }
+            let trusted = Trusted { servers: TRUSTED.lock().unwrap_or_else(|p| p.into_inner()).clone(), this_file: allowed_for(from) };
+            match Check::for_file(from, trusted).resolve(&path.to_string_lossy()) {
+                Target::Open(real) if is_picture(&real) => File::open(real).ok(),
+                _ => None,
+            }
+        }
+        FileKind::AllowServers => None,
+    }
+}
+
+/// Opens a file beside an anchor, refusing a symbolic link or junction (it could lead to
+/// another computer, which Windows would sign in to). Other reparse points, like OneDrive's,
+/// are files.
+fn open_beside(path: &Path) -> Option<File> {
+    const NAME_SURROGATE: u32 = 0x2000_0000;
+    let probe = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES.0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path).ok()?;
+    let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+    let size = std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32;
+    unsafe { GetFileInformationByHandleEx(HANDLE(probe.as_raw_handle()), FileAttributeTagInfo, std::ptr::from_mut(&mut tag).cast(), size) }.ok()?;
+    if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 && tag.ReparseTag & NAME_SURROGATE != 0 {
+        return None;
+    }
+    drop(probe);
+    File::open(path).ok()
+}
+
+/// Whether the file at `path` is a document that links pictures by path.
+fn links_pictures(path: &Path) -> bool {
+    let ext = qlite::documents::extension(path);
+    qlite::documents::markdown::EXTENSIONS.contains(&ext.as_str()) || matches!(ext.as_str(), "svg" | "ipynb")
+}
+
+/// Whether `path` names a picture, by its extension.
+fn is_picture(path: &Path) -> bool {
+    let ext = qlite::documents::extension(path);
+    qlite::documents::image::EXTENSIONS.contains(&ext.as_str()) || ext == "svg"
+}
+
+fn allowed_for(from: &Path) -> Vec<String> {
+    let key = from.to_string_lossy().to_lowercase();
+    ALLOWED.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|(k, _)| *k == key).flat_map(|(_, s)| s.clone()).collect()
+}
+
+/// Asks the user, in the Helper's own message box, whether the document in `from` may load
+/// pictures from `servers` (`\\a;\\b`). Never for a file from the Internet (the Viewer's strip
+/// doesn't offer it either). True if they said yes.
+fn ask_user(from: &Path, servers: &str) -> bool {
+    let servers: Vec<String> = servers.split(';').map(|s| s.to_ascii_lowercase()).collect();
+    let have = allowed_for(from);
+    if servers.iter().all(|s| have.contains(s)) {
+        return true;
+    }
+    if !links_pictures(from) || qlite::documents::linked::from_internet(from) {
+        return false;
+    }
+    let names = servers.join(", ");
+    let file = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let text = format!(
+        "Load the pictures {file} links to on {names}?\n\nLoad only if you trust {names} and whoever sent you this file. \
+         Windows will sign in to that computer as you, handing it your Windows sign-in."
+    );
+    let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND;
+    if unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("qlite"), style) } != IDYES {
+        return false;
+    }
+    ALLOWED.lock().unwrap_or_else(|p| p.into_inner()).push((from.to_string_lossy().to_lowercase(), servers));
+    true
+}
+
+// ---------------------------------------------------------------------------------------------
 // The Viewer's part.
 
 /// The files this Viewer was given, newest last.
@@ -371,7 +632,7 @@ pub fn active() -> bool {
 }
 
 /// At the start of a Viewer: if the Helper started it in an AppContainer, takes the file it
-/// was given for `file` and installs the opener. Before anything reads a file or the settings.
+/// was given for `file` and installs the broker. Before anything reads a file or the settings.
 pub fn viewer_init(file: &Path) {
     let Some(handle) = take_env_handle(FILE_ENV) else { return };
     if !unsafe { token_is_container(GetCurrentProcess()) } {
@@ -383,7 +644,7 @@ pub fn viewer_init(file: &Path) {
         keep(file.to_path_buf(), unsafe { File::from_raw_handle(handle.0) });
     }
     ACTIVE.store(true, Ordering::Relaxed);
-    file_access::set_opener(open_given);
+    file_access::set_broker(Broker { open: open_given, list: list_folder, allow_servers });
 }
 
 /// The ready event's handle the Helper gave this Viewer, if any.
@@ -414,33 +675,182 @@ fn same(a: &Path, b: &Path) -> bool {
 }
 
 /// A `GIVE_FILE` message reached this Viewer: keep the handle for the path message that follows.
-/// Only a handle to a file on a disk is kept, and only in a container Viewer.
+/// Only in a container Viewer, and only a handle that is new here (one this Viewer already
+/// keeps would then be closed twice), to a file on a disk with the name `path` gives.
 pub fn take(data: &str) -> bool {
-    let Some((handle, path)) = qlite::handover::parse_give_file(data) else { return false };
+    let Some((value, path)) = qlite::handover::parse_give_file(data) else { return false };
     if !active() {
         return false;
     }
-    let handle = HANDLE(handle as *mut c_void);
-    if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
+    let handle = HANDLE(value as *mut c_void);
+    let mine = GIVEN.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|(_, f)| f.as_raw_handle() == handle.0);
+    if mine || unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
         return false;
     }
-    keep(path, unsafe { File::from_raw_handle(handle.0) });
+    // Ours from here: closed on drop if it isn't the file named. The path may reach the file
+    // another way (a mapped drive, a link), which can't be looked up from in here, so the names
+    // must agree.
+    let file = unsafe { File::from_raw_handle(handle.0) };
+    let Some(real) = final_path(&file) else { return false };
+    let named = real.file_name().zip(path.file_name()).is_some_and(|(a, b)| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()));
+    if !same(&real, &path) && !named {
+        return false;
+    }
+    keep(path, file);
     true
 }
 
-/// The opener for `file_access` in a container Viewer: a copy of a given handle; or,
-/// for a file the container may read by name (one in Program Files), the file itself.
-fn open_given(path: &Path, want: Want) -> io::Result<File> {
-    if want == Want::Folder {
-        return Err(io::Error::from(io::ErrorKind::Unsupported));
-    }
-    let found = {
-        let given = GIVEN.lock().unwrap_or_else(|p| p.into_inner());
-        given.iter().rev().find(|(p, _)| same(p, path)).map(|(_, f)| f.try_clone())
+/// A copy of the handle given for `path`, if there is one.
+fn given(path: &Path) -> Option<File> {
+    let given = GIVEN.lock().unwrap_or_else(|p| p.into_inner());
+    given.iter().rev().find(|(p, _)| same(p, path)).and_then(|(_, f)| f.try_clone().ok())
+}
+
+/// A copy of the given handle best placed to vouch for `path`: the file (or folder) itself,
+/// else one directly inside `path` (a folder to watch), else one beside it; else the newest.
+fn anchor_near(path: &Path) -> Option<File> {
+    let given = GIVEN.lock().unwrap_or_else(|p| p.into_inner());
+    let parent = path.parent();
+    let itself = given.iter().rev().find(|(p, _)| same(p, path));
+    let inside = || given.iter().rev().find(|(p, _)| p.parent().is_some_and(|d| same(d, path)));
+    let beside = || given.iter().rev().find(|(p, _)| p.parent().zip(parent).is_some_and(|(a, b)| same(a, b)));
+    itself.or_else(inside).or_else(beside).or(given.last()).and_then(|(_, f)| f.try_clone().ok())
+}
+
+/// The opener for `file_access` in a container Viewer: a copy of a given handle; a file the
+/// container may read by name itself (its own temporary folder, Program Files); or one the
+/// Helper opens for it, beside a given file.
+fn open_given(path: &Path, want: Want<'_>) -> io::Result<File> {
+    // Never a server by name from in here: only the Helper reaches other computers.
+    let by_name = || match path.as_os_str().to_string_lossy().starts_with(r"\\") {
+        true => None,
+        false => File::open(path).ok(),
     };
-    // A copy shares its position with the others; `file_access` reads it at offsets.
-    match found {
-        Some(copy) => copy,
-        None => File::open(path),
+    match want {
+        Want::File => match given(path).or_else(by_name) {
+            Some(f) => Ok(f),
+            None => ask_file(FileKind::File, anchor_near(path), path),
+        },
+        Want::OwnFile => match by_name() {
+            Some(f) => Ok(f),
+            None => ask_file(FileKind::File, anchor_near(path), path),
+        },
+        // A folder the container may open itself (its temporary folder) is opened by name; it
+        // may also be a file there (an archive's file copied out), which is no folder.
+        Want::Folder => match given(path).or_else(|| by_name_dir(path)) {
+            Some(f) => Ok(f),
+            None => ask_file(FileKind::Folder, anchor_near(path), path),
+        },
+        Want::Picture(from) => match by_name() {
+            Some(f) => Ok(f),
+            None => ask_file(FileKind::Picture, given(from), path),
+        },
+    }
+}
+
+/// `path` opened by name the way a folder must be, if the container may (never a server).
+fn by_name_dir(path: &Path) -> Option<File> {
+    if path.as_os_str().to_string_lossy().starts_with(r"\\") {
+        return None;
+    }
+    open_shared(path).ok()
+}
+
+/// A pinned window's file changed: asks the Helper for it afresh (an editor may have replaced
+/// it, leaving the old handle on the old file). If it can't be had, the old handle goes, so
+/// the reload says the file is gone.
+pub fn refresh(path: &Path) {
+    match ask_file(FileKind::File, given(path), path) {
+        Ok(f) => keep(path.to_path_buf(), f),
+        Err(_) => GIVEN.lock().unwrap_or_else(|p| p.into_inner()).retain(|(p, _)| !same(p, path)),
+    }
+}
+
+/// `file_access::allow_servers` here: the Helper asks the user, in a window of its own.
+fn allow_servers(from: &Path, servers: &[String]) -> bool {
+    let Some(anchor) = given(from) else { return false };
+    ask(FileKind::AllowServers, Some(anchor), &servers.join(";"), 10 * 60 * 1000) == Some(1)
+}
+
+fn ask_file(kind: FileKind, anchor: Option<File>, path: &Path) -> io::Result<File> {
+    let denied = || io::Error::new(io::ErrorKind::PermissionDenied, "the Helper didn't open it");
+    let value = ask(kind, anchor, &path.to_string_lossy(), 10_000).ok_or_else(denied)?;
+    let file = unsafe { File::from_raw_handle(value as *mut c_void) };
+    if unsafe { GetFileType(HANDLE(file.as_raw_handle())) } != FILE_TYPE_DISK {
+        return Err(denied());
+    }
+    Ok(file)
+}
+
+/// Sends a `FILE_REQUEST` to the Helper's broker naming `anchor` (kept open until the answer
+/// comes) and waits up to `timeout_ms` for it: the answer, or None for none or 0.
+fn ask(kind: FileKind, anchor: Option<File>, text: &str, timeout_ms: u32) -> Option<usize> {
+    let broker = super::decoder_broker::window()?;
+    let value = anchor.as_ref().map_or(0, |f| f.as_raw_handle() as isize);
+    let data = qlite::handover::file_request(std::process::id(), kind, value, text);
+    let answer = super::decoder_broker::ask(broker, qlite::handover::FILE_REQUEST, &data, timeout_ms);
+    drop(anchor);
+    answer.filter(|&v| v != 0)
+}
+
+/// Lists the folder open in `dir` through its handle (a container can't list it by name).
+fn list_folder(dir: File) -> io::Result<Entries> {
+    Ok(Box::new(Listing { dir, buf: vec![0u64; 8 * 1024], at: None, first: true, done: false }))
+}
+
+/// A folder's entries, read a buffer (64 KB) at a time as they are wanted.
+struct Listing {
+    dir: File,
+    buf: Vec<u64>,
+    /// Where the next entry is in `buf`, if the buffer holds more.
+    at: Option<usize>,
+    first: bool,
+    done: bool,
+}
+
+impl Listing {
+    /// Fills the buffer with the next entries; false at the end.
+    fn fill(&mut self) -> bool {
+        // The first read starts over: the handle may be a copy of one listed before.
+        let class = if self.first { FileFullDirectoryRestartInfo } else { FileFullDirectoryInfo };
+        self.first = false;
+        let size = (self.buf.len() * 8) as u32;
+        unsafe { GetFileInformationByHandleEx(HANDLE(self.dir.as_raw_handle()), class, self.buf.as_mut_ptr().cast(), size) }.is_ok()
+    }
+}
+
+impl Iterator for Listing {
+    type Item = FolderEntry;
+
+    fn next(&mut self) -> Option<FolderEntry> {
+        loop {
+            if self.done {
+                return None;
+            }
+            let at = match self.at {
+                Some(at) => at,
+                None => {
+                    if !self.fill() {
+                        self.done = true;
+                        return None;
+                    }
+                    0
+                }
+            };
+            // SAFETY: Windows wrote whole, aligned records; `at` is a record's start.
+            let info = unsafe { &*((self.buf.as_ptr() as *const u8).add(at) as *const FILE_FULL_DIR_INFO) };
+            let chars = info.FileNameLength as usize / 2;
+            let name = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(info.FileName.as_ptr(), chars) });
+            self.at = (info.NextEntryOffset != 0).then(|| at + info.NextEntryOffset as usize);
+            if name == "." || name == ".." {
+                continue;
+            }
+            let is_dir = info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+            // 100 ns ticks since 1601.
+            let since_1970 = u64::try_from(info.LastWriteTime).ok().and_then(|t| t.checked_sub(116_444_736_000_000_000));
+            let modified = since_1970.and_then(|t| std::time::SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_nanos(t.saturating_mul(100))));
+            let size = if is_dir { 0 } else { u64::try_from(info.EndOfFile).unwrap_or(0) };
+            return Some(FolderEntry { name, is_dir, size, modified });
+        }
     }
 }

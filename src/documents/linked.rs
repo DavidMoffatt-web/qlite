@@ -74,6 +74,9 @@ impl Trusted {
 /// that were skipped.
 pub struct Check {
     dir: PathBuf,
+    /// The file whose links these are, when known: a Viewer in an AppContainer names it to the
+    /// Helper, which opens the pictures.
+    from: Option<PathBuf>,
     own_host: Option<String>,
     trusted: Trusted,
     skipped: Mutex<Vec<String>>,
@@ -86,7 +89,29 @@ impl Check {
             Place::Server { host, .. } => Some(host),
             _ => None,
         };
-        Check { dir: dir.to_path_buf(), own_host, trusted, skipped: Mutex::new(Vec::new()) }
+        Check { dir: dir.to_path_buf(), from: None, own_host, trusted, skipped: Mutex::new(Vec::new()) }
+    }
+
+    /// For the links of the file `path`.
+    pub fn for_file(path: &Path, trusted: Trusted) -> Self {
+        Check { from: Some(path.to_path_buf()), ..Check::new(path.parent().unwrap_or(Path::new("")), trusted) }
+    }
+
+    /// Opens a picture this check led to ([`Target::Open`]).
+    pub fn open_picture(&self, path: &Path) -> std::io::Result<super::file_access::Opened> {
+        super::file_access::open_picture(self.from.as_deref().unwrap_or(path), path)
+    }
+
+    /// A picture this check led to, whole, if it is at most `cap` bytes.
+    pub fn read_picture(&self, path: &Path, cap: u64) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let f = self.open_picture(path).ok()?;
+        if f.metadata().ok()?.len() > cap {
+            return None;
+        }
+        let mut out = Vec::new();
+        f.take(cap).read_to_end(&mut out).ok()?;
+        Some(out)
     }
 
     /// Where `link` leads, after following any symbolic links on the way. A skipped server is
@@ -147,6 +172,12 @@ impl Check {
     /// replaced by its target, judged as a link of its own. `start` itself is not checked: it
     /// is the previewed file's own folder, or a drive or share root already judged.
     fn walk(&self, start: PathBuf, rest: PathBuf, hops: usize) -> Target {
+        // A Viewer in an AppContainer can't look at the steps: the Helper opens the picture,
+        // and judges the whole way itself. Here only whether it opens.
+        if super::file_access::brokered() {
+            let path = start.join(rest);
+            return if self.open_picture(&path).is_ok() { Target::Open(path) } else { Target::Never };
+        }
         let mut cur = start;
         let mut parts = rest.components();
         while let Some(c) = parts.next() {
@@ -293,7 +324,7 @@ pub fn from_internet(path: &Path) -> bool {
     }
     let mut stream = path.as_os_str().to_owned();
     stream.push(crate::copy_out::ZONE_STREAM);
-    let Ok(bytes) = std::fs::read(&stream) else { return false };
+    let Ok(bytes) = super::file_access::read(Path::new(&stream)) else { return false };
     let text = String::from_utf8_lossy(&bytes[..bytes.len().min(crate::copy_out::MARK_CAP)]).into_owned();
     crate::copy_out::zone_id(&text).is_some_and(|z| z >= crate::copy_out::INTERNET)
 }

@@ -549,6 +549,11 @@ fn reload(hwnd: HWND) {
         if let Some(v) = s.borrow_mut().as_mut() {
             trace(&format!("reload {}", v.shown.path().display()));
             let opening = Instant::now();
+            // In an AppContainer the file comes from the Helper again: an editor may have
+            // replaced it, and the handle held points at the old one.
+            if super::container::active() {
+                super::container::refresh(v.shown.path());
+            }
             v.shown.reload();
             log_open(true, &v.shown, opening, false);
         }

@@ -7,7 +7,6 @@
 //! page in the browser (see `platform::look_up_hash`).
 
 use std::{
-    fs::File,
     io::Read,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
@@ -101,6 +100,12 @@ pub fn work_out(path: &Path, cancel: &AtomicBool) -> Option<Hash> {
     }
 }
 
+/// Whether `name` is one of the checksum files [`listed`] reads for the program `program`
+/// (both file names, case ignored as Windows does).
+pub fn is_sums_file(program: &str, name: &str) -> bool {
+    SUM_FILES.iter().any(|pattern| pattern.replace("{}", program).eq_ignore_ascii_case(name))
+}
+
 /// The digest a checksum file next to `path` lists for it, with that file's name. The first
 /// file (in [`SUM_FILES`] order) that lists the program wins.
 pub fn listed(path: &Path) -> Option<(String, [u8; 32])> {
@@ -116,12 +121,13 @@ pub fn listed(path: &Path) -> Option<(String, [u8; 32])> {
 
 /// A small text file's contents; `None` if it is missing, big, cloud-only or not text.
 fn read_small(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
+    let file = crate::documents::file_access::open(path).ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_SUMS || super::super::cloud_only(&meta) {
         return None;
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
-    File::open(path).ok()?.take(MAX_SUMS).read_to_end(&mut bytes).ok()?;
+    file.take(MAX_SUMS).read_to_end(&mut bytes).ok()?;
     // PowerShell's `Out-File` writes UTF-16 with a byte order mark.
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         let units: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
@@ -169,5 +175,20 @@ pub fn digest_in(text: &str, name: &str, own: bool) -> Option<[u8; 32]> {
         lone
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod sums_file_tests {
+    use super::is_sums_file;
+
+    #[test]
+    fn checksum_files_for_a_program_by_name() {
+        for yes in ["setup.exe.sha256", "SETUP.EXE.SHA256SUM", "setup.exe.sha256.txt", "SHA256SUMS", "sha256sums.txt", "checksums.txt"] {
+            assert!(is_sums_file("setup.exe", yes), "{yes}");
+        }
+        for no in ["other.exe.sha256", "setup.exe", "passwords.txt", "SHA256SUMS.asc"] {
+            assert!(!is_sums_file("setup.exe", no), "{no}");
+        }
     }
 }

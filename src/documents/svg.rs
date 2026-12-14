@@ -39,7 +39,7 @@ impl Svg {
         let links = match links {
             Some(l) => l,
             None => {
-                own = Check::new(path.parent().unwrap_or(Path::new("")), Trusted::default());
+                own = Check::for_file(path, Trusted::default());
                 &own
             }
         };
@@ -70,13 +70,16 @@ impl Svg {
 /// absolute path, `\\server\share` too, and Windows would sign in to that server with this
 /// user's credentials.
 fn pictures(links: Option<&Check>) -> usvg::ImageHrefResolver<'_> {
-    let load = usvg::ImageHrefResolver::default_string_resolver();
+    let decode = usvg::ImageHrefResolver::default_data_resolver();
     usvg::ImageHrefResolver {
         resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
         resolve_string: Box::new(move |href, opt| {
-            let path = links?.file(href)?;
-            // `resources_dir` is unset, so usvg opens this path as it is.
-            load(path.to_str()?, opt)
+            let links = links?;
+            let path = links.file(href)?;
+            // Read here (through the check, so a Viewer in an AppContainer gets it from the
+            // Helper), then decoded as usvg would: "text/plain" makes it look at the bytes.
+            let bytes = links.read_picture(&path, u64::MAX)?;
+            decode("text/plain", Arc::new(bytes), opt)
         }),
     }
 }
