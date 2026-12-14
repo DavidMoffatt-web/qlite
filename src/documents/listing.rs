@@ -748,6 +748,11 @@ impl Listing {
             if files == 0 {
                 return job.finish(CopyState::Finished(format!("Nothing was copied{note}")));
             }
+            // The Preview moved on while unpacking: no folder dialog for a file no longer
+            // shown (whose Mark-of-the-Web the Helper may no longer know).
+            if job.gone.load(Relaxed) {
+                return job.finish(CopyState::Cancelled);
+            }
             job.set(CopyState::Waiting);
             (platform.copy_out)(&staging, items, Box::new(move |outcome| match outcome {
                 CopyOutcome::Done(text) => job.finish(CopyState::Finished(format!("{text}{note}"))),

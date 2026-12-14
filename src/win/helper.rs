@@ -577,6 +577,10 @@ impl ViewerProcess for Win32 {
                     }
                 }
                 debug::emit(|| DebugEvent::Handover { file: path });
+                let mut pid = 0u32;
+                unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+                // Copies out of an archive carry the mark of the file handed here.
+                super::copy_out::note_shown(pid, path);
                 self.watch_window(hwnd);
                 Delivery::Delivered
             }
@@ -611,6 +615,7 @@ impl ViewerProcess for Win32 {
                         failed,
                         spawn_ms: started.elapsed().as_secs_f64() * 1000.0,
                     });
+                    super::copy_out::note_shown(pid, path);
                     self.watch(pid, child.process);
                     return;
                 }
@@ -638,6 +643,7 @@ impl ViewerProcess for Win32 {
                     failed,
                     spawn_ms: started.elapsed().as_secs_f64() * 1000.0,
                 });
+                super::copy_out::note_shown(pid, path);
                 // Keep only the process handle (std already closed the thread handle).
                 self.watch(pid, HANDLE(child.into_raw_handle()));
             }

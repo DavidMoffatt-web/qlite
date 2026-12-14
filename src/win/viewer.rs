@@ -290,6 +290,8 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     let opening = Instant::now();
     // After a failed Viewer, a card says so rather than trying the file again.
     let shown = ShownFile::open(&args.file, ctx, args.failed);
+    // Where copies out of it come from, should this Viewer copy them itself.
+    super::copy_out::note_shown(std::process::id(), &args.file);
     trace(&format!("loaded {}", shown.preview().document().kind()));
     log_open(false, &shown, opening, args.failed);
     let title = shown.window_title();
@@ -394,6 +396,7 @@ fn swap_to(hwnd: HWND, path: &Path) -> bool {
         if !v.shown.swap(path) {
             return false;
         }
+        super::copy_out::note_shown(std::process::id(), path);
         was_hidden = std::mem::take(&mut v.hidden);
         if hosted() {
             // The host owns the frame: no Pin button inside it.
