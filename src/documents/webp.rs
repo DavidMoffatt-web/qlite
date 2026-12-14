@@ -10,7 +10,6 @@
 //! picture is zoomed past the window, when they are kept for the tiles.
 
 use std::{
-    fs::File,
     io::{BufRead, BufReader, Cursor, Seek},
     path::{Path, PathBuf},
 };
@@ -49,13 +48,13 @@ pub struct Webp {
 impl Webp {
     /// Reads the file's header only.
     pub fn open(path: &Path) -> Result<Self, String> {
-        let decoder = WebPDecoder::new(BufReader::new(File::open(path).map_err(|e| e.to_string())?)).map_err(unreadable)?;
+        let decoder = WebPDecoder::new(BufReader::new(crate::documents::file_access::open(path).map_err(|e| e.to_string())?)).map_err(unreadable)?;
         let (w, h) = decoder.dimensions();
         Ok(Webp { path: path.to_path_buf(), size: Size { width: w as i32, height: h as i32 }, full: None })
     }
 
     fn decode_full(&self) -> Result<Pixels, String> {
-        Pixels::decode(BufReader::new(File::open(&self.path).map_err(|e| e.to_string())?))
+        Pixels::decode(BufReader::new(crate::documents::file_access::open(&self.path).map_err(|e| e.to_string())?))
     }
 }
 

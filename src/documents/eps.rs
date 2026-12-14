@@ -19,7 +19,6 @@
 //! (see [`vector_size`]), so they fill the window as an SVG does.
 
 use std::{
-    fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
 };
@@ -48,7 +47,7 @@ const EPSI_PIXELS: usize = 4096 * 4096;
 pub const NO_PREVIEW: &str = "This file has no preview picture saved in it, and drawing PostScript needs a program qlite doesn't include";
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let mut f = File::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
+    let mut f = crate::documents::file_access::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
     let mut head = Vec::with_capacity(1024);
     (&mut f).take(1024).read_to_end(&mut head).map_err(|e| format!("This file can't be read: {e}"))?;
     if is_pdf(&head) {

@@ -21,7 +21,7 @@
 //!
 //! The kind of archive is told by its first bytes, not its extension: a .cbr is often a zip.
 
-use std::{collections::HashMap, fs::File, path::Path, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 use crate::documents::FileBytes;
 
@@ -103,13 +103,13 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     // Many files that aren't disc images end in .img (disk images, firmware, pictures): those
     // show as if no format claimed them.
     let img = crate::documents::has_extension(path, "img");
-    let file = File::open(path).map_err(|e| format!("This archive can't be read: {e}"))?;
+    let file = crate::documents::file_access::open(path).map_err(|e| format!("This archive can't be read: {e}"))?;
     let len = file.metadata().map_err(|e| format!("This archive can't be read: {e}"))?.len();
     if len == 0 {
         return if img { Ok(crate::documents::unclaimed(path, ctx)) } else { Err("This file is empty".to_string()) };
     }
     // SAFETY: read-only map; a file truncated under us faults like any other read error would.
-    let map = crate::documents::map_file(&file, ctx).map_err(|e| format!("This archive can't be read: {e}"))?;
+    let map = crate::documents::map_file(file.file(), ctx).map_err(|e| format!("This archive can't be read: {e}"))?;
     let kind = kind_of(&map);
     if img && kind != Some(Kind::Iso) {
         drop(map);
@@ -130,8 +130,8 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
         Some(Kind::Tar) => {
             let p = path.to_path_buf();
             let extract: listing::Extract = Arc::new(move |wanted, limit, sink| {
-                let file = File::open(&p).map_err(|e| format!("This archive can't be read: {e}"))?;
-                let map = crate::documents::map_file(&file, &OpenContext::default()).map_err(|e| format!("This archive can't be read: {e}"))?;
+                let file = crate::documents::file_access::open(&p).map_err(|e| format!("This archive can't be read: {e}"))?;
+                let map = crate::documents::map_file(file.file(), &OpenContext::default()).map_err(|e| format!("This archive can't be read: {e}"))?;
                 tar::extract(stream::MapReader::new(map.into()), wanted, limit, sink)
             });
             Ok(listing::new_with(tar::Entries::new(stream::MapReader::new(map.into())), Cost::Cheap, "tar", EMPTY, ctx, Some(extract)))
@@ -322,8 +322,8 @@ impl Iterator for Entries {
 /// deflated, as nearly every zip is. The directory is read once, then each file straight from
 /// the map.
 fn extract_zip(path: &Path, wanted: &[String], limit: u64, sink: listing::Sink<'_>) -> Result<(), String> {
-    let file = File::open(path).map_err(|e| format!("This archive can't be read: {e}"))?;
-    let map = crate::documents::map_file(&file, &OpenContext::default()).map_err(|e| format!("This archive can't be read: {e}"))?;
+    let file = crate::documents::file_access::open(path).map_err(|e| format!("This archive can't be read: {e}"))?;
+    let map = crate::documents::map_file(file.file(), &OpenContext::default()).map_err(|e| format!("This archive can't be read: {e}"))?;
     let (mut pos, end) = directory(&map).ok_or("This isn't a zip file, or it is damaged")?;
     let b = &map[..end];
     let mut found: HashMap<&str, Record> = HashMap::new();

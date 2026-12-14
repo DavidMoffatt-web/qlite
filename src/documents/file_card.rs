@@ -26,7 +26,7 @@ pub struct FileCard {
 /// A File card for `path`. `reason` = why it could not be previewed; `None` = unsupported type.
 /// A file that cannot be found or read says so, whatever `reason` was given.
 pub fn open(path: &Path, reason: Option<&str>) -> Box<dyn Document> {
-    let meta = std::fs::metadata(path);
+    let meta = crate::documents::file_access::metadata(path);
     let reason = match (&meta, reason) {
         (Err(e), _) => io_reason(e),
         (Ok(_), Some(r)) => r.to_string(),
@@ -42,7 +42,7 @@ pub fn open(path: &Path, reason: Option<&str>) -> Box<dyn Document> {
 /// The card a fresh Viewer shows for the file the previous Viewer died on, without
 /// opening that file again.
 pub fn couldnt_preview(path: &Path) -> Box<dyn Document> {
-    card(path, std::fs::metadata(path).ok(), "This file couldn't be previewed: the Viewer stopped while opening it".to_string())
+    card(path, crate::documents::file_access::metadata(path).ok(), "This file couldn't be previewed: the Viewer stopped while opening it".to_string())
 }
 
 /// The card for a file that isn't on disk to look at (one inside an archive that couldn't

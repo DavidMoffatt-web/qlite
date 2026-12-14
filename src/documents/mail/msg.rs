@@ -9,7 +9,6 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
-    fs::File,
     io::{self, Cursor, Read, Seek},
     path::Path,
     rc::Rc,
@@ -92,7 +91,7 @@ const LID_EMAIL1: u32 = 0x8083;
 type Shared<F> = Rc<RefCell<CompoundFile<F>>>;
 
 pub fn read(path: &Path, depth: usize) -> Result<Message, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
+    let file = crate::documents::file_access::open(path).map_err(|e| e.to_string())?;
     let cf = CompoundFile::open(file).map_err(|_| "This isn't an Outlook item (not a compound file)".to_string())?;
     Reader::new(cf).message("/", true, depth)
 }

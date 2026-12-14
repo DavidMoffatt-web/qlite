@@ -6,7 +6,7 @@
 //! Every page number and length in the file is checked before it is followed, and a b-tree
 //! walk stops at a depth and page budget, so a damaged or hostile file can't loop.
 
-use std::{fs::File, path::Path};
+use std::path::Path;
 
 use super::grid::{self, GridCell, GridSource};
 use super::{theme, Align, Document, FileBytes, Format, Frame, Measure, OpenContext, Selectable, Viewport};
@@ -27,8 +27,8 @@ const MAX_CELL: usize = 256;
 const MAX_VALUE: usize = 64 * 1024;
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let file = File::open(path).map_err(|e| format!("This database can't be read: {e}"))?;
-    let map = super::map_file(&file, ctx).map_err(|e| format!("This database can't be read: {e}"))?;
+    let file = crate::documents::file_access::open(path).map_err(|e| format!("This database can't be read: {e}"))?;
+    let map = super::map_file(file.file(), ctx).map_err(|e| format!("This database can't be read: {e}"))?;
     // .db is shared with many other formats (Thumbs.db first): those show as if no format
     // claimed them.
     if super::has_extension(path, "db") && !is_database(&map) {

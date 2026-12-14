@@ -4,7 +4,7 @@
 //! Formats parse their own dialect (WordprocessingML, PresentationML) with these; how the text
 //! looks lives in [`flow::style`](super::flow::style).
 
-use std::{collections::HashMap, fs::File, io::Read, path::Path};
+use std::{collections::HashMap, io::Read, path::Path};
 
 use quick_xml::events::{BytesRef, BytesStart, Event};
 
@@ -40,7 +40,7 @@ impl PartError {
 
 /// An open OOXML package. Parts are read (inflated) only when asked for.
 pub struct Package {
-    zip: zip::ZipArchive<File>,
+    zip: zip::ZipArchive<crate::documents::file_access::Opened>,
 }
 
 /// One relationship of a part, its target resolved to a part name inside the package.
@@ -56,7 +56,7 @@ pub struct Rel {
 
 impl Package {
     pub fn open(path: &Path) -> Result<Package, String> {
-        let f = File::open(path).map_err(|e| e.to_string())?;
+        let f = crate::documents::file_access::open(path).map_err(|e| e.to_string())?;
         let zip = zip::ZipArchive::new(f).map_err(|_| "Not an Office Open XML package".to_string())?;
         Ok(Package { zip })
     }

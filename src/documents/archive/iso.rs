@@ -401,8 +401,8 @@ fn udf_pieces<'a>(b: &'a [u8], part: u64, block: usize, f: &'a UdfFile, max: usi
 /// Copies the files `wanted` (as [`Entries`] names them) off the disc image at `path`: one
 /// walk of the directories to find them, then each read from the map.
 pub fn extract(path: &std::path::Path, wanted: &[String], limit: u64, sink: listing::Sink<'_>) -> Result<(), String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("This disc image can't be read: {e}"))?;
-    let map = crate::documents::map_file(&file, &crate::documents::OpenContext::default())
+    let file = crate::documents::file_access::open(path).map_err(|e| format!("This disc image can't be read: {e}"))?;
+    let map = crate::documents::map_file(file.file(), &crate::documents::OpenContext::default())
         .map_err(|e| format!("This disc image can't be read: {e}"))?;
     let mut entries = entries(map)?;
     let mut found: Vec<(String, Loc)> = Vec::new();

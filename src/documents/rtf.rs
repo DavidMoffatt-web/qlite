@@ -7,7 +7,7 @@
 //! (Mac PICT, raw bitmaps) show as a labelled box. Headers, footers, comments and fields' codes are left
 //! out; a field shows its result.
 
-use std::{fs::File, ops::Range, path::Path};
+use std::{ops::Range, path::Path};
 
 use crate::documents::FileBytes;
 
@@ -23,9 +23,9 @@ pub const FORMAT: Format = Format { name: "rtf", extensions: EXTENSIONS, folders
 
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let file = File::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
+    let file = crate::documents::file_access::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
     // SAFETY: read-only map, only read through slices.
-    let map = crate::documents::map_file(&file, ctx).map_err(|e| format!("This file can't be read: {e}"))?;
+    let map = crate::documents::map_file(file.file(), ctx).map_err(|e| format!("This file can't be read: {e}"))?;
     if !map.starts_with(b"{\\rtf") {
         return Err("This isn't an RTF file, or it is damaged".to_string());
     }

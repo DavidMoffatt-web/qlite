@@ -5,7 +5,7 @@
 //! The file is JSON, read by [`json`](super::json) straight from the map; pictures stay
 //! base64 in the file until they scroll into view.
 
-use std::{fs::File, ops::Range, path::Path, sync::Arc};
+use std::{ops::Range, path::Path, sync::Arc};
 
 
 use super::codec::{picture, transfer::Base64};
@@ -34,11 +34,11 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
 
 /// The notebook, the picture links in its markdown cells judged by `links`.
 fn open_checked(path: &Path, ctx: &OpenContext, links: Arc<Check>) -> Result<Box<dyn Document>, String> {
-    let file = File::open(path).map_err(|e| format!("This notebook can't be read: {e}"))?;
+    let file = crate::documents::file_access::open(path).map_err(|e| format!("This notebook can't be read: {e}"))?;
     if file.metadata().map_err(|e| e.to_string())?.len() > MAX_BYTES {
         return Err("This notebook is too large to preview".to_string());
     }
-    let map = super::map_file(&file, ctx).map_err(|e| format!("This notebook can't be read: {e}"))?;
+    let map = super::map_file(file.file(), ctx).map_err(|e| format!("This notebook can't be read: {e}"))?;
     let pal = theme::palette();
     let (flowed, pictures) = parse(&map, &links, &pal).ok_or("This isn't a Jupyter notebook, or it is damaged")?;
     Ok(FlowDocument::plain_boxed("ipynb", flowed, pal, Outputs { map, pictures, links }, reparse, ctx.host))

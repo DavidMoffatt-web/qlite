@@ -115,9 +115,9 @@ pub fn is_transport_stream(b: &[u8]) -> bool {
 fn open_audio(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let engine = open_engine(path, ctx)?;
     // Tags hold the cover; they are at the start of an MP3 or FLAC and anywhere in an M4A.
-    let cover = std::fs::File::open(path)
+    let cover = crate::documents::file_access::open(path)
         .ok()
-        .and_then(|f| super::map_file(&f, &OpenContext::default()).ok())
+        .and_then(|f| super::map_file(f.file(), &OpenContext::default()).ok())
         .and_then(|bytes| cover_art(&bytes).map(|c| c.to_vec()));
     Ok(document(engine, file_name(path), false, cover, ctx.autoplay, ctx.volume, ctx.host.platform))
 }

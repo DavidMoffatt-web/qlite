@@ -44,7 +44,7 @@ const STEP: i32 = 360;
 const DEFAULT_BOX: (i32, i32) = (240, 140);
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    let len = crate::documents::file_access::metadata(path).map_err(|e| e.to_string())?.len();
     if len > MAX_BYTES {
         return super::text::open_text(path, ctx).map(|d| Box::new(d) as Box<dyn Document>);
     }
@@ -53,7 +53,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
 
 /// The file, its picture links judged by `links`.
 fn open_checked(path: &Path, ctx: &OpenContext, links: Arc<Check>) -> Result<Box<dyn Document>, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("This file can't be read: {e}"))?;
+    let bytes = crate::documents::file_access::read(path).map_err(|e| format!("This file can't be read: {e}"))?;
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     let text = String::from_utf8_lossy(bytes);
     let pal = theme::palette();

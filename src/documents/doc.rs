@@ -11,7 +11,6 @@
 //! Word 6 and 95 files, and encrypted ones, get a File card.
 
 use std::{
-    fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
 };
@@ -35,7 +34,7 @@ const MAX_STREAM: u64 = 64 * 1024 * 1024;
 const MAX_CHARS: u32 = budget::MAX_CHARS as u32;
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let file = File::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
+    let file = crate::documents::file_access::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
     let mut cf = CompoundFile::open(file).map_err(|_| "This isn't a Word 97-2003 document, or it is damaged".to_string())?;
     let parsed = parse_compound(&mut cf)?;
     Ok(FlowDocument::boxed("doc", parsed.flowed, DataPictures { pictures: parsed.pictures, cf }, ctx.host))
@@ -60,7 +59,7 @@ pub struct Parsed {
 /// Pictures named "pic:N", the Nth picture in the Data stream, read when first shown.
 struct DataPictures {
     pictures: Vec<PictureRef>,
-    cf: CompoundFile<File>,
+    cf: CompoundFile<crate::documents::file_access::Opened>,
 }
 
 impl PictureSource for DataPictures {

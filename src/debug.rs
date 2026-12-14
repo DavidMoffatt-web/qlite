@@ -153,8 +153,12 @@ pub enum Event<'a> {
     /// normal level: `restored` items relabelled, `skipped` links (or items that wouldn't
     /// open) left as they were, `us` the time it took.
     FolderRestored { restored: u32, skipped: u32, us: u64 },
-    ViewerSpawn { viewer_pid: u32, file: &'a Path, failed: bool, spawn_ms: f64 },
+    /// `container`: started in the AppContainer (`[security] container`).
+    ViewerSpawn { viewer_pid: u32, file: &'a Path, failed: bool, spawn_ms: f64, container: bool },
     ViewerSpawnError { error: &'a dyn Display },
+    /// A step of starting Viewers in the AppContainer failed ("profile", "grant", "start",
+    /// "exit": a Viewer there couldn't load, so later ones start at low integrity).
+    ContainerError { step: &'a str, error: &'a dyn Display },
     /// The path was handed to the open Preview instead of starting a Viewer.
     Handover { file: &'a Path },
     /// A Viewer is still starting: the path waits for its ready signal.
@@ -247,6 +251,7 @@ impl Event<'_> {
             Event::FolderRestored { .. } => "folder_restored",
             Event::ViewerSpawn { .. } => "viewer_spawn",
             Event::ViewerSpawnError { .. } => "viewer_spawn_error",
+            Event::ContainerError { .. } => "container_error",
             Event::Handover { .. } => "handover",
             Event::HandoverWaiting { .. } => "handover_waiting",
             Event::HandoverGaveUp { .. } => "handover_gave_up",
@@ -422,11 +427,15 @@ impl Event<'_> {
             Event::FolderRestored { restored, skipped, us } => {
                 w.int("restored", restored.into()).int("skipped", skipped.into()).int("us", us as i64);
             }
-            Event::ViewerSpawn { viewer_pid, file, failed, spawn_ms } => {
+            Event::ViewerSpawn { viewer_pid, file, failed, spawn_ms, container } => {
                 w.int("viewer_pid", viewer_pid.into())
                     .display("file", &file.display())
                     .bool("failed", failed)
-                    .num("spawn_ms", spawn_ms);
+                    .num("spawn_ms", spawn_ms)
+                    .bool("container", container);
+            }
+            Event::ContainerError { step, error } => {
+                w.str("step", step).display("error", error);
             }
             Event::WaitFailed { result } => {
                 w.int("result", result.into());

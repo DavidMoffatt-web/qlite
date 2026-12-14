@@ -136,8 +136,8 @@ fn every_event_writes_its_exact_line() {
             "\"event\":\"sandbox\",\"steps\":\"low_integrity=ok\",\"us\":9".into(),
         ),
         (
-            Event::ViewerSpawn { viewer_pid: 7, file: &file, failed: true, spawn_ms: 12.0 },
-            "\"event\":\"viewer_spawn\",\"viewer_pid\":7,\"file\":\"C:\\\\docs\\\\Report.PDF\",\"failed\":true,\"spawn_ms\":12.0"
+            Event::ViewerSpawn { viewer_pid: 7, file: &file, failed: true, spawn_ms: 12.0, container: false },
+            "\"event\":\"viewer_spawn\",\"viewer_pid\":7,\"file\":\"C:\\\\docs\\\\Report.PDF\",\"failed\":true,\"spawn_ms\":12.0,\"container\":false"
                 .into(),
         ),
         (
@@ -275,7 +275,7 @@ fn samples(mut each: impl FnMut(Event)) {
         Event::HookFailed { error: &s },
         Event::Selection { selection: &sel, lookup_ms: 1.0 },
         Event::ViewerExit { viewer_pid: 1, code: Some(0), how: ViewerExit::Closed },
-        Event::ViewerSpawn { viewer_pid: 1, file, failed: false, spawn_ms: 1.0 },
+        Event::ViewerSpawn { viewer_pid: 1, file, failed: false, spawn_ms: 1.0, container: false },
         Event::ViewerSpawnError { error: &s },
         Event::Handover { file },
         Event::HandoverWaiting { file },

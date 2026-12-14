@@ -59,6 +59,11 @@ static READY: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
 /// Opens the ready event now, for [`signal_ready`] to use later: a Viewer about to sandbox
 /// itself can't open the Helper's event afterwards, but a handle it already holds still works.
 pub fn hold_ready() {
+    // A Viewer in an AppContainer can't open it by name: the Helper passed a handle.
+    if let Some(h) = super::container::ready_handle() {
+        let _ = READY.set(h.0 as isize);
+        return;
+    }
     let name = wide(VIEWER_READY_EVENT);
     if let Ok(h) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) } {
         let _ = READY.set(h.0 as isize);
@@ -277,6 +282,7 @@ pub fn remote(remote: &qlite::cli::Remote) {
             if let Some(spec) = host {
                 let _ = send(hwnd, qlite::handover::HOST, Some(Path::new(spec)));
             }
+            super::container::give_file(hwnd, path);
             let _ = send(hwnd, qlite::handover::SWITCH_PATH, Some(path));
         }
         Remote::Close => close(hwnd),

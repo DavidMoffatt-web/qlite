@@ -290,6 +290,10 @@ sandbox = true
 # the Preview says so and offers to load it for that file. Drive letters, mapped drives too,
 # are always allowed. A short name (fs01) also covers its full name (fs01.corp.local).
 trusted_servers = []
+# Experimental: also start Previews in an AppContainer, so a file that takes one over can't
+# read your other files, use the network or end your programs. Only some types use it yet;
+# the rest open as before. Needs sandbox = true. Applies to the next Preview.
+container = false
 
 [updates]
 # Look for a newer qlite when the settings window opens: one plain request to github.com,
@@ -333,6 +337,9 @@ pub struct Settings {
     /// Computers a previewed file's picture links may reach without asking (see
     /// `documents::linked`).
     pub trusted_servers: Vec<String>,
+    /// Whether the Helper starts Viewers in an AppContainer (experimental, off by default):
+    /// they then read only the file they show, given to them as a handle.
+    pub container: bool,
     /// Whether audio and video start playing as soon as they open.
     pub autoplay: bool,
     /// How loud audio and video play, 0 to [`MAX_VOLUME`].
@@ -366,6 +373,7 @@ impl Default for Settings {
             theme: Choice::System,
             sandbox: true,
             trusted_servers: Vec::new(),
+            container: false,
             autoplay: true,
             volume: MAX_VOLUME,
             program_hash: false,
@@ -721,6 +729,7 @@ const FIELDS: &[Field] = &[
             Ok(())
         },
     },
+    flag!("security", "container", container),
     flag!("updates", "check", update_check),
     Field {
         section: "updates",
@@ -994,10 +1003,25 @@ pub fn admin_list(admin: &str, key: &str) -> Vec<String> {
 /// administrator's file `admin` merged over it. The caller reads that file, through a handle
 /// it has checked (see [`admin_file_trusted`]).
 pub fn load(path: Option<&Path>, admin: Option<&str>) -> Loaded {
-    let mut loaded = match path {
+    let loaded = match path {
         Some(p) => load_or_create(p),
         None => Settings::parse(DEFAULT_FILE),
     };
+    with_admin(loaded, admin)
+}
+
+/// [`load`] from the files' text, read by someone else: a Viewer in an AppContainer can open
+/// neither file, so the Helper passes their text ([`SETTINGS_TEXT_ENV`], [`ADMIN_TEXT_ENV`]).
+pub fn load_text(user: &str, admin: Option<&str>) -> Loaded {
+    with_admin(Settings::parse(user), admin)
+}
+
+/// The settings file's text, for a Viewer that can't open it (see [`load_text`]).
+pub const SETTINGS_TEXT_ENV: &str = "QLITE_SETTINGS_TEXT";
+/// The administrator's settings file's text, when there is one (see [`load_text`]).
+pub const ADMIN_TEXT_ENV: &str = "QLITE_ADMIN_TEXT";
+
+fn with_admin(mut loaded: Loaded, admin: Option<&str>) -> Loaded {
     if let Some(text) = admin {
         loaded.locked = merge_admin(&mut loaded.settings, &text);
         loaded.unknown_locks = admin_lock_names(text.strip_prefix('\u{feff}').unwrap_or(&text)).1;

@@ -4,7 +4,6 @@
 //! pdfium to render the tiles that are missing.
 
 use std::{
-    fs::File,
     io::Cursor,
     path::{Path, PathBuf},
     cell::OnceCell,
@@ -159,8 +158,8 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let pdfium = pdfium(ctx)?;
     // Memory-map instead of copying the whole file into a Vec/MemoryStream. The document owns
     // the map (through the reader), so swapping to another file unmaps and unlocks this one.
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    let map = crate::documents::map_file(&file, ctx).map_err(|e| e.to_string())?;
+    let file = crate::documents::file_access::open(path).map_err(|e| e.to_string())?;
+    let map = crate::documents::map_file(file.file(), ctx).map_err(|e| e.to_string())?;
     let doc = pdfium.load_pdf_from_reader(Cursor::new(map), None).map_err(|e| format!("PDF error: {e}"))?;
     // Page sizes come from the page tree without loading or parsing any page.
     let sizes = doc.pages().page_sizes().map_err(|e| format!("PDF error: {e}"))?;

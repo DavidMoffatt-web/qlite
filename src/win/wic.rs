@@ -4,6 +4,8 @@
 
 use std::{marker::PhantomData, os::windows::ffi::OsStrExt, path::Path};
 
+use qlite::documents::file_access;
+
 use windows::{
     core::{w, PCWSTR, PROPVARIANT},
     Win32::{
@@ -36,7 +38,17 @@ pub struct Image<'a> {
     scaled: Option<(usize, Size, IWICBitmapSource)>,
     /// Which photo codec to name when decoding fails ("HEIC").
     codec_hint: Option<&'static str>,
+    /// What the decoder reads, when it isn't a file WIC opened by name (a Viewer in an
+    /// AppContainer): kept until the decoder is gone (fields drop in order, this last).
+    _source: Option<Held>,
     _bytes: PhantomData<&'a [u8]>,
+}
+
+/// A file handle or bytes a decoder reads from.
+#[allow(dead_code)] // held only to keep it alive
+enum Held {
+    Map(memmap2::Mmap),
+    Bytes(Box<[u8]>),
 }
 
 fn factory() -> Result<IWICImagingFactory, String> {
@@ -99,14 +111,31 @@ impl Image<'static> {
         let hint = file_hint(path);
         let fail = |e: windows::core::Error| hint.map_or_else(|| unreadable(e.clone()), str::to_string);
         let factory = factory()?;
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let decoder = unsafe {
-            factory.CreateDecoderFromFilename(PCWSTR(wide.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
+        // A Viewer that can't open files by name reads a map of a handle it was given: a map
+        // has no file position, which every copy of that handle shares.
+        let held = if file_access::brokered() {
+            let file = file_access::open(path).map_err(|e| e.to_string())?;
+            Some(unsafe { memmap2::Mmap::map(file.file()) }.map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        let decoder = match &held {
+            Some(map) => unsafe {
+                let stream = factory.CreateStream().map_err(unreadable)?;
+                // The map moves into the image below; the pages it maps stay where they are.
+                stream.InitializeFromMemory(std::slice::from_raw_parts(map.as_ptr(), map.len())).map_err(unreadable)?;
+                factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+            },
+            None => {
+                let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+                unsafe { factory.CreateDecoderFromFilename(PCWSTR(wide.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand) }
+            }
         }
         .map_err(fail)?;
         let frame = unsafe { decoder.GetFrame(0) }.map_err(fail)?;
         let mut image = Self::from_frame(factory, frame).map_err(|e| hint.map_or(e, str::to_string))?;
         image.codec_hint = hint;
+        image._source = held.map(Held::Map);
         let tiff = unsafe { decoder.GetContainerFormat() }.is_ok_and(|g| g == GUID_ContainerFormatTiff);
         let count = if tiff { unsafe { decoder.GetFrameCount() }.unwrap_or(1) as usize } else { 1 };
         if count > 1 {
@@ -122,6 +151,10 @@ impl Image<'static> {
     /// when given, replaces the picture's own.
     pub fn from_file_part(path: &Path, offset: u64, len: u64, orientation: Option<u16>) -> Result<Self, String> {
         let factory = factory()?;
+        if file_access::brokered() {
+            // No stream on a file by name: the picture's bytes, read through the handle.
+            return Self::from_owned(factory, read_part(path, offset, len).map_err(|e| e.to_string())?, orientation);
+        }
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         let frame = unsafe {
             let file = factory.CreateStream().map_err(unreadable)?;
@@ -137,6 +170,35 @@ impl Image<'static> {
         if let Some(o) = orientation {
             image.orientation = Orientation::from_exif(o);
         }
+        Ok(image)
+    }
+}
+
+/// `len` bytes from `offset` of file `path`.
+fn read_part(path: &Path, offset: u64, len: u64) -> std::io::Result<Box<[u8]>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = file_access::open(path)?;
+    f.seek(SeekFrom::Start(offset))?;
+    let mut bytes = vec![0u8; usize::try_from(len).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?];
+    f.read_exact(&mut bytes)?;
+    Ok(bytes.into_boxed_slice())
+}
+
+impl Image<'static> {
+    /// A picture in `bytes`, which the image keeps.
+    fn from_owned(factory: IWICImagingFactory, bytes: Box<[u8]>, orientation: Option<u16>) -> Result<Self, String> {
+        let frame = unsafe {
+            let stream = factory.CreateStream().map_err(unreadable)?;
+            // The box moves into the image below; its heap block, which the stream reads, stays put.
+            stream.InitializeFromMemory(std::slice::from_raw_parts(bytes.as_ptr(), bytes.len())).map_err(unreadable)?;
+            let decoder = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).map_err(unreadable)?;
+            decoder.GetFrame(0).map_err(unreadable)?
+        };
+        let mut image = Self::from_frame(factory, frame)?;
+        if let Some(o) = orientation {
+            image.orientation = Orientation::from_exif(o);
+        }
+        image._source = Some(Held::Bytes(bytes));
         Ok(image)
     }
 }
@@ -162,7 +224,7 @@ impl<'a> Image<'a> {
         unsafe { frame.GetSize(&mut w, &mut h) }.map_err(unreadable)?;
         let orientation = Orientation::from_exif(exif_orientation(&frame).unwrap_or(1));
         let stored = Size { width: w as i32, height: h as i32 };
-        Ok(Image { factory, frame, stored, orientation, pages: None, scaled: None, codec_hint: None, _bytes: PhantomData })
+        Ok(Image { factory, frame, stored, orientation, pages: None, scaled: None, codec_hint: None, _source: None, _bytes: PhantomData })
     }
 }
 

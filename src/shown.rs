@@ -125,7 +125,7 @@ impl ShownFile {
         let tab = doc.tabs().get(doc.active_tab()).cloned().map(|name| (name, doc.active_tab()));
         // Dropped first: a reload never holds two copies of the document at once.
         self.preview.reload(file_card::open(&self.path, Some("Reloading")));
-        let doc = if self.path.exists() {
+        let doc = if documents::file_access::exists(&self.path) {
             Self::open_doc(&self.path, &self.ctx)
         } else {
             self.ctx.mapped.set(false);

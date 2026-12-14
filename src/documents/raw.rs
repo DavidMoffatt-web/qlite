@@ -13,7 +13,6 @@
 //! dng) is told apart by its frame marker and passed over.
 
 use std::{
-    fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
 };
@@ -37,7 +36,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
 
 /// The JPEG inside a RAW file, opened for decoding at any size by `platform`.
 pub fn open_source(path: &Path, platform: &Platform) -> Result<Box<dyn Source>, String> {
-    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let mut f = crate::documents::file_access::open(path).map_err(|e| e.to_string())?;
     let found = find_preview(&mut f).ok_or("No preview picture was found inside this camera RAW file")?;
     let inner = (platform.open_image_part)(path, found.offset, found.len, found.orientation)?;
     Ok(scaled_to_sensor(inner, found.sensor))

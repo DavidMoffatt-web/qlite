@@ -263,6 +263,7 @@ pub fn run(args: ViewerArgs, settings: Settings) {
                 win_instance::send(hwnd, handover::HOST, Some(Path::new(spec)));
             }
             let tag = if args.toggle { handover::TOGGLE_PATH } else { SHOW_PATH };
+            super::container::give_file(hwnd, &args.file);
             if win_instance::send(hwnd, tag, Some(&args.file)) {
                 return;
             }
@@ -364,7 +365,7 @@ fn end_now() {
 fn log_open(swap: bool, shown: &ShownFile, opening: Instant, failed: bool) {
     debug::emit(|| {
         let (path, doc) = (shown.path(), shown.preview().document());
-        let meta = std::fs::metadata(path).ok();
+        let meta = qlite::documents::file_access::metadata(path).ok();
         Event::Open {
             swap,
             file: path,
@@ -836,23 +837,33 @@ fn copy(hwnd: HWND) {
 
 /// Puts `text` on the clipboard, owned by `hwnd`.
 pub(super) fn put_on_clipboard(hwnd: HWND, text: &str) {
+    if !clipboard(hwnd, text) && super::container::active() {
+        // A Viewer in an AppContainer may not write the clipboard: the Helper does it.
+        if let Some(helper) = win_instance::helper_window() {
+            win_instance::send(helper, handover::COPY_TEXT, Some(Path::new(text)));
+        }
+    }
+}
+
+/// Puts `text` on the clipboard as this window's; false if the clipboard can't be opened.
+pub(super) fn clipboard(hwnd: HWND, text: &str) -> bool {
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     unsafe {
         use windows::Win32::{
             Foundation::{GlobalFree, HANDLE, HGLOBAL},
             System::{DataExchange::*, Memory::*, Ole::CF_UNICODETEXT},
         };
-        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) else { return };
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) else { return false };
         let ptr = GlobalLock(mem) as *mut u16;
         if ptr.is_null() {
             let _ = GlobalFree(mem);
-            return;
+            return false;
         }
         std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
         let _ = GlobalUnlock(mem);
         if OpenClipboard(hwnd).is_err() {
             let _ = GlobalFree(mem);
-            return;
+            return false;
         }
         let _ = EmptyClipboard();
         // On success the clipboard owns the memory; otherwise it is ours to free.
@@ -861,6 +872,7 @@ pub(super) fn put_on_clipboard(hwnd: HWND, text: &str) {
         }
         let _ = CloseClipboard();
     }
+    true
 }
 
 /// Enter, Left and Right for audio and video: play or pause, and jump back or forward.
@@ -1170,6 +1182,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                             LRESULT(swap_to(hwnd, &path) as isize)
                         }
                     }
+                    // The file of the path message that follows, for a Viewer in an AppContainer.
+                    Some((handover::GIVE_FILE, Some(data))) => LRESULT(super::container::take(&data.to_string_lossy()) as isize),
                     // The Helper finished a "Copy to...".
                     Some((handover::COPY_DONE, Some(data))) => LRESULT(super::copy_out::finished(&data.to_string_lossy()) as isize),
                     // Kept for the path message that follows it (see `host_for_next_show`).

@@ -4,7 +4,6 @@
 
 use std::{
     collections::BTreeMap,
-    fs::File,
     io::{self, BufReader, Cursor},
     path::Path,
 };
@@ -45,7 +44,7 @@ pub fn entries(map: &[u8]) -> Result<Vec<Entry>, String> {
 /// blocks holding them are decoded, each once, from its start up to its last wanted file (a
 /// solid block packs files back to back).
 pub fn extract(path: &Path, wanted: &[String], limit: u64, sink: listing::Sink<'_>) -> Result<(), String> {
-    let mut source = BufReader::with_capacity(64 * 1024, File::open(path).map_err(|e| format!("This archive can't be read: {e}"))?);
+    let mut source = BufReader::with_capacity(64 * 1024, crate::documents::file_access::open(path).map_err(|e| format!("This archive can't be read: {e}"))?);
     let password = sevenz_rust2::Password::empty();
     let archive = sevenz_rust2::Archive::read_with_memory_limit(&mut source, &password, MEM_LIMIT_KB).map_err(read_error)?;
     // Each wanted file's index, grouped by its block.

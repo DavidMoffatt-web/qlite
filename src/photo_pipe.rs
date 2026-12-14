@@ -183,7 +183,7 @@ pub fn is_heavy(header: &[u8]) -> bool {
 /// then reports why).
 pub fn file_is_heavy(path: &Path) -> bool {
     let mut header = [0u8; 12];
-    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut header)).is_ok() && is_heavy(&header)
+    crate::documents::file_access::open(path).and_then(|mut f| f.read_exact(&mut header)).is_ok() && is_heavy(&header)
 }
 
 // ---------------------------------------------------------------------------------------------

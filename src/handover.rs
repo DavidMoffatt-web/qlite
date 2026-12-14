@@ -288,6 +288,33 @@ pub fn parse_decoder_request(data: &str) -> Option<DecoderRequest> {
     (pid != 0 && real(stdin) && real(stdout)).then_some(DecoderRequest { pid, stdin, stdout, path })
 }
 
+/// Anyone -> a Viewer in an AppContainer, just before a path message ([`SHOW_PATH`],
+/// [`TOGGLE_PATH`], [`SWITCH_PATH`]): the file, already open. Such a Viewer can't open the
+/// user's files by name, so whoever hands it a file opens it and copies the handle into it
+/// first. The data is [`give_file_message`]. Proof of nothing: the sender could already read
+/// the file, and the Viewer only reads through it.
+pub const GIVE_FILE: usize = 0x716c_6766; // "qlgf"
+
+/// The data of a [`GIVE_FILE`] message: `handle|path`, the handle's value in the Viewer.
+pub fn give_file_message(handle: isize, path: &Path) -> String {
+    format!("{handle}|{}", path.to_string_lossy())
+}
+
+/// The handle and path in a [`GIVE_FILE`] message, or None: the handle must look like a real
+/// one (positive, a multiple of 4) and the path like a file to preview.
+pub fn parse_give_file(data: &str) -> Option<(isize, PathBuf)> {
+    let (handle, path) = data.split_once('|')?;
+    let handle: isize = handle.parse().ok()?;
+    let path = crate::helper::intake::preview_path(path)?;
+    (handle > 0 && handle % 4 == 0).then_some((handle, path))
+}
+
+/// A Viewer in an AppContainer -> the Helper: put this text on the clipboard (the Viewer's
+/// Copy text; such a Viewer may not write the clipboard itself). At most
+/// [`crate::documents::select::COPY_CAP`] bytes, as a copy is capped anyway. A sandboxed Viewer
+/// could write the clipboard before, so this lets it do nothing new.
+pub const COPY_TEXT: usize = 0x716c_6374; // "qlct"
+
 /// The data of a [`SAVE_SETTING`] message, or `None` for a change a Viewer never asks for
 /// (the theme is the tray's).
 pub fn save_message(change: &Change) -> Option<String> {
@@ -389,5 +416,21 @@ mod decoder_request_tests {
         for bad in ["1|-1|8|", "1|4|-1|", "1|-2|8|", "1|4|-6|", "1|5|8|", "1|4|10|"] {
             assert_eq!(parse_decoder_request(bad), None, "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod give_file_tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_and_refuses_odd_handles() {
+        let path = Path::new(r"C:\Users\a\photo.jpg");
+        assert_eq!(parse_give_file(&give_file_message(0x1a4, path)), Some((0x1a4, path.to_path_buf())));
+        assert_eq!(parse_give_file(&give_file_message(-1, path)), None);
+        assert_eq!(parse_give_file(&give_file_message(6, path)), None);
+        assert_eq!(parse_give_file("8|relative.txt"), None);
+        assert_eq!(parse_give_file(r"8|\\.\pipe\x"), None);
+        assert_eq!(parse_give_file("8"), None);
     }
 }

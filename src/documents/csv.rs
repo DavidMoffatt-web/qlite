@@ -11,7 +11,7 @@
 //! same as a 1 KB one. Until the end has been seen, the row count is an estimate from the
 //! bytes scanned so far.
 
-use std::{fs::File, path::Path};
+use std::path::Path;
 
 use crate::documents::FileBytes;
 
@@ -64,7 +64,7 @@ struct Cache {
 }
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
+    let file = crate::documents::file_access::open(path).map_err(|e| e.to_string())?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
     // An empty file cannot be mapped on Windows.
     let map = if len == 0 {
@@ -72,7 +72,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     } else {
         // SAFETY: the map is read-only; a file truncated underneath us is the same risk any
         // memory-mapped reader takes, and reads are bounds-checked against the length at open.
-        Some(crate::documents::map_file(&file, ctx).map_err(|e| e.to_string())?)
+        Some(crate::documents::map_file(file.file(), ctx).map_err(|e| e.to_string())?)
     };
     let bytes = map.as_deref().unwrap_or(&[]);
     let start = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) { 3 } else { 0 };

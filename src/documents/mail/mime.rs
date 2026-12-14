@@ -2,7 +2,7 @@
 //! header fields, the body part and where each attachment's encoded bytes lie, and decodes an
 //! attachment only when it is written out.
 
-use std::{fs::File, io, ops::Range, path::Path, rc::Rc};
+use std::{io, ops::Range, path::Path, rc::Rc};
 
 
 use super::{Attachment, Body, Content, Copier, Message, MAX_DEPTH};
@@ -26,11 +26,11 @@ fn slice(buf: &Buf) -> &[u8] {
 }
 
 pub fn read(path: &Path, depth: usize, ctx: &crate::documents::OpenContext) -> Result<Message, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
+    let file = crate::documents::file_access::open(path).map_err(|e| e.to_string())?;
     if file.metadata().map_err(|e| e.to_string())?.len() == 0 {
         return Err("The email file is empty".to_string());
     }
-    let map = crate::documents::map_file(&file, ctx).map_err(|e| e.to_string())?;
+    let map = crate::documents::map_file(file.file(), ctx).map_err(|e| e.to_string())?;
     Ok(parse(Rc::new(map), depth))
 }
 

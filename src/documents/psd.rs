@@ -9,7 +9,6 @@
 //! modes, masks or effects, so it is close to, not exactly, what Photoshop shows.
 
 use std::{
-    fs::File,
     io::{BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
@@ -109,7 +108,7 @@ fn read_exact_at<R: Read + Seek>(r: &mut R, at: u64, buf: &mut [u8]) -> Result<(
 impl Psd {
     /// Reads the header and the lengths of the sections before the picture (a few KB).
     pub fn open(path: &Path) -> Result<Self, String> {
-        let mut r = BufReader::new(File::open(path).map_err(|e| e.to_string())?);
+        let mut r = BufReader::new(crate::documents::file_access::open(path).map_err(|e| e.to_string())?);
         let mut psd = Self::read(&mut r)?;
         psd.path = path.to_path_buf();
         Ok(psd)
@@ -299,7 +298,7 @@ impl Source for Psd {
 
     fn decode(&mut self, max: Size, _bg: Color) -> Result<Bitmap, String> {
         let target = fit_within(self.size(), max);
-        let mut r = BufReader::with_capacity(256 * 1024, File::open(&self.path).map_err(|e| e.to_string())?);
+        let mut r = BufReader::with_capacity(256 * 1024, crate::documents::file_access::open(&self.path).map_err(|e| e.to_string())?);
         self.decode_or_layers(&mut r, target)
     }
 }

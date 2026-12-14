@@ -15,10 +15,7 @@ pub mod hash;
 pub mod msi;
 pub mod pe;
 
-use std::{
-    fs::File,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use super::{
     cards::Cards,
@@ -228,8 +225,8 @@ impl Document for ProgramDocument {
 }
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let file = File::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
-    let map = super::map_file(&file, ctx).map_err(|e| format!("This file can't be read: {e}"))?;
+    let file = crate::documents::file_access::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
+    let map = super::map_file(file.file(), ctx).map_err(|e| format!("This file can't be read: {e}"))?;
     let program = Program::read(&map, path)?;
     drop(map);
     Ok(Box::new(check_in_background(program, path.to_path_buf(), ctx)))
@@ -237,7 +234,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
 
 fn check_in_background(program: Program, path: PathBuf, ctx: &OpenContext) -> ProgramDocument {
     let (hash_on, virustotal, bg) = (ctx.program_hash, ctx.virustotal, ctx.host);
-    let len = std::fs::metadata(&path).map_or(0, |m| m.len());
+    let len = crate::documents::file_access::metadata(&path).map_or(0, |m| m.len());
     let big = len > MAX_CHECK;
     let pending = if big {
         None

@@ -4,6 +4,7 @@ pub mod debug;
 mod admin_update;
 mod admin_watch;
 mod admin_window;
+mod container;
 mod copy_out;
 mod copy_path;
 mod decoder_broker;
@@ -70,8 +71,10 @@ pub fn run(role: Role) {
         instance::remote(remote);
         return;
     }
-    let job = if matches!(role, Role::Viewer(_)) {
+    let job = if let Role::Viewer(args) = &role {
         VIEWER.store(true, Ordering::Relaxed);
+        // Started in an AppContainer: files come as handles from here on.
+        container::viewer_init(&args.file);
         cap_memory(qlite::handover::VIEWER_MEMORY_CAP)
     } else {
         None
@@ -195,7 +198,11 @@ pub fn trace(msg: &str) {
 /// values reach Previews with nothing passed to them. Without %APPDATA% (very unusual) the
 /// defaults apply and nothing is written.
 pub fn load_settings() -> qlite::settings::Loaded {
-    let loaded = qlite::settings::load(qlite::settings::default_path().as_deref(), trust::admin_settings().as_deref());
+    let loaded = match container::active().then(|| std::env::var(qlite::settings::SETTINGS_TEXT_ENV).ok()).flatten() {
+        // A Viewer in an AppContainer can open neither file: the Helper passed their text.
+        Some(text) => qlite::settings::load_text(&text, std::env::var(qlite::settings::ADMIN_TEXT_ENV).ok().as_deref()),
+        None => qlite::settings::load(qlite::settings::default_path().as_deref(), trust::admin_settings().as_deref()),
+    };
     if let Ok(mut locked) = LOCKED.lock() {
         *locked = loaded.locked.clone();
     }

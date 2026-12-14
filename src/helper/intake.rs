@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use super::Event;
 use crate::handover::{
-    parse_copy_out, parse_decoder_request, parse_save, virustotal_url, CopyOutRequest, DecoderRequest, COPY_OUT, LOOK_UP_HASH,
+    parse_copy_out, parse_decoder_request, COPY_TEXT, parse_save, virustotal_url, CopyOutRequest, DecoderRequest, COPY_OUT, LOOK_UP_HASH,
     PINNED, PIN_REFUSED, RELOAD_SETTINGS, RETIRED, SAVE_SETTING, SPAWN_DECODER, UNPINNED,
 };
 
@@ -37,6 +37,8 @@ pub enum Request {
     /// "Copy to..." from an archive's listing. Where it may copy from is still the copy-out
     /// module's check.
     CopyOut(CopyOutRequest),
+    /// Put text on the clipboard for a Viewer that may not (Copy text in an AppContainer).
+    CopyText(String),
     /// Start a photo decoder. Which process the handles may come from is the broker's check.
     SpawnDecoder(DecoderRequest),
 }
@@ -57,6 +59,7 @@ pub fn read(window: Window, tag: usize, data: Option<&str>) -> Option<Request> {
             RELOAD_SETTINGS => Some(Request::ReloadSettings),
             LOOK_UP_HASH => virustotal_url(data?).map(Request::LookUp),
             COPY_OUT => parse_copy_out(data?).map(Request::CopyOut),
+            COPY_TEXT => data.filter(|t| !t.is_empty() && t.len() <= crate::documents::select::COPY_CAP).map(|t| Request::CopyText(t.to_string())),
             _ => None,
         },
     }

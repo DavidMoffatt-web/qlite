@@ -5,7 +5,7 @@
 //! checkpoint every [`MARK_EVERY`] lines, built only as far as the user has scrolled, so
 //! memory stays small and opening costs the same for a 2 KB note and a 2 GB log.
 
-use std::{fs::File, path::Path};
+use std::path::Path;
 
 use crate::documents::FileBytes;
 
@@ -115,10 +115,10 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
 /// Opens `path` as text, coloured and (if minified and small enough) reformatted by its
 /// extension's [`Syntax`].
 pub fn open_text(path: &Path, ctx: &OpenContext) -> Result<TextDocument, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
+    let file = crate::documents::file_access::open(path).map_err(|e| e.to_string())?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
     // Mapping an empty file fails on some platforms; an empty file has nothing to map.
-    let map = if len == 0 { None } else { Some(crate::documents::map_file(&file, ctx).map_err(|e| e.to_string())?) };
+    let map = if len == 0 { None } else { Some(crate::documents::map_file(file.file(), ctx).map_err(|e| e.to_string())?) };
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     Ok(from_bytes(map, &ext))
 }

@@ -16,14 +16,13 @@ mod xlsx_formats;
 
 use std::{
     collections::HashMap,
-    fs::File,
     io::BufReader,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
 };
 
 use calamine::{
-    open_workbook, open_workbook_auto, Cell, Data, DataRef, ExcelDateTime, ExcelDateTimeType, Reader, Xlsb, Xlsx,
+    Cell, Data, DataRef, ExcelDateTime, ExcelDateTimeType, Reader, Xlsb, Xlsx,
 };
 
 use super::grid::{self, Axis, CellStyle, CondLook, GridCell, GridSource, Merge, Run, VAlign};
@@ -257,7 +256,7 @@ pub const MAX_UNPACKED: u64 = 64 << 20;
 /// Refuses a zip-packed workbook with a part that is read whole and unpacks past
 /// [`MAX_UNPACKED`]. Anything else, also a file that isn't a zip, is left for the reader.
 fn check_unpacked(path: &Path) -> Result<(), String> {
-    let Ok(file) = File::open(path) else { return Ok(()) };
+    let Ok(file) = crate::documents::file_access::open(path) else { return Ok(()) };
     let Ok(mut zip) = zip::ZipArchive::new(BufReader::new(file)) else { return Ok(()) };
     let whole = |name: &str| {
         let name = name.to_ascii_lowercase();
@@ -358,7 +357,8 @@ fn load(
     check_unpacked(path)?;
     match kind(path) {
         Kind::Xlsx => {
-            let mut wb: Xlsx<BufReader<File>> = open_workbook(path).map_err(|e: calamine::XlsxError| e.to_string())?;
+            let file = crate::documents::file_access::open(path).map_err(|e| e.to_string())?;
+            let mut wb: Xlsx<_> = Xlsx::new(BufReader::new(file)).map_err(|e: calamine::XlsxError| e.to_string())?;
             let sheets = visible(wb.sheets_metadata());
             let name = pick(&sheets, name)?;
             let formats = xlsx_formats::read(path, &name, max_rows, max_cols, merge_budget);
@@ -399,7 +399,8 @@ fn load(
             Ok((sheets, cells))
         }
         Kind::Xlsb => {
-            let mut wb: Xlsb<BufReader<File>> = open_workbook(path).map_err(|e: calamine::XlsbError| e.to_string())?;
+            let file = crate::documents::file_access::open(path).map_err(|e| e.to_string())?;
+            let mut wb: Xlsb<_> = Xlsb::new(BufReader::new(file)).map_err(|e: calamine::XlsbError| e.to_string())?;
             let sheets = visible(wb.sheets_metadata());
             let name = pick(&sheets, name)?;
             let mut reader = wb.worksheet_cells_reader(&name).map_err(|e| e.to_string())?;
@@ -413,11 +414,11 @@ fn load(
             Ok((sheets, cells))
         }
         Kind::Whole => {
-            let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+            let size = crate::documents::file_access::metadata(path).map_err(|e| e.to_string())?.len();
             if size > MAX_WHOLE_READ {
                 return Err("This workbook is too large to preview".to_string());
             }
-            let mut wb = open_workbook_auto(path).map_err(|e| e.to_string())?;
+            let mut wb = whole_workbook(path)?;
             let sheets = visible(wb.sheets_metadata());
             let name = pick(&sheets, name)?;
             let range = wb.worksheet_range(&name).map_err(|e| e.to_string())?;
@@ -442,12 +443,12 @@ fn whole_cells(range: &calamine::Range<Data>, max_rows: usize, max_cols: usize) 
 /// Every visible sheet of an xls or ods workbook from one read of it, capped: calamine reads
 /// those whole anyway, so a sheet past the first costs no second read.
 fn load_whole_all(path: &Path, max_rows: usize, max_cols: usize) -> Result<Vec<(String, Cells)>, String> {
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    let size = crate::documents::file_access::metadata(path).map_err(|e| e.to_string())?.len();
     if size > MAX_WHOLE_READ {
         return Err("This workbook is too large to preview".to_string());
     }
     check_unpacked(path)?;
-    let mut wb = open_workbook_auto(path).map_err(|e| e.to_string())?;
+    let mut wb = whole_workbook(path)?;
     let meta = wb.sheets_metadata().to_vec();
     let shown: Vec<String> =
         meta.iter().filter(|s| s.visible == calamine::SheetVisible::Visible).map(|s| s.name.clone()).collect();
@@ -702,4 +703,11 @@ impl Document for SheetDocument {
         let pal = theme::palette_for(self.cells.plain());
         grid::view(&mut self.cells, vp, m, &pal)
     }
+}
+
+/// An xls or ods workbook, read whole into memory (calamine reads those whole anyway) through
+/// `file_access`, so a Viewer that can't open files by name reads it too.
+fn whole_workbook(path: &Path) -> Result<calamine::Sheets<std::io::Cursor<Vec<u8>>>, String> {
+    let bytes = crate::documents::file_access::read(path).map_err(|e| e.to_string())?;
+    calamine::open_workbook_auto_from_rs(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())
 }

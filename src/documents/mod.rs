@@ -33,6 +33,7 @@ use std::cell::Cell;
 use crate::settings::Shown;
 
 pub mod archive;
+pub mod file_access;
 pub mod calendar;
 pub mod cards;
 pub mod cert;
@@ -340,13 +341,13 @@ pub fn map_file(file: &std::fs::File, ctx: &OpenContext) -> std::io::Result<File
 /// into the process's own memory and nothing stays open on the file afterwards. For
 /// readers that parse a file once and keep only what they made from it.
 pub fn with_file_bytes<T>(path: &Path, f: impl FnOnce(&[u8]) -> T) -> std::io::Result<T> {
-    let file = std::fs::File::open(path)?;
+    let file = file_access::open(path)?;
     if file.metadata()?.len() == 0 {
         return Ok(f(&[]));
     }
     // SAFETY: the file may change under the map; callers only read it and treat the bytes
     // as untrusted.
-    let map = unsafe { memmap2::Mmap::map(&file) }?;
+    let map = unsafe { memmap2::Mmap::map(file.file()) }?;
     Ok(f(&map))
 }
 
@@ -371,7 +372,7 @@ fn extension(path: &Path) -> String {
 
 /// The format that would preview `path`, if any.
 pub fn format_for(path: &Path) -> Option<&'static Format> {
-    if path.is_dir() {
+    if file_access::is_dir(path) {
         return FORMATS.iter().find(|f| f.folders);
     }
     let ext = extension(path);
@@ -388,14 +389,14 @@ const SNIFF_BYTES: usize = 8 * 1024;
 /// (OneDrive and the like) is not read, since reading it would download it.
 fn sniffs_as_text(path: &Path) -> bool {
     use std::io::Read;
-    let Ok(meta) = std::fs::metadata(path) else { return false };
+    let Ok(meta) = file_access::metadata(path) else { return false };
     if !meta.is_file() || meta.len() == 0 {
         return false;
     }
     if cloud_only(&meta) {
         return false;
     }
-    let Ok(file) = std::fs::File::open(path) else { return false };
+    let Ok(file) = file_access::open(path) else { return false };
     let mut head = Vec::with_capacity(SNIFF_BYTES);
     if file.take(SNIFF_BYTES as u64).read_to_end(&mut head).is_err() {
         return false;
@@ -439,7 +440,7 @@ pub fn looks_like_text(b: &[u8]) -> bool {
 /// The type name settings switch on and off: the format's name, or `other` for files
 /// that would get a File card.
 pub fn type_of(path: &Path) -> &'static str {
-    if path.is_dir() {
+    if file_access::is_dir(path) {
         return "folder";
     }
     format_for(path).map_or("other", |f| f.name)

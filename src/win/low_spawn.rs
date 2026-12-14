@@ -17,12 +17,12 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE},
         Security::{
-            CreateWellKnownSid, DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TokenIntegrityLevel, TokenPrimary,
+            CreateWellKnownSid, SECURITY_CAPABILITIES, DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TokenIntegrityLevel, TokenPrimary,
             WinLowLabelSid, PSID, SID_AND_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
             TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
         },
         System::Threading::{
-            CreateProcessAsUserW, DeleteProcThreadAttributeList, GetCurrentProcess, InitializeProcThreadAttributeList, OpenProcessToken,
+            CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, InitializeProcThreadAttributeList, OpenProcessToken,
             UpdateProcThreadAttribute, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
             LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
         },
@@ -148,47 +148,91 @@ pub fn start(
     if no_window {
         flags |= CREATE_NO_WINDOW;
     }
-    unsafe { create(token, &app, &mut line, &env, flags, std, extra) }
+    unsafe { create(As::Low(token), &app, &mut line, &env, flags, std, extra.as_slice()) }
+}
+
+/// Starts `exe args` in the AppContainer `sid`, with no capabilities: it can't open the
+/// user's files by name, use the network or reach other processes. `inherit` are inheritable
+/// handles of this process the child gets (nothing else is inherited).
+pub fn start_in_container(sid: PSID, exe: &Path, args: &[&OsStr], set: &[(&str, &OsStr)], inherit: &[HANDLE]) -> Result<Started, String> {
+    let mut line = Vec::new();
+    push_arg(&mut line, exe.as_os_str());
+    for a in args {
+        push_arg(&mut line, a);
+    }
+    line.push(0);
+    let env = environment(set);
+    let app: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe { create(As::Container(sid), &app, &mut line, &env, CREATE_UNICODE_ENVIRONMENT, None, inherit) }
+}
+
+/// Who a process is started as.
+enum As {
+    /// This user at low integrity: the token from [`low_token`].
+    Low(HANDLE),
+    /// The AppContainer with this SID.
+    Container(PSID),
 }
 
 unsafe fn create(
-    token: HANDLE,
+    who: As,
     app: &[u16],
     line: &mut [u16],
     env: &[u16],
     mut flags: PROCESS_CREATION_FLAGS,
     std: Option<(HANDLE, HANDLE)>,
-    extra: Option<HANDLE>,
+    extra: &[HANDLE],
 ) -> Result<Started, String> {
     let mut si = STARTUPINFOEXW::default();
     si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-    let mut handles: Vec<HANDLE> = Vec::with_capacity(3);
+    let mut handles: Vec<HANDLE> = Vec::with_capacity(2 + extra.len());
     if let Some((input, output)) = std {
         handles.extend([input, output]);
         si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
         si.StartupInfo.hStdInput = input;
         si.StartupInfo.hStdOutput = output;
     }
-    handles.extend(extra);
-    // The attribute list, only to say which handles the child inherits.
+    handles.extend_from_slice(extra);
+    // The attribute list: which handles the child inherits, and its AppContainer.
     let mut list_buf: Vec<u8> = Vec::new();
     let inherit = !handles.is_empty();
-    if inherit {
+    let mut caps = match who {
+        As::Container(sid) => Some(SECURITY_CAPABILITIES { AppContainerSid: sid, Capabilities: std::ptr::null_mut(), CapabilityCount: 0, Reserved: 0 }),
+        As::Low(_) => None,
+    };
+    let count = u32::from(inherit) + u32::from(caps.is_some());
+    if count > 0 {
         let mut size = 0usize;
-        let _ = InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST(std::ptr::null_mut()), 1, 0, &mut size);
+        let _ = InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST(std::ptr::null_mut()), count, 0, &mut size);
         list_buf = vec![0u8; size];
         let list = LPPROC_THREAD_ATTRIBUTE_LIST(list_buf.as_mut_ptr().cast());
-        InitializeProcThreadAttributeList(list, 1, 0, &mut size).map_err(|e| e.to_string())?;
+        InitializeProcThreadAttributeList(list, count, 0, &mut size).map_err(|e| e.to_string())?;
         const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x0002_0002;
-        if let Err(e) = UpdateProcThreadAttribute(
-            list,
-            0,
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-            Some(handles.as_ptr().cast::<c_void>()),
-            std::mem::size_of_val(handles.as_slice()),
-            None,
-            None,
-        ) {
+        const PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES: usize = 0x0002_0009;
+        let mut set = Ok(());
+        if inherit {
+            set = UpdateProcThreadAttribute(
+                list,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                Some(handles.as_ptr().cast::<c_void>()),
+                std::mem::size_of_val(handles.as_slice()),
+                None,
+                None,
+            );
+        }
+        if let (Ok(()), Some(caps)) = (&set, caps.as_mut()) {
+            set = UpdateProcThreadAttribute(
+                list,
+                0,
+                PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+                Some(std::ptr::from_mut(caps).cast::<c_void>()),
+                std::mem::size_of::<SECURITY_CAPABILITIES>(),
+                None,
+                None,
+            );
+        }
+        if let Err(e) = set {
             DeleteProcThreadAttributeList(list);
             return Err(e.to_string());
         }
@@ -196,19 +240,24 @@ unsafe fn create(
         flags |= EXTENDED_STARTUPINFO_PRESENT;
     }
     let mut pi = PROCESS_INFORMATION::default();
-    let r = CreateProcessAsUserW(
-        token,
-        PCWSTR(app.as_ptr()),
-        PWSTR(line.as_mut_ptr()),
-        None,
-        None,
-        inherit,
-        flags,
-        Some(env.as_ptr().cast()),
-        PCWSTR::null(),
-        &si.StartupInfo,
-        &mut pi,
-    );
+    let env = Some(env.as_ptr().cast::<c_void>());
+    let r = match who {
+        As::Low(token) => CreateProcessAsUserW(
+            token,
+            PCWSTR(app.as_ptr()),
+            PWSTR(line.as_mut_ptr()),
+            None,
+            None,
+            inherit,
+            flags,
+            env,
+            PCWSTR::null(),
+            &si.StartupInfo,
+            &mut pi,
+        ),
+        // The AppContainer comes from the attribute list; the token is this process's own.
+        As::Container(_) => CreateProcessW(PCWSTR(app.as_ptr()), PWSTR(line.as_mut_ptr()), None, None, inherit, flags, env, PCWSTR::null(), &si.StartupInfo, &mut pi),
+    };
     if !list_buf.is_empty() {
         DeleteProcThreadAttributeList(si.lpAttributeList);
     }

@@ -3,7 +3,7 @@
 //! rule between items. Built as [`flow`](super::flow) blocks so wrapping, scrolling and zoom
 //! work as in a Word document.
 
-use std::{fs::File, ops::Deref, ops::Range, path::Path};
+use std::{ops::Deref, ops::Range, path::Path};
 
 use crate::documents::{platform::Platform, FileBytes, Host};
 
@@ -40,9 +40,9 @@ impl Deref for Source {
 
 impl Source {
     pub fn open(path: &Path, what: &str, ctx: &super::OpenContext) -> Result<Source, String> {
-        let file = File::open(path).map_err(|e| format!("This {what} can't be read: {e}"))?;
+        let file = crate::documents::file_access::open(path).map_err(|e| format!("This {what} can't be read: {e}"))?;
         // SAFETY: read-only map; only ever read through slices.
-        let map = crate::documents::map_file(&file, ctx).map_err(|e| format!("This {what} can't be read: {e}"))?;
+        let map = crate::documents::map_file(file.file(), ctx).map_err(|e| format!("This {what} can't be read: {e}"))?;
         let head = &map[..map.len().min(MAX_FILE as usize)];
         Ok(match super::vtext::utf8_source(head) {
             Some(v) => Source::Owned(v),

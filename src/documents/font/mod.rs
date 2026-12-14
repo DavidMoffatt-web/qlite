@@ -12,7 +12,6 @@ pub mod woff;
 
 use std::{
     any::Any,
-    fs::File,
     path::Path,
     sync::{
         atomic::{AtomicU16, Ordering},
@@ -131,12 +130,12 @@ impl PictureSource for Font {
 }
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let file = File::open(path).map_err(|e| format!("This font can't be read: {e}"))?;
+    let file = crate::documents::file_access::open(path).map_err(|e| format!("This font can't be read: {e}"))?;
     let len = file.metadata().map(|m| m.len()).unwrap_or(0);
     if len > MAX_FILE {
         return Err(format!("This font is too big to preview ({} MB)", len / (1024 * 1024)));
     }
-    let map = super::map_file(&file, ctx).map_err(|e| format!("This font can't be read: {e}"))?;
+    let map = super::map_file(file.file(), ctx).map_err(|e| format!("This font can't be read: {e}"))?;
     let mut font = Font::load(&map, ctx.host.platform.load_font, ctx.host.platform.unpack_woff2)?;
     font.file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let pal = theme::palette();

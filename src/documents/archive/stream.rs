@@ -84,7 +84,7 @@ impl Packed {
     /// a whole file (to list a tar, or to size the one file inside) would otherwise bring
     /// every page of the map into the Viewer's working set.
     fn decoder(&self) -> Box<dyn Read + Send> {
-        let from: Box<dyn Read + Send> = match std::fs::File::open(&self.path) {
+        let from: Box<dyn Read + Send> = match crate::documents::file_access::open(&self.path) {
             Ok(f) => Box::new(io::BufReader::with_capacity(64 * 1024, f)),
             Err(_) => Box::new(MapReader::new(Arc::clone(&self.map))),
         };

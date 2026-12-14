@@ -193,13 +193,13 @@ pub fn open(path: &Path, platform: &'static Platform) -> Result<Box<dyn Source>,
 pub fn file_header(path: &Path) -> Vec<u8> {
     use std::io::Read;
     let mut header = Vec::with_capacity(HEADER_BYTES);
-    let _ = std::fs::File::open(path).and_then(|f| f.take(HEADER_BYTES as u64).read_to_end(&mut header));
+    let _ = crate::documents::file_access::open(path).and_then(|f| f.take(HEADER_BYTES as u64).read_to_end(&mut header));
     header
 }
 
 /// The size of file `path`, refused if over `cap` with `too_big` as the reason.
 pub fn checked_len(path: &Path, cap: u64, too_big: &str) -> Result<u64, String> {
-    let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    let len = crate::documents::file_access::metadata(path).map_err(|e| e.to_string())?.len();
     if len > cap {
         return Err(too_big.to_string());
     }

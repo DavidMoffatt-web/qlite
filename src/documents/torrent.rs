@@ -35,7 +35,7 @@ pub const MAX_URLS: usize = 100;
 const DAMAGED: &str = "This isn't a torrent file, or it is damaged";
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let len = std::fs::metadata(path).map_err(|e| format!("This torrent file can't be read: {e}"))?.len();
+    let len = crate::documents::file_access::metadata(path).map_err(|e| format!("This torrent file can't be read: {e}"))?.len();
     if len > MAX_FILE {
         return Err(format!("This torrent file is too large to preview ({})", size_text(len)));
     }

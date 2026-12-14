@@ -86,16 +86,34 @@ fn apply_hook_settings(k: &qlite::settings::HookKeys) {
 fn reload_settings() {
     std::thread::spawn(|| {
         let loaded = super::load_settings();
-        set_sandbox(loaded.settings.sandbox);
+        set_sandbox(loaded.settings.sandbox, loaded.settings.container);
         post(Event::SettingsLoaded(loaded));
     });
 }
 
 /// `[security] sandbox`, as last read: Viewers are then started at low integrity.
 static SANDBOX: AtomicBool = AtomicBool::new(false);
+/// `[security] container` (with the sandbox on), as last read: Viewers for the types that
+/// allow it are started in an AppContainer (`container`).
+static CONTAINER: AtomicBool = AtomicBool::new(false);
 
-fn set_sandbox(on: bool) {
+fn set_sandbox(on: bool, container: bool) {
     SANDBOX.store(on, Ordering::Relaxed);
+    let container = on && container;
+    CONTAINER.store(container, Ordering::Relaxed);
+    super::container::reset();
+    if container {
+        super::container::prepare();
+    }
+}
+
+/// Whether `path` should be shown by a Viewer in the AppContainer.
+fn wants_container(path: &Path) -> bool {
+    CONTAINER.load(Ordering::Relaxed)
+        && super::container::usable()
+        && qlite::documents::file_access::container_ready(path)
+        // A folder without a dot in its name looks like a file without an extension.
+        && !(path.extension().is_none() && path.is_dir())
 }
 
 /// Posts an event to the worker thread. Cheap enough for the hook: a channel send and one
@@ -195,7 +213,7 @@ pub fn run() {
     // Settings are read at start, and again when the settings window saves (a Viewer reads
     // its own on open). The key is needed before the hook goes in.
     let loaded = super::load_settings();
-    set_sandbox(loaded.settings.sandbox);
+    set_sandbox(loaded.settings.sandbox, loaded.settings.container);
     // Older versions left the log folder writable at low integrity; one check once it isn't.
     super::sandbox::restore_folder();
     super::decoder_broker::start();
@@ -211,6 +229,7 @@ pub fn run() {
             rx,
             inbox_event: HANDLE(inbox_event as *mut _),
             ready_event: win_instance::ready_event(),
+            contained: None,
             viewer: None,
         };
         let mut runtime = Runtime::new(ports);
@@ -355,6 +374,8 @@ extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 post(e);
                 true
             }
+            // Copy text from a Viewer in an AppContainer.
+            Some(Request::CopyText(text)) => super::viewer::clipboard(hwnd, &text),
             Some(Request::SpawnDecoder(_)) | None => false,
         };
         return LRESULT(handled as isize);
@@ -414,6 +435,8 @@ struct Win32 {
     ready_event: Option<HANDLE>,
     /// The Viewer last started or handed a file: its process id and a handle to wait on.
     viewer: Option<(u32, HANDLE)>,
+    /// The last Viewer started in the AppContainer, by process id.
+    contained: Option<u32>,
 }
 
 impl Win32 {
@@ -450,6 +473,12 @@ impl Win32 {
             let _ = CloseHandle(h);
         }
         let code = read.then_some(code);
+        if let Some(c) = code.filter(|_| self.contained == Some(pid)) {
+            if super::container::note_exit(c) {
+                let error = format!("{c:#x}");
+                debug::emit(|| DebugEvent::ContainerError { step: "exit", error: &error });
+            }
+        }
         debug::emit(|| DebugEvent::ViewerExit {
             viewer_pid: pid,
             code: code.map(|c| c as i32),
@@ -541,6 +570,24 @@ impl Shell for Win32 {
     }
 }
 
+/// The text of the user's settings file and of the administrator's (if any), for a Viewer in
+/// the AppContainer. None if the user's can't be read, or either is too long for one
+/// environment variable: that Viewer then starts at low integrity and reads them itself.
+fn container_texts(user: Option<&Path>) -> Option<(std::ffi::OsString, Option<std::ffi::OsString>)> {
+    // Windows' limit for one variable is 32,767 characters.
+    const MAX: usize = 30_000;
+    let user = match user {
+        Some(p) => std::fs::read_to_string(p).ok()?,
+        None => String::new(),
+    };
+    let admin = super::trust::admin_settings();
+    let fits = |t: &str| t.encode_utf16().count() <= MAX && !t.contains('\0');
+    if !fits(&user) || admin.as_deref().is_some_and(|a| !fits(a)) {
+        return None;
+    }
+    Some((user.into(), admin.map(Into::into)))
+}
+
 /// Ends the Viewer behind a Preview window that has stopped answering. Its exit code is not
 /// a crash code, so nothing is blamed on the file it was showing.
 fn end_stuck(hwnd: HWND) {
@@ -564,6 +611,20 @@ impl ViewerProcess for Win32 {
     fn hand_over(&mut self, path: &Path) -> Delivery {
         match win_instance::our_viewer_window() {
             Some(hwnd) => {
+                // A Viewer in the AppContainer shows only what may go there, and every other
+                // file goes to one at low integrity: on a mismatch, a fresh Viewer of the
+                // right kind takes the file. Only with the setting on, where both kinds occur.
+                if CONTAINER.load(Ordering::Relaxed) {
+                    if super::container::is_contained_window(hwnd) != wants_container(path) {
+                        win_instance::close(hwnd);
+                        return Delivery::NoViewer;
+                    }
+                    if !super::container::give_file(hwnd, path) {
+                        // The file can't be opened here either: a fresh Viewer says why.
+                        win_instance::close(hwnd);
+                        return Delivery::NoViewer;
+                    }
+                }
                 match win_instance::send_answer(hwnd, SHOW_PATH, Some(path)) {
                     win_instance::Answer::Yes => {}
                     // Going away, or pinned a moment ago: a fresh Viewer takes the file.
@@ -583,8 +644,9 @@ impl ViewerProcess for Win32 {
                 self.watch_window(hwnd);
                 Delivery::Delivered
             }
-            // A Viewer that is still starting holds the mutex before its window exists.
-            None if win_instance::held(VIEWER_MUTEX) => Delivery::Starting,
+            // A Viewer that is still starting holds the mutex before its window exists (one
+            // in the AppContainer, in that container's own namespace).
+            None if win_instance::held(VIEWER_MUTEX) || super::container::held_in_container(VIEWER_MUTEX) => Delivery::Starting,
             None => Delivery::NoViewer,
         }
     }
@@ -605,7 +667,25 @@ impl ViewerProcess for Win32 {
             if let Some((_, (name, value))) = &log {
                 env.push((name, value.as_ref()));
             }
-            let spawned = super::low_spawn::start(&exe, &args, &env, None, log.as_ref().map(|(h, _)| *h), false);
+            let log_handle = log.as_ref().map(|(h, _)| *h);
+            // The settings' text, for a Viewer in the AppContainer, which can't open them.
+            let texts = if wants_container(path) { container_texts(settings.as_deref()) } else { None };
+            let in_container = texts.as_ref().and_then(|(user, admin)| {
+                let mut env = env.clone();
+                env.push((qlite::settings::SETTINGS_TEXT_ENV, user.as_os_str()));
+                if let Some(admin) = admin {
+                    env.push((qlite::settings::ADMIN_TEXT_ENV, admin.as_os_str()));
+                }
+                super::container::start(&exe, &args, &env, path, log_handle, self.ready_event)
+            });
+            let contained = matches!(in_container, Some(Ok(_)));
+            if let Some(Err(e)) = &in_container {
+                debug::emit(|| DebugEvent::ContainerError { step: "start", error: e });
+            }
+            let spawned = match in_container {
+                Some(Ok(child)) => Ok(child),
+                _ => super::low_spawn::start(&exe, &args, &env, None, log_handle, false),
+            };
             if let Some((handle, _)) = log {
                 unsafe {
                     let _ = CloseHandle(handle);
@@ -619,8 +699,13 @@ impl ViewerProcess for Win32 {
                         file: path,
                         failed,
                         spawn_ms: started.elapsed().as_secs_f64() * 1000.0,
+                        container: contained,
                     });
                     super::copy_out::note_shown(pid, path);
+                    if contained {
+                        super::container::note_started();
+                    }
+                    self.contained = contained.then_some(pid);
                     self.watch(pid, child.process);
                     return;
                 }
@@ -641,7 +726,9 @@ impl ViewerProcess for Win32 {
                     file: path,
                     failed,
                     spawn_ms: started.elapsed().as_secs_f64() * 1000.0,
+                    container: false,
                 });
+                self.contained = None;
                 super::copy_out::note_shown(pid, path);
                 // Keep only the process handle (std already closed the thread handle).
                 self.watch(pid, HANDLE(child.into_raw_handle()));

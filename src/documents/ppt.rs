@@ -6,7 +6,7 @@
 //! persist directory, which locates the document and each slide in the "PowerPoint Document"
 //! stream, so text left over from earlier quick saves is never shown.
 
-use std::{collections::HashMap, fs::File, io::Read, path::Path};
+use std::{collections::HashMap, io::Read, path::Path};
 
 use cfb::CompoundFile;
 
@@ -42,9 +42,9 @@ const PERSIST_DIR: u16 = 0x1772;
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let bad = || "This isn't a PowerPoint 97-2003 presentation, or it is damaged".to_string();
-    let file = File::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
+    let file = crate::documents::file_access::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
     let mut cf = CompoundFile::open(file).map_err(|_| bad())?;
-    let read = |cf: &mut CompoundFile<File>, name: &str| -> Option<Vec<u8>> {
+    let read = |cf: &mut CompoundFile<crate::documents::file_access::Opened>, name: &str| -> Option<Vec<u8>> {
         let mut s = cf.open_stream(name).ok()?;
         if s.len() > MAX_STREAM {
             return None;

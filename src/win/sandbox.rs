@@ -118,7 +118,8 @@ pub fn viewer(job: Option<HANDLE>) -> bool {
         // The Viewer writes the clipboard for Copy text and Copy path.
         step("ui_limits", ui_limits(job, false));
         let low = low_integrity();
-        ACTIVE.store(low.is_ok(), Ordering::Relaxed);
+        // An AppContainer is lower still: its token can't be relabelled, and needn't be.
+        ACTIVE.store(low.is_ok() || super::container::active(), Ordering::Relaxed);
         step("low_integrity", low);
     }
     let us = start.elapsed().as_micros() as u64;
