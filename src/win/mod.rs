@@ -137,8 +137,9 @@ pub fn run(role: Role) {
         Role::Viewer(args) => {
             // With the log open and the panic hook set, and before any file is read.
             // Started at low integrity by the Helper: sandboxed whatever the settings say.
-            if settings.sandbox || sandbox::already_low() {
-                sandbox::viewer(job);
+            // Without the low-integrity step the rest protects little: no file is read then.
+            if (settings.sandbox || sandbox::already_low()) && !sandbox::viewer(job) {
+                qlite::documents::refuse_files();
             }
             viewer::run(args, settings)
         }

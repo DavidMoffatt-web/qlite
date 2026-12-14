@@ -16,14 +16,17 @@
 //!   logging off, no other desktops.
 //!
 //! - No child processes, when a Helper is running: the Viewer's photo decoders are started
-//!   by the Helper instead (`decoder_broker`).
+//!   by the Helper instead (`decoder_broker`). A Viewer with no Helper starts its own, so it
+//!   keeps the right to start processes (a gap that was accepted).
+//!
+//! If the low-integrity step fails, the Viewer opens no file (`documents::refuse_files`).
 //!
 //! The Helper starts a sandboxed Viewer at low integrity from the start (`low_spawn`): only
 //! then does the window system treat it as low, so that it can't send messages or keystrokes
 //! to the user's other windows. A Viewer started some other way lowers itself here.
 //!
 //! The photo decoder starts at low integrity, applies the same process rules itself, may not
-//! start processes of its own, and may not read the clipboard.
+//! start processes of its own, and may neither read nor write the clipboard.
 //!
 //! `[security] sandbox = false` in the settings file turns all of it off.
 
@@ -59,6 +62,7 @@ use windows::{
                 SetInformationJobObject, JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
                 JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS,
                 JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
+                JOB_OBJECT_UILIMIT, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
             },
             Threading::{
                 GetCurrentProcess, OpenProcessToken, ProcessChildProcessPolicy, ProcessDynamicCodePolicy,
@@ -83,8 +87,9 @@ type Step = Result<(), String>;
 
 /// Sandboxes this Viewer. `job` is the job the memory cap put it in, if that worked. Call
 /// after the debug log is open and before any file is read. A step that fails is logged and
-/// the rest still apply.
-pub fn viewer(job: Option<HANDLE>) {
+/// the rest still apply. False when the process isn't at low integrity afterwards: the
+/// caller must then open no file at all.
+pub fn viewer(job: Option<HANDLE>) -> bool {
     let start = Instant::now();
     let mut steps = String::new();
     let mut step = |name: &str, r: Step| {
@@ -110,13 +115,15 @@ pub fn viewer(job: Option<HANDLE>) {
         if super::decoder_broker::window().is_some() {
             step("no_child", policy(ProcessChildProcessPolicy, 1));
         }
-        step("ui_limits", ui_limits(job));
+        // The Viewer writes the clipboard for Copy text and Copy path.
+        step("ui_limits", ui_limits(job, false));
         let low = low_integrity();
         ACTIVE.store(low.is_ok(), Ordering::Relaxed);
         step("low_integrity", low);
     }
     let us = start.elapsed().as_micros() as u64;
     super::debug::emit(|| Event::Sandbox { steps: &steps, us });
+    active()
 }
 
 /// The photo decoder's share, if the Viewer that started it is sandboxed. It is already at
@@ -127,7 +134,7 @@ pub fn decoder() {
     }
     unsafe {
         // First, before the memory cap's job: a job a process joins second can't have UI limits.
-        let _ = ui_limits(None);
+        let _ = ui_limits(None, true);
         let _ = policy(ProcessExtensionPointDisablePolicy, 1);
         let _ = policy(ProcessStrictHandleCheckPolicy, 3);
         let _ = policy(ProcessImageLoadPolicy, image_load_flags());
@@ -212,9 +219,10 @@ unsafe fn low_integrity() -> Step {
     r.map_err(|e| e.to_string())
 }
 
-/// The job's window-system limits. Global atoms stay allowed: the mark on a pinned window
-/// (a window property) is one, and the Helper has to see it.
-unsafe fn ui_limits(job: Option<HANDLE>) -> Step {
+/// The job's window-system limits, with no clipboard writing either if `no_clipboard_write`.
+/// Global atoms stay allowed: the mark on a pinned window (a window property) is one, and the
+/// Helper has to see it.
+unsafe fn ui_limits(job: Option<HANDLE>, no_clipboard_write: bool) -> Step {
     let job = match job {
         Some(job) => job,
         // No memory-cap job: one for these limits alone, which processes started from here
@@ -235,7 +243,8 @@ unsafe fn ui_limits(job: Option<HANDLE>) -> Step {
             | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
             | JOB_OBJECT_UILIMIT_EXITWINDOWS
             | JOB_OBJECT_UILIMIT_READCLIPBOARD
-            | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
+            | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
+            | if no_clipboard_write { JOB_OBJECT_UILIMIT_WRITECLIPBOARD } else { JOB_OBJECT_UILIMIT(0) },
     };
     let size = std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32;
     SetInformationJobObject(job, JobObjectBasicUIRestrictions, std::ptr::from_ref(&ui).cast(), size).map_err(|e| e.to_string())
@@ -328,23 +337,35 @@ fn facts(file: &File) -> Option<(bool, u32, bool)> {
 
 /// Whether the open item carries a Low label.
 unsafe fn labelled_low(handle: HANDLE) -> bool {
+    label(handle) == Some(LOW_LEVEL)
+}
+
+/// Whether the open item (opened with READ_CONTROL) is labelled Low or Untrusted, so that a
+/// sandboxed process may change it and what is in it.
+pub fn labelled_low_or_below(handle: HANDLE) -> bool {
+    unsafe { label(handle).is_some_and(|level| level <= LOW_LEVEL) }
+}
+
+/// The open item's integrity label, if it carries one (none means Medium).
+unsafe fn label(handle: HANDLE) -> Option<u32> {
     let mut sacl: *mut ACL = std::ptr::null_mut();
     let mut sd = PSECURITY_DESCRIPTOR::default();
     let got = GetSecurityInfo(handle, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, None, None, None, Some(&mut sacl), Some(&mut sd));
     if got != ERROR_SUCCESS {
-        return false;
+        return None;
     }
     // A label is one ACE: header (type, flags, size), access mask, then the SID
     // S-1-16-<level>, whose one sub-authority is the level.
     const LABEL_ACE: u8 = 0x11;
-    const LOW: u32 = 0x1000;
-    let low = !sacl.is_null() && (*sacl).AceCount >= 1 && (*sacl).AclSize as usize >= 8 + 8 + 12 && {
-        let ace = sacl.cast::<u8>().add(std::mem::size_of::<ACL>());
-        let sid = ace.add(8);
-        *ace == LABEL_ACE && *sid.add(1) == 1 && sid.add(8).cast::<u32>().read_unaligned() == LOW
-    };
+    let level = (!sacl.is_null() && (*sacl).AceCount >= 1 && (*sacl).AclSize as usize >= 8 + 8 + 12)
+        .then(|| {
+            let ace = sacl.cast::<u8>().add(std::mem::size_of::<ACL>());
+            let sid = ace.add(8);
+            (*ace == LABEL_ACE && *sid.add(1) == 1).then(|| sid.add(8).cast::<u32>().read_unaligned())
+        })
+        .flatten();
     let _ = LocalFree(HLOCAL(sd.0));
-    low
+    level
 }
 
 /// Labels the open item Medium, the level everything of the user's has when it carries no

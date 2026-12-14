@@ -8,8 +8,8 @@
 //! that never finishes holds up nobody else. Its lines become [`Event::Pipe`]s for the Helper's
 //! worker. The pipe is created as the first instance of its name, so if QuickLook (or anything
 //! else) holds it already, qlite leaves it to them, logs why once, and tries again every few
-//! seconds, taking it once QuickLook quits. Remote clients are refused, and the pipe's default
-//! security lets only processes running as this user (and administrators) write to it.
+//! seconds, taking it once QuickLook quits. Remote clients are refused, only this user (and
+//! SYSTEM) may open the pipe at all, and a connection still open after a few seconds is ended.
 
 use std::{
     fs::File,
@@ -17,7 +17,7 @@ use std::{
     os::windows::io::FromRawHandle,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        OnceLock,
+        Arc, Mutex, OnceLock,
     },
     time::Duration,
 };
@@ -29,8 +29,16 @@ use windows::{
     core::HSTRING,
     Win32::{
         Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE},
+        Security::{
+            Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
+            PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+        },
         Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND},
-        System::{RemoteDesktop::ProcessIdToSessionId, Threading::GetCurrentProcessId},
+        System::{
+            RemoteDesktop::ProcessIdToSessionId,
+            Threading::{GetCurrentProcessId, GetCurrentThreadId, OpenThread, THREAD_TERMINATE},
+            IO::CancelSynchronousIo,
+        },
         System::Pipes::{
             ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerSessionId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
         },
@@ -163,6 +171,21 @@ fn wait_while_on(total: Duration) -> bool {
     WANTED.load(Ordering::SeqCst)
 }
 
+/// The pipe's security: only this user and SYSTEM may open it, for reading or writing. With
+/// none given, Windows lets every account read it, so another user on a Shared host could hold
+/// connections open. No label, so it stays at medium integrity: sandboxed processes can't
+/// write to it. Made once and kept (as an address) for the process's life.
+fn only_this_user() -> Option<usize> {
+    static SD: OnceLock<Option<usize>> = OnceLock::new();
+    *SD.get_or_init(|| {
+        let sid = trust::user_sid()?;
+        let sddl = HSTRING::from(format!("D:P(A;;GA;;;SY)(A;;GA;;;{sid})"));
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(&sddl, SDDL_REVISION_1, &mut sd, None) }.ok()?;
+        Some(sd.0 as usize)
+    })
+}
+
 /// A new listening instance of the pipe. The first is created as the first instance of its
 /// name, so a pipe someone else made is left to them.
 fn instance(wide: &HSTRING, first: bool) -> Result<HANDLE, windows::core::Error> {
@@ -170,6 +193,12 @@ fn instance(wide: &HSTRING, first: bool) -> Result<HANDLE, windows::core::Error>
     if first {
         mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
     }
+    let sd = only_this_user().ok_or_else(windows::core::Error::from_win32)?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd as *mut _,
+        bInheritHandle: false.into(),
+    };
     let pipe = unsafe {
         CreateNamedPipeW(
             wide,
@@ -179,7 +208,7 @@ fn instance(wide: &HSTRING, first: bool) -> Result<HANDLE, windows::core::Error>
             0,
             4096,
             0,
-            None,
+            Some(&attributes),
         )
     };
     if pipe.is_invalid() || pipe == INVALID_HANDLE_VALUE {
@@ -193,6 +222,10 @@ fn instance(wide: &HSTRING, first: bool) -> Result<HANDLE, windows::core::Error>
 /// and never finishes holds up only itself; past this many, new ones are closed unread.
 static READERS: AtomicUsize = AtomicUsize::new(0);
 const MAX_READERS: usize = 4;
+
+/// How long one connection may take to say everything and close: apps write one short line
+/// and close at once, so a connection still open after this is idle on purpose and is ended.
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Serves connections while the switch is on. A listening instance is always there: the next
 /// one is made before the connected one is handed to its reader.
@@ -255,10 +288,42 @@ fn serve() -> Stop {
 fn read(raw: isize) {
     // Closing the File closes the pipe, which ends the connection.
     let mut file = unsafe { File::from_raw_handle(raw as *mut std::ffi::c_void) };
+    // Set (under the lock) once the read is over, so the timer never cancels anything after.
+    // A synchronous read holds the pipe's handle, so the timer can't disconnect it: it
+    // cancels this thread's blocked read instead.
+    let done = Arc::new(Mutex::new(false));
+    let timer = Arc::clone(&done);
+    let me = unsafe { OpenThread(THREAD_TERMINATE, false, GetCurrentThreadId()) }.ok().map(|h| h.0 as isize);
+    if let Some(thread) = me {
+        std::thread::spawn(move || {
+            std::thread::sleep(READ_TIMEOUT);
+            // Again until the read is over: a cancel that lands between two reads is lost.
+            loop {
+                let done = timer.lock().unwrap_or_else(|e| e.into_inner());
+                if *done {
+                    break;
+                }
+                // The blocked read below fails, and the connection ends.
+                unsafe {
+                    let _ = CancelSynchronousIo(HANDLE(thread as *mut _));
+                }
+                drop(done);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            unsafe {
+                let _ = CloseHandle(HANDLE(thread as *mut _));
+            }
+        });
+    }
     let mut bytes = Vec::new();
     // One byte past the limit tells a flood from a full-sized message.
-    let _ = (&mut file).take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes);
+    let finished = (&mut file).take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes).is_ok();
+    *done.lock().unwrap_or_else(|e| e.into_inner()) = true;
     drop(file);
+    // A connection cut off (or broken) mid-line may hold half a path: nothing in it is used.
+    if !finished {
+        return;
+    }
     if let Some(post) = POST.get() {
         for message in parse_all(&bytes) {
             post(Event::Pipe(message));

@@ -513,10 +513,27 @@ pub fn embeddable(name: &Path) -> Result<&'static Format, String> {
 /// this, in the Viewer, reads the file to decide: [`format_for`] and [`type_of`], which the
 /// Helper asks, go by the name alone.
 pub fn open(path: &Path, ctx: &OpenContext) -> Box<dyn Document> {
+    if REFUSE_FILES.load(std::sync::atomic::Ordering::Relaxed) {
+        return file_card::not_on_disk(path, SANDBOX_FAILED);
+    }
     match format_for(path) {
         Some(f) => hand_off(f, path, ctx).unwrap_or_else(|reason| file_card::open(path, Some(&reason))),
         None => unclaimed(path, ctx),
     }
+}
+
+/// Set once the sandbox was asked for and couldn't be put in place: every file this process
+/// would open gets a card saying so instead, and none is read.
+static REFUSE_FILES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What the card says when [`refuse_files`] is on.
+pub const SANDBOX_FAILED: &str =
+    "Not previewed: qlite's sandbox couldn't start. To preview without it, untick \"Lock each Preview down\" in Settings, Advanced";
+
+/// From now on, [`open`] shows a card instead of opening any file: the sandbox the settings
+/// ask for couldn't be put in place, and a file is never read without it.
+pub fn refuse_files() {
+    REFUSE_FILES.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Opens `path` with `format` if its `[types]` switch is on. Switched off, the file shows as

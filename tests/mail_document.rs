@@ -559,3 +559,37 @@ fn an_inline_heic_photo_gets_its_own_shape_before_it_is_decoded() {
     let gap = y("Below").y - y("Above").bottom();
     assert!((200..260).contains(&gap), "a 200 px tall box between the paragraphs: {gap}");
 }
+
+/// An email whose parts nest thousands of multipart levels deep is read without running the
+/// stack out: levels past the cap are skipped, the shallow text is kept.
+#[test]
+fn deeply_nested_multipart_is_capped() {
+    use std::rc::Rc;
+    let levels = 5000;
+    let mut s = String::from("Subject: deep\r\nContent-Type: multipart/mixed; boundary=\"b0\"\r\n\r\n");
+    s.push_str("--b0\r\nContent-Type: text/plain\r\n\r\nshallow text\r\n");
+    for i in 0..levels {
+        s.push_str(&format!("--b{i}\r\nContent-Type: multipart/mixed; boundary=\"b{}\"\r\n\r\n", i + 1));
+    }
+    for i in (0..=levels).rev() {
+        s.push_str(&format!("--b{i}--\r\n"));
+    }
+    let buf: qlite::documents::mail::mime::Buf = Rc::new(s.into_bytes());
+    let started = std::time::Instant::now();
+    let m = qlite::documents::mail::mime::parse(buf, 0);
+    assert_eq!(m.subject, "deep");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+/// A boundary that another one starts with ("b1" and "b10") splits only at its own lines.
+#[test]
+fn a_boundary_is_not_matched_inside_a_longer_one() {
+    use std::rc::Rc;
+    let s = "Subject: prefix\r\nContent-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n\
+--b1\r\nContent-Type: multipart/alternative; boundary=\"b10\"\r\n\r\n\
+--b10\r\nContent-Type: text/plain\r\n\r\nthe body\r\n--b10--\r\n\
+--b1--\r\n";
+    let buf: qlite::documents::mail::mime::Buf = Rc::new(s.as_bytes().to_vec());
+    let m = qlite::documents::mail::mime::parse(buf, 0);
+    assert!(m.attachments.is_empty(), "{} attachments", m.attachments.len());
+}

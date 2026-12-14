@@ -828,12 +828,20 @@ fn safe_name(name: &str) -> String {
         s.pop();
     }
     let stem = s.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-    let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
-        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
-    if s.is_empty() || s.starts_with(' ') || device {
+    if s.is_empty() || s.starts_with(' ') || is_device(&stem) {
         s.insert(0, '_');
     }
     s
+}
+
+/// Whether `stem` (upper case, before any dot) is a name Windows keeps for a device: CON,
+/// PRN, AUX, NUL, CONIN$, CONOUT$, and COM or LPT with one digit, superscript ¹²³ included.
+fn is_device(stem: &str) -> bool {
+    let numbered = ["COM", "LPT"].iter().any(|p| {
+        let mut rest = stem.strip_prefix(p).unwrap_or("").chars();
+        matches!((rest.next(), rest.next()), (Some('0'..='9' | '¹' | '²' | '³'), None))
+    });
+    numbered || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem)
 }
 
 /// The parts of an entry's path. Archives made on Windows may use backslashes.
@@ -1388,6 +1396,21 @@ fn arrow(f: &mut Frame, cx: i32, cy: i32, s: i32, open: bool, color: Color) {
         for j in -s..=s {
             let w = s - j.abs() + 1;
             f.fill(Rect::new(cx - s / 2, cy + j, w, 1), color);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_name;
+
+    #[test]
+    fn device_names_get_a_prefix() {
+        for name in ["con", "NUL.txt", "CONIN$", "conout$.log", "COM1", "lpt9.zip", "COM¹", "LPT³.txt", "COM0"] {
+            assert!(safe_name(name).starts_with('_'), "{name} -> {}", safe_name(name));
+        }
+        for name in ["CONSOLE", "COM10", "COMa", "LPT", "config.txt", "COM¹x"] {
+            assert_eq!(safe_name(name), name);
         }
     }
 }

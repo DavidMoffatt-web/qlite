@@ -327,7 +327,7 @@ fn final_path(f: &File) -> Option<PathBuf> {
 /// The folder the user picked, opened right after the dialog (a link they picked, such as a
 /// OneDrive folder, is followed: it is their choice) and held, so it stays the folder copied
 /// into; with its real path. Refused inside qlite's own low-integrity folder, which any
-/// sandboxed process may change under the copy.
+/// sandboxed process may change under the copy, and in any folder labelled Low.
 fn hold_destination(picked: &Path) -> Result<Held, String> {
     let dir = OpenOptions::new()
         .read(true)
@@ -339,6 +339,11 @@ fn hold_destination(picked: &Path) -> Result<Held, String> {
     let low = super::low_dir().and_then(|d| std::fs::canonicalize(d).ok());
     if low.is_some_and(|low| path.starts_with(low)) {
         return Err("qlite's own temporary folder can't take copies: pick another folder".to_string());
+    }
+    // Folders made in a Low folder are Low too, so a sandboxed process could swap one for a
+    // link while files are copied into it by name.
+    if super::sandbox::labelled_low_or_below(HANDLE(dir.as_raw_handle())) {
+        return Err(format!("{} is open to sandboxed programs, so it can't take copies: pick another folder", picked.display()));
     }
     Ok(Held { _dir: dir, path })
 }

@@ -6,6 +6,9 @@ use std::{fs::File, io, ops::Range, path::Path, rc::Rc};
 
 
 use super::{Attachment, Body, Content, Copier, Message, MAX_DEPTH};
+
+/// Most multipart/* entities inside one another that are walked; deeper ones are skipped.
+const MAX_MULTIPART_NESTING: usize = 32;
 use crate::documents::{
     codec::{
         charset,
@@ -48,7 +51,7 @@ fn message_at(buf: &Buf, range: Range<usize>, depth: usize) -> Message {
         date: ent.header("date").and_then(parse_date),
         ..Message::default()
     };
-    let mut walk = Walk { buf, depth, html: None, text: None, attachments: Vec::new() };
+    let mut walk = Walk { buf, depth, nesting: 0, html: None, text: None, attachments: Vec::new() };
     walk.entity(&ent);
     m.body = match (walk.html, walk.text) {
         (Some(h), _) => Body::Html(h),
@@ -146,6 +149,8 @@ enum Encoding {
 struct Walk<'a> {
     buf: &'a Buf,
     depth: usize,
+    /// multipart/* entities open around the one being walked.
+    nesting: usize,
     html: Option<String>,
     text: Option<String>,
     attachments: Vec<Attachment>,
@@ -156,6 +161,29 @@ impl Walk<'_> {
         &slice(self.buf)[r.clone()]
     }
 
+    /// A `multipart/<sub>` entity: the parts the walk shows (see [`Walk::entity`]).
+    fn multipart(&mut self, ent: &Entity, sub: &str, boundary: &[u8]) {
+        let parts = split_multipart(self.bytes(&ent.body), ent.body.start, boundary);
+        let parts: Vec<Entity> =
+            parts.into_iter().map(|r| Entity::parse(&slice(self.buf)[r.clone()], r.start)).collect();
+        if sub == "alternative" {
+            // The richest version the walk understands: HTML over plain text; a related
+            // part (HTML with its pictures) counts as HTML.
+            let best = parts.iter().rposition(|p| {
+                let t = p.content_type().0;
+                t == "text/html" || t.starts_with("multipart/")
+            });
+            match best {
+                Some(i) => self.entity(&parts[i]),
+                None => parts.iter().for_each(|p| self.entity(p)),
+            }
+            return;
+        }
+        for p in &parts {
+            self.entity(p);
+        }
+    }
+
     fn entity(&mut self, ent: &Entity) {
         let (ctype, params) = ent.content_type();
         let (disp, dparams) = ent.disposition();
@@ -164,25 +192,14 @@ impl Walk<'_> {
 
         if let Some(sub) = ctype.strip_prefix("multipart/") {
             let Some(boundary) = params.get("boundary") else { return };
-            let parts = split_multipart(self.bytes(&ent.body), ent.body.start, boundary.as_bytes());
-            let parts: Vec<Entity> =
-                parts.into_iter().map(|r| Entity::parse(&slice(self.buf)[r.clone()], r.start)).collect();
-            if sub == "alternative" {
-                // The richest version the walk understands: HTML over plain text; a related
-                // part (HTML with its pictures) counts as HTML.
-                let best = parts.iter().rposition(|p| {
-                    let t = p.content_type().0;
-                    t == "text/html" || t.starts_with("multipart/")
-                });
-                match best {
-                    Some(i) => self.entity(&parts[i]),
-                    None => parts.iter().for_each(|p| self.entity(p)),
-                }
+            // Real mail nests a handful of levels; a file nested thousands deep would run the
+            // stack out (and rescan the same bytes at every level).
+            if self.nesting >= MAX_MULTIPART_NESTING {
                 return;
             }
-            for p in &parts {
-                self.entity(p);
-            }
+            self.nesting += 1;
+            self.multipart(ent, sub, boundary.as_bytes());
+            self.nesting -= 1;
             return;
         }
 
@@ -302,7 +319,11 @@ fn split_multipart(data: &[u8], base: usize, boundary: &[u8]) -> Vec<Range<usize
         let at = pos + p;
         let line_start = at == 0 || data[at - 1] == b'\n';
         let after = at + delim.len();
-        if line_start {
+        // The boundary must end there: "--b1" is no delimiter line for boundary "b1" when the
+        // line reads "--b10".
+        let rest = &data[after..];
+        let ends = rest.starts_with(b"--") || rest.iter().find(|&&b| b != b' ' && b != b'\t').map_or(true, |&b| b == b'\r' || b == b'\n');
+        if line_start && ends {
             let close = data[after..].starts_with(b"--");
             let eol = memchr::memchr(b'\n', &data[after..]).map_or(data.len(), |e| after + e + 1);
             starts.push((at, eol, close));

@@ -385,3 +385,21 @@ fn zooming_a_photo_without_tiles_enlarges_the_fitted_pixels_on_screen_only() {
     doc.view(&vp.scrolled(900, 800), &FixedMeasure);
     assert_eq!(*decodes.borrow(), vec![sz(1200, 800)], "no bigger decode");
 }
+
+/// A drawing's buffer size is worked out without wrapping, and refused past the budget; a
+/// huge box (a damaged pptx picture size) is shrunk to the budget instead.
+#[test]
+fn drawing_sizes_never_wrap() {
+    use qlite::documents::image::{drawing_bytes, within_drawing_budget, MAX_DRAWING_PIXELS};
+    use qlite::documents::Size;
+    assert_eq!(drawing_bytes(100, 50), Some(100 * 50 * 4));
+    assert_eq!(drawing_bytes(32769, 32769), None);
+    assert_eq!(drawing_bytes(i32::MAX, i32::MAX), None);
+    assert_eq!(drawing_bytes(0, 10), None);
+    assert_eq!(drawing_bytes(-5, 10), None);
+    let s = within_drawing_budget(Size { width: 1 << 26, height: 1 << 26 });
+    assert!((s.width as u64 * s.height as u64) <= MAX_DRAWING_PIXELS);
+    assert!(drawing_bytes(s.width, s.height).is_some());
+    let small = Size { width: 800, height: 600 };
+    assert_eq!(within_drawing_budget(small), small);
+}

@@ -3,6 +3,8 @@
 //! makes the two pipes and asks the Helper, which starts `qlite.exe --decode-photo...` at low
 //! integrity on those pipes and gives the Viewer a handle that can only end or wait for it.
 //!
+//! At most `MAX_RUNNING` decoders run at once, for all Viewers together.
+//!
 //! The Helper's end is a message-only window on a thread of its own, so a slow process start
 //! never holds up the keyboard hook.
 
@@ -22,7 +24,7 @@ use qlite::{
 use windows::{
     core::PCWSTR,
     Win32::{
-        Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, HWND, LPARAM, LRESULT, WAIT_TIMEOUT, WPARAM},
         Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE},
         System::{
             DataExchange::COPYDATASTRUCT,
@@ -110,8 +112,34 @@ unsafe fn is_pipe(handle: HANDLE) -> bool {
     GetFileType(handle) == FILE_TYPE_PIPE
 }
 
+/// Most decoders the broker keeps running at once, for all Viewers together. A Viewer uses
+/// one at a time, or two while a document's pictures decode beside its main photo; each
+/// decoder may take up to its own memory cap, so a Viewer taken over can't ask for dozens and
+/// fill a shared host's memory.
+const MAX_RUNNING: usize = 4;
+
+/// The decoders started and maybe still running (process handles as numbers). Only the
+/// broker's thread touches it.
+static RUNNING: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+
+/// Forgets decoders that have exited; whether there is room for one more.
+unsafe fn room_for_one() -> bool {
+    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    running.retain(|&h| {
+        let gone = WaitForSingleObject(HANDLE(h as *mut _), 0) != WAIT_TIMEOUT;
+        if gone {
+            let _ = CloseHandle(HANDLE(h as *mut _));
+        }
+        !gone
+    });
+    running.len() < MAX_RUNNING
+}
+
 /// Starts a decoder on the Viewer's pipe ends; the decoder's handle in the Viewer, or None.
 unsafe fn serve(r: &qlite::handover::DecoderRequest) -> Option<isize> {
+    if !room_for_one() {
+        return None;
+    }
     let viewer = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, false, r.pid).ok()?;
     let out = (|| {
         if !may_take_from(viewer, r.pid) {
@@ -159,7 +187,8 @@ unsafe fn serve(r: &qlite::handover::DecoderRequest) -> Option<isize> {
         if given.is_err() {
             let _ = TerminateProcess(started.process, 1);
         }
-        let _ = CloseHandle(started.process);
+        // Kept until it has exited, to count it (see `room_for_one`).
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(started.process.0 as isize);
         given.ok().map(|()| theirs.0 as isize)
     })();
     let _ = CloseHandle(viewer);

@@ -434,9 +434,30 @@ impl Source for MetafileSource {
 pub fn draw_metafile(bytes: &[u8], max: Size, platform: &Platform) -> Result<Bitmap, String> {
     let natural = metafile_size(bytes).ok_or("This picture is a damaged WMF or EMF")?;
     let big = Size { width: natural.width.max(1) * 64, height: natural.height.max(1) * 64 };
-    let full = fit_within(big, max);
+    let full = within_drawing_budget(fit_within(big, max));
     let (w, h) = (full.width.max(1), full.height.max(1));
     (platform.draw_metafile)(bytes, Size { width: w, height: h }, Rect::new(0, 0, w, h))
+}
+
+/// Most pixels a drawing (WMF or EMF) is drawn into at once: 64 MP, 256 MB. A picture in a
+/// document asks for its box's size, which a damaged or hostile file can make huge.
+pub const MAX_DRAWING_PIXELS: u64 = 64 * 1024 * 1024;
+
+/// Bytes of a `w` x `h` BGRA drawing, or None when either side isn't positive or it is over
+/// [`MAX_DRAWING_PIXELS`]. Worked out in 64 bits, so no size can wrap.
+pub fn drawing_bytes(w: i32, h: i32) -> Option<usize> {
+    let (w, h) = (u64::try_from(w).ok().filter(|&w| w > 0)?, u64::try_from(h).ok().filter(|&h| h > 0)?);
+    let px = w.checked_mul(h).filter(|&px| px <= MAX_DRAWING_PIXELS)?;
+    usize::try_from(px * 4).ok()
+}
+
+/// `size` shrunk, keeping its shape, until it holds at most [`MAX_DRAWING_PIXELS`]: a box
+/// bigger than that gets a smaller drawing, stretched to fit.
+pub fn within_drawing_budget(size: Size) -> Size {
+    let (w, h) = (size.width.max(1) as f64, size.height.max(1) as f64);
+    let scale = (MAX_DRAWING_PIXELS as f64 / (w * h)).sqrt().min(1.0);
+    let px = |v: f64| ((v * scale).floor() as i32).max(1);
+    Size { width: px(w), height: px(h) }
 }
 
 /// The size to decode an image of `native` size to so it fits inside `max`: same aspect ratio,

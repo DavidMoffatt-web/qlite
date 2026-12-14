@@ -221,6 +221,7 @@ pub unsafe fn paint_frame(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT) -> P
                 paint_see_through(hdc, *r, bitmap);
                 st.bitmap_ms += ms(t);
             }
+            Item::Bitmap { bitmap, .. } if !whole(bitmap) => {}
             Item::Bitmap { rect: r, bitmap } => {
                 let bmi = bitmap_info(bitmap.width, bitmap.height);
                 if r.w == bitmap.width && r.h == bitmap.height {
@@ -301,9 +302,15 @@ unsafe fn paint_marks(hdc: HDC, marks: &[Rect]) {
     let _ = DeleteDC(mdc);
 }
 
+/// Whether `bitmap` holds all the pixels its size says (positive sides, worked out without
+/// wrapping): Windows reads that many from it, so a short one is never handed over.
+fn whole(bitmap: &qlite::documents::Bitmap) -> bool {
+    bitmap.width > 0 && bitmap.height > 0 && (bitmap.width as u64 * bitmap.height as u64 * 4) <= bitmap.bgrx.len() as u64
+}
+
 /// A picture with premultiplied alpha, blended over what is already drawn.
 unsafe fn paint_see_through(hdc: HDC, r: Rect, bitmap: &qlite::documents::Bitmap) {
-    if r.w <= 0 || r.h <= 0 || bitmap.bgrx.len() < (bitmap.width * bitmap.height * 4) as usize {
+    if r.w <= 0 || r.h <= 0 || !whole(bitmap) {
         return;
     }
     let mdc = CreateCompatibleDC(hdc);
@@ -313,7 +320,7 @@ unsafe fn paint_see_through(hdc: HDC, r: Rect, bitmap: &qlite::documents::Bitmap
         return;
     };
     if !bits.is_null() {
-        std::ptr::copy_nonoverlapping(bitmap.bgrx.as_ptr(), bits as *mut u8, (bitmap.width * bitmap.height * 4) as usize);
+        std::ptr::copy_nonoverlapping(bitmap.bgrx.as_ptr(), bits as *mut u8, bitmap.width as usize * bitmap.height as usize * 4);
     }
     let old = SelectObject(mdc, bmp);
     let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };

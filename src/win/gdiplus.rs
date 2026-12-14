@@ -269,9 +269,10 @@ unsafe fn draw_line(a: &Api, g: G, path: G, p: &Pen) {
 pub fn draw_metafile(bytes: &[u8], full: Size, src: Rect) -> Result<Bitmap, String> {
     let a = api().ok_or("GDI+ is not available")?;
     let (w, h) = (src.w.max(1), src.h.max(1));
+    let len = qlite::documents::image::drawing_bytes(w, h).ok_or("This WMF or EMF picture is too large to draw")?;
     unsafe {
         let emf = enhanced(bytes).ok_or("This picture is a damaged WMF or EMF")?;
-        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut px = vec![0u8; len];
         let mut target: G = std::ptr::null_mut();
         let mut image: G = std::ptr::null_mut();
         // GDI+ takes the handle and deletes it with the image.
