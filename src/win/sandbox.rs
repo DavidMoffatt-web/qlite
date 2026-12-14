@@ -133,27 +133,29 @@ pub fn decoder() {
 
 /// Whether this process started at low integrity (a Viewer the Helper started sandboxed).
 pub fn already_low() -> bool {
-    unsafe {
-        let mut token = HANDLE::default();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
-            return false;
-        }
-        let mut buf = [0u8; 96];
-        let mut len = 0u32;
-        let got = GetTokenInformation(token, TokenIntegrityLevel, Some(buf.as_mut_ptr().cast()), buf.len() as u32, &mut len);
-        let _ = CloseHandle(token);
-        if got.is_err() {
-            return false;
-        }
-        let label = &*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
-        let sid = label.Label.Sid.0.cast::<u8>();
-        let subs = *sid.add(1) as usize;
-        if subs == 0 {
-            return false;
-        }
-        let level = sid.add(8 + 4 * (subs - 1)).cast::<u32>().read_unaligned();
-        level <= 0x1000
+    unsafe { integrity(GetCurrentProcess()).is_some_and(|level| level <= LOW_LEVEL) }
+}
+
+/// The low integrity level (`S-1-16-4096`): a sandboxed Viewer's or decoder's.
+pub const LOW_LEVEL: u32 = 0x1000;
+
+/// The integrity level of `process` (opened with at least query-limited rights), or None if
+/// it can't be read.
+pub unsafe fn integrity(process: HANDLE) -> Option<u32> {
+    let mut token = HANDLE::default();
+    OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+    let mut buf = [0u8; 96];
+    let mut len = 0u32;
+    let got = GetTokenInformation(token, TokenIntegrityLevel, Some(buf.as_mut_ptr().cast()), buf.len() as u32, &mut len);
+    let _ = CloseHandle(token);
+    got.ok()?;
+    let label = &*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+    let sid = label.Label.Sid.0.cast::<u8>();
+    let subs = *sid.add(1) as usize;
+    if subs == 0 {
+        return None;
     }
+    Some(sid.add(8 + 4 * (subs - 1)).cast::<u32>().read_unaligned())
 }
 
 /// The Helper's share: labels the log folder Low, as a Viewer otherwise does for itself, so

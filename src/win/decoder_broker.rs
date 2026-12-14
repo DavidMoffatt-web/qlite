@@ -22,6 +22,7 @@ use windows::{
     core::{PCWSTR, PWSTR},
     Win32::{
         Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, HWND, LPARAM, LRESULT, WPARAM},
+        Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE},
         System::{
             DataExchange::COPYDATASTRUCT,
             LibraryLoader::GetModuleHandleW,
@@ -90,6 +91,23 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+/// Whether the broker may copy handles out of `process`: a process other than the Helper,
+/// at low integrity, running this same qlite.exe. A sandboxed Viewer sends the request, but
+/// nothing says who sent it, so the process it names is checked instead. Copying handles
+/// only out of low-integrity processes means a request can never take anything from the
+/// Helper, the settings window or another normal-integrity process: what a low process gets
+/// from another low one it could have opened itself.
+unsafe fn may_take_from(process: HANDLE, pid: u32) -> bool {
+    pid != GetCurrentProcessId()
+        && super::sandbox::integrity(process).is_some_and(|level| level <= super::sandbox::LOW_LEVEL)
+        && is_qlite(process)
+}
+
+/// Whether `handle` (now ours) is a pipe: the decoder is given nothing else.
+unsafe fn is_pipe(handle: HANDLE) -> bool {
+    GetFileType(handle) == FILE_TYPE_PIPE
+}
+
 /// Whether process `pid` runs this same qlite.exe: only a Viewer may have decoders started.
 unsafe fn is_qlite(process: HANDLE) -> bool {
     let mut buf = [0u16; 1024];
@@ -106,7 +124,7 @@ unsafe fn is_qlite(process: HANDLE) -> bool {
 unsafe fn serve(r: &qlite::handover::DecoderRequest) -> Option<isize> {
     let viewer = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, false, r.pid).ok()?;
     let out = (|| {
-        if !is_qlite(viewer) {
+        if !may_take_from(viewer, r.pid) {
             return None;
         }
         let me = GetCurrentProcess();
@@ -115,6 +133,11 @@ unsafe fn serve(r: &qlite::handover::DecoderRequest) -> Option<isize> {
         DuplicateHandle(viewer, HANDLE(r.stdin as *mut _), me, &mut input, 0, true, DUPLICATE_SAME_ACCESS).ok()?;
         if DuplicateHandle(viewer, HANDLE(r.stdout as *mut _), me, &mut output, 0, true, DUPLICATE_SAME_ACCESS).is_err() {
             let _ = CloseHandle(input);
+            return None;
+        }
+        if !is_pipe(input) || !is_pipe(output) {
+            let _ = CloseHandle(input);
+            let _ = CloseHandle(output);
             return None;
         }
         let exe = std::env::current_exe().ok();
