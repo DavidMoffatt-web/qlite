@@ -263,7 +263,8 @@ pub fn decoder_request(pid: u32, stdin: isize, stdout: isize, path: Option<&Path
 }
 
 /// The request in a [`SPAWN_DECODER`] message. A sandboxed Viewer sends it, so anything
-/// malformed is refused: a path must be absolute.
+/// malformed is refused: a path must be absolute and the handles real ones. Who may be named
+/// is the broker's check: it copies handles only out of a low-integrity process.
 pub fn parse_decoder_request(data: &str) -> Option<DecoderRequest> {
     let mut parts = data.splitn(4, '|');
     let pid = parts.next()?.parse().ok()?;
@@ -280,7 +281,11 @@ pub fn parse_decoder_request(data: &str) -> Option<DecoderRequest> {
         }
         Some(p)
     };
-    (pid != 0 && stdin != 0 && stdout != 0).then_some(DecoderRequest { pid, stdin, stdout, path })
+    // A handle value names an entry in the Viewer's table: positive, a multiple of 4. The
+    // negative pseudo-handles (-1 "this process", -2 "this thread") would be read in whichever
+    // process the broker opens, so they are refused here as well as by the broker's own checks.
+    let real = |h: isize| h > 0 && h % 4 == 0;
+    (pid != 0 && real(stdin) && real(stdout)).then_some(DecoderRequest { pid, stdin, stdout, path })
 }
 
 /// The data of a [`SAVE_SETTING`] message, or `None` for a change a Viewer never asks for
@@ -373,6 +378,15 @@ mod decoder_request_tests {
     #[test]
     fn refuses_nonsense() {
         for bad in ["", "1|2", "x|2|3|", "0|2|3|", "1|0|3|", "1|2|3|relative\\file.heic", "1|2|3|C:\\a|b"] {
+            assert_eq!(parse_decoder_request(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn refuses_pseudo_and_odd_handles() {
+        // -1 is "this process" and -2 "this thread" in whichever process the broker reads it
+        // from; real handle values are positive multiples of 4.
+        for bad in ["1|-1|8|", "1|4|-1|", "1|-2|8|", "1|4|-6|", "1|5|8|", "1|4|10|"] {
             assert_eq!(parse_decoder_request(bad), None, "{bad}");
         }
     }
