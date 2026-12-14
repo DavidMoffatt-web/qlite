@@ -90,6 +90,10 @@ pub fn run(role: Role) {
             windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         );
     }
+    // The Helper's "Copy to..." process: a folder dialog and a copy, then gone.
+    if let Role::CopyOut(args) = &role {
+        std::process::exit(copy_out::serve(args));
+    }
     // Read once per process: a Viewer keeps this copy (Fill/Fit and theme changes are sent
     // to it), so no hand-over reads the file again. Debug mode is `--debug`, or
     // `[debug] enabled = true` in the file.
@@ -136,7 +140,7 @@ pub fn run(role: Role) {
             viewer::run(args, settings)
         }
         Role::Settings { updated_from } => settings_window::run(updated_from.as_deref()),
-        Role::DecodePhoto(_) | Role::AdminUpdate(_) | Role::AdminWindow | Role::Remote(_) => {}
+        Role::DecodePhoto(_) | Role::AdminUpdate(_) | Role::AdminWindow | Role::Remote(_) | Role::CopyOut(_) => {}
     }
 }
 

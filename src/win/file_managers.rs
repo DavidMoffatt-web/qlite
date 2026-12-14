@@ -51,6 +51,11 @@ pub fn class_of(hwnd: HWND) -> String {
 
 /// The file manager this top-level window belongs to, if it's one that is on.
 pub fn manager(fg: HWND, fg_class: &str) -> Option<FileManager> {
+    // A dialog owned by a Preview is qlite's own "Copy to..." folder dialog: the Preview
+    // stays on its archive, whatever is clicked or selected there.
+    if fg_class == "#32770" && owned_by_preview(fg) {
+        return None;
+    }
     let on = switches();
     if on.any_copy_path() {
         if let Some(m) = by_process(fg, on) {
@@ -58,6 +63,12 @@ pub fn manager(fg: HWND, fg_class: &str) -> Option<FileManager> {
         }
     }
     by_class(fg_class, on)
+}
+
+/// Whether `dialog`'s owner window is a Preview (a window of the Viewer's class).
+fn owned_by_preview(dialog: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_OWNER};
+    unsafe { GetWindow(dialog, GW_OWNER) }.is_ok_and(|owner| !owner.0.is_null() && class_of(owner) == qlite::handover::VIEWER_WINDOW_CLASS)
 }
 
 fn by_process(hwnd: HWND, on: Switches) -> Option<FileManager> {
