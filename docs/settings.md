@@ -27,7 +27,7 @@ A new file lists every setting with a comment saying what it does. The main sect
 | `[keys]` | `preview`: the key that opens and closes a preview. |
 | `[apps]` | [Other file managers](file-managers.md) (experimental). |
 | `[security]` | `sandbox`: the preview lock-down. See [Security and privacy](security-and-privacy.md). |
-| `[updates]` | `check`: the update check when the settings window opens. |
+| `[updates]` | `check`: the update check when the settings window opens. `channel`: which builds it offers: `"stable"` (releases, the default), `"beta"` (beta builds too) or `"test"` (test builds too). See [Beta and test builds](security-and-privacy.md#beta-and-test-builds). |
 | `[window]` | Where the preview was last left. Delete these lines to have it open beside Explorer again. |
 
 On a shared host an administrator can set any of these for everyone, or lock whole sections; see

@@ -20,7 +20,7 @@ use std::{
 };
 
 use qlite::update::run::{self, FrontEnd, Progress, ReleaseSource};
-use qlite::update::{self, Files, Version};
+use qlite::update::{self, Channel, Files, Version};
 use windows::{
     core::{w, PCSTR, PCWSTR, PWSTR},
     Win32::{
@@ -101,9 +101,9 @@ fn post<T>(hwnd: isize, msg: u32, value: T) {
 
 /// Asks GitHub for the newest version on a thread of its own; `msg` arrives at `hwnd` carrying
 /// a `Box<Result<Version, String>>`.
-pub fn spawn_check(hwnd: HWND, msg: u32) {
+pub fn spawn_check(hwnd: HWND, msg: u32, channel: Channel) {
     let hwnd = hwnd.0 as isize;
-    std::thread::spawn(move || post(hwnd, msg, latest_version()));
+    std::thread::spawn(move || post(hwnd, msg, latest_version(channel)));
 }
 
 /// Installs `version` on a thread of its own. `status` messages carry a `Box<String>` of what
@@ -270,20 +270,30 @@ unsafe fn get(api: &Api, session: &Handle, url: &str, cap: usize, deadline: Inst
     Ok(Reply { status, location, body })
 }
 
-/// The newest published version: the tag in the redirect `releases/latest` answers with. One
-/// plain request; the redirect is not followed and no page or API is read. A newer release
-/// whose zip or `SHA256SUMS.txt` isn't attached yet counts as not there: the running version
-/// is the latest until it is (two more requests, again without following the redirects).
-pub fn latest_version() -> Result<Version, String> {
+/// The newest published version `channel` takes. Stable: the tag in the redirect
+/// `releases/latest` answers with, one plain request, the redirect not followed and no page or
+/// API read. Beta and Test: the newest fitting release in the releases feed, one plain request
+/// for a small page (`releases/latest` skips pre-releases). A newer release whose zip or
+/// `SHA256SUMS.txt` isn't attached yet counts as not there: the running version is the latest
+/// until it is (two more requests, again without following the redirects).
+pub fn latest_version(channel: Channel) -> Result<Version, String> {
     let api = api()?;
     unsafe {
         let session = session(api)?;
         let deadline = Instant::now() + Duration::from_secs(30);
-        let reply = get(api, &session, update::LATEST_URL, 0, deadline)?;
-        if !(300..400).contains(&reply.status) {
-            return Err(format!("GitHub answered {} where a redirect was expected", reply.status));
-        }
-        let latest = reply.location.as_deref().and_then(update::tag_from_location).ok_or_else(|| "GitHub names no release yet".to_string())?;
+        let latest = if channel == Channel::Stable {
+            let reply = get(api, &session, update::LATEST_URL, 0, deadline)?;
+            if !(300..400).contains(&reply.status) {
+                return Err(format!("GitHub answered {} where a redirect was expected", reply.status));
+            }
+            reply.location.as_deref().and_then(update::tag_from_location).ok_or_else(|| "GitHub names no release yet".to_string())?
+        } else {
+            let reply = get(api, &session, update::FEED_URL, update::MAX_FEED, deadline)?;
+            if reply.status != 200 {
+                return Err(format!("GitHub answered {} for the releases feed", reply.status));
+            }
+            update::newest_in_feed(&String::from_utf8_lossy(&reply.body), channel).ok_or_else(|| "GitHub lists no release yet".to_string())?
+        };
         if !update::is_newer(latest) {
             return Ok(latest);
         }
@@ -325,6 +335,8 @@ fn download(api: &Api, session: &Handle, url: &str, cap: usize) -> Result<Vec<u8
 /// GitHub's releases: the latest one, or `known`, the version the About tab's check found.
 pub struct GitHub {
     pub known: Option<Version>,
+    /// Which builds "the latest" means.
+    pub channel: Channel,
 }
 
 impl ReleaseSource for GitHub {
@@ -341,7 +353,7 @@ impl ReleaseSource for GitHub {
             return Ok(v);
         }
         progress(Progress::AskingLatest);
-        let v = latest_version()?;
+        let v = latest_version(self.channel)?;
         progress(Progress::Latest(v));
         Ok(v)
     }
@@ -381,7 +393,7 @@ fn install(version: Version, debug: bool, status: &dyn Fn(&str)) -> Outcome {
     // update ever makes one.
     let _clean = Hold(instance::claim(qlite::update_cleanup::INTENT).0);
     let old_helper = helper_pid();
-    let outcome = run::install(&exe, &mut GitHub { known: Some(version) }, &mut Window(status));
+    let outcome = run::install(&exe, &mut GitHub { known: Some(version), channel: Channel::Stable }, &mut Window(status));
     match outcome {
         // What it left alone (a LICENSE.txt that isn't qlite's) is no failure.
         run::Outcome::Installed { .. } => {}

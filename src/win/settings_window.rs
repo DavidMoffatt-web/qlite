@@ -19,7 +19,7 @@ use qlite::handover::RELOAD_SETTINGS;
 use qlite::helper::{startup_command, Modifiers, ISSUES_URL};
 use qlite::hotkey::Hotkey;
 use qlite::settings::{Settings, SWITCHES};
-use qlite::update::{self as upd, Version};
+use qlite::update::{self as upd, Channel, Version};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -83,6 +83,8 @@ const ID_UPDATENOW: i32 = 272;
 const ID_NOTES: i32 = 273;
 const ID_LICENCES: i32 = 274;
 const ID_FOREVERYONE: i32 = 275;
+const ID_CHANNEL: i32 = 276;
+const ID_FEEDBACK: i32 = 277;
 // Notes the window rewrites. Ids of their own, apart from every range above (the key box's
 // note once shared 210 with the Pictures box, so Pictures read as unticked).
 const ID_KEYNOTE: i32 = 900;
@@ -110,6 +112,10 @@ const WM_UPDATE_STATUS: u32 = WM_APP + 2;
 const WM_UPDATED: u32 = WM_APP + 3;
 
 /// What each `[types]` name is called here, in the order shown (two columns, across).
+/// The update channels, in the order the About tab's list shows them.
+const CHANNEL_LABELS: [(Channel, &str); 3] =
+    [(Channel::Stable, "Stable releases"), (Channel::Beta, "Beta builds too"), (Channel::Test, "Test builds too (newest, least tried)")];
+
 const VIEW_LABELS: [(&str, &str); 4] = [("pdf", "PDFs"), ("pptx", "PowerPoint"), ("tiff", "TIFF scans, faxes"), ("image", "Pictures")];
 
 /// The opt-in file managers, in the order their checkboxes (from [`ID_APP`]) are listed.
@@ -531,16 +537,26 @@ unsafe fn build(hinst: HINSTANCE) {
     note(advanced, -1, "The link opens VirusTotal's page in your browser. qlite sends nothing itself.", (58, 378, 392, 34));
 
     // About.
-    group(about, "Updates", (8, 6, 452, 210));
+    group(about, "Updates", (8, 6, 452, 240));
     label(about, &format!("Installed version: {}", upd::CURRENT), (22, 34, 420, 20));
     note(about, ID_UPDSTATUS, "", (22, 58, 424, 54));
     button(about, ID_CHECKNOW, "Check now", (22, 118, 110, 28));
     button(about, ID_UPDATENOW, "Update now", (142, 118, 120, 28));
     note(about, ID_UPDNOTE, "Open previews will close.", (22, 152, 424, 20));
     check(about, ID_UPDCHECK, "Check for updates when Settings opens", (22, 180, 420, 22));
-    group(about, "More", (8, 224, 452, 128));
-    button(about, ID_NOTES, "Release notes", (22, 250, 130, 28));
-    button(about, ID_LICENCES, "Licences", (162, 250, 130, 28));
+    label(about, "Get:", (22, 211, 40, 20));
+    let channel = add(about, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_CHANNEL, (66, 207, 280, 200), Ink::Normal);
+    for (_, name) in CHANNEL_LABELS {
+        let t = wide(name);
+        SendMessageW(channel, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
+    }
+    group(about, "More", (8, 254, 452, 128));
+    button(about, ID_NOTES, "Release notes", (22, 280, 130, 28));
+    button(about, ID_LICENCES, "Licences", (162, 280, 130, 28));
+    // Beta and test builds ask for word on how they do.
+    if Version::current().is_some_and(Version::is_pre) {
+        button(about, ID_FEEDBACK, "Send feedback", (302, 280, 144, 28));
+    }
     // An administrator on a shared copy: in Update now's place (Check now's too, when checks
     // are off), since a user's own update can't change a shared folder.
     let (managed, everyone) = with(|s| (s.about.managed, s.about.for_everyone)).unwrap_or_default();
@@ -555,7 +571,7 @@ unsafe fn build(hinst: HINSTANCE) {
         about,
         ID_NETNOTE,
         "The only time qlite uses the network is the check above: a plain request to github.com when Settings opens, or when you press Check now. Untick it to switch that off.",
-        (22, 286, 424, 58),
+        (22, 316, 424, 58),
     );
 
     for page in 0..4 {
@@ -648,6 +664,7 @@ fn setting_controls() -> Vec<(i32, usize, &'static str, &'static str)> {
         (ID_VIRUSTOTAL, 3, "program", "virustotal"),
         (ID_DEBUG, 3, "debug", "enabled"),
         (ID_UPDCHECK, 4, "updates", "check"),
+        (ID_CHANNEL, 4, "updates", "channel"),
     ]);
     all
 }
@@ -709,6 +726,10 @@ fn fill() {
     set_check(ID_VIRUSTOTAL, saved.virustotal);
     set_check(ID_DEBUG, debug);
     set_check(ID_UPDCHECK, saved.update_check);
+    let sel = CHANNEL_LABELS.iter().position(|(c, _)| *c == saved.update_channel).unwrap_or(0);
+    unsafe {
+        SendMessageW(item(ID_CHANNEL), CB_SETCURSEL, WPARAM(sel), LPARAM(0));
+    }
     let _ = window;
     refresh();
     apply_locks();
@@ -807,6 +828,7 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
     s.program_hash = checked(ID_HASH);
     s.virustotal = checked(ID_VIRUSTOTAL);
     s.update_check = checked(ID_UPDCHECK);
+    s.update_channel = shown_channel();
     Ok((s, checked(ID_STARTUP)))
 }
 
@@ -999,6 +1021,14 @@ fn command(hwnd: HWND, id: i32, code: u32) {
             update::open_url(&url);
         }
         ID_LICENCES => update::open_url(upd::LICENCES_URL),
+        ID_FEEDBACK => update::open_url(&upd::feedback_url()),
+        // A new channel asks again at once, so the line says what that channel offers.
+        ID_CHANNEL if code == CBN_SELCHANGE => {
+            changed();
+            if !with(|s| s.loading || s.about.busy != Busy::Idle || s.about.packaged).unwrap_or(true) {
+                about_check();
+            }
+        }
         // The update window takes over: this window belongs to the version it replaces, so it
         // closes (unless it holds changes not yet applied) rather than go on showing it.
         ID_FOREVERYONE => {
@@ -1093,7 +1123,7 @@ fn about_refresh() {
     let Some((latest, busy, packaged, cant, managed)) = with(|s| (s.about.latest, s.about.busy, s.about.packaged, s.about.cant_update, s.about.managed)) else { return };
     let everyone = with(|s| s.about.for_everyone).unwrap_or(false);
     if managed {
-        for id in [ID_CHECKNOW, ID_UPDATENOW, ID_UPDNOTE, ID_UPDCHECK] {
+        for id in [ID_CHECKNOW, ID_UPDATENOW, ID_UPDNOTE, ID_UPDCHECK, ID_CHANNEL] {
             show(id, false);
         }
         return;
@@ -1101,7 +1131,7 @@ fn about_refresh() {
     // A user's own update can't change a shared copy: the administrator's button stands in.
     let available = latest.is_some_and(upd::is_newer) && !cant && !everyone;
     let idle = busy == Busy::Idle;
-    for id in [ID_CHECKNOW, ID_UPDCHECK] {
+    for id in [ID_CHECKNOW, ID_UPDCHECK, ID_CHANNEL] {
         show(id, !packaged);
     }
     show(ID_UPDATENOW, !packaged && available);
@@ -1111,6 +1141,13 @@ fn about_refresh() {
     enable(ID_CHECKNOW, idle);
     enable(ID_UPDATENOW, idle && !pending);
     enable(ID_UPDCHECK, busy != Busy::Updating);
+    enable(ID_CHANNEL, busy != Busy::Updating);
+}
+
+/// The channel the About tab's list shows (saved or not): what Check now asks about.
+fn shown_channel() -> Channel {
+    let sel = unsafe { SendMessageW(item(ID_CHANNEL), CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 };
+    usize::try_from(sel).ok().and_then(|i| CHANNEL_LABELS.get(i)).map_or(Channel::Stable, |(c, _)| *c)
 }
 
 /// Sets the About tab up when the window opens, checking at once if the setting says to.
@@ -1162,7 +1199,7 @@ fn about_check() {
     };
     about_status("Checking for updates...", false);
     about_refresh();
-    update::spawn_check(main, WM_CHECKED);
+    update::spawn_check(main, WM_CHECKED, shown_channel());
 }
 
 fn about_checked(result: Result<Version, String>) {

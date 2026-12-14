@@ -465,6 +465,7 @@ fn every_setting_round_trips_through_its_edit() {
     s.debug = true;
     s.sandbox = false;
     s.update_check = false;
+    s.update_channel = qlite::update::Channel::Test;
     s.window = Some(LEFT);
     let all = edits(&Settings::default(), &s);
     assert_eq!(all.len(), known_keys().len() + 4, "one edit per setting, four for the placement");
@@ -730,4 +731,18 @@ fn the_volume_is_remembered_and_a_bad_one_falls_back_to_full() {
 
 fn save_volume_text(text: &str, v: u8) -> String {
     Change::Volume(v).apply(text)
+}
+
+#[test]
+fn the_update_channel_is_stable_unless_the_file_names_another() {
+    use qlite::update::Channel;
+    assert_eq!(Settings::parse(DEFAULT_FILE).settings.update_channel, Channel::Stable);
+    let beta = DEFAULT_FILE.replace("channel = \"stable\"", "channel = \"beta\"");
+    assert_ne!(beta, DEFAULT_FILE, "no `channel = \"stable\"` line in DEFAULT_FILE");
+    let loaded = Settings::parse(&beta);
+    assert_eq!(loaded.settings.update_channel, Channel::Beta);
+    assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+    let bad = Settings::parse(&DEFAULT_FILE.replace("channel = \"stable\"", "channel = \"nightly\""));
+    assert_eq!(bad.settings.update_channel, Channel::Stable);
+    assert!(bad.problems.iter().any(|p| p.contains("channel")), "{:?}", bad.problems);
 }

@@ -11,6 +11,7 @@ The copy from GitHub asks github.com for the newest release number when its sett
 opens. That is one plain request that sends nothing about you or your files (GitHub sees what
 any web request shows, such as your IP address, under
 [GitHub's own privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)).
+If you choose to get beta or test builds, the request reads GitHub's releases feed instead.
 If you press **Update now**, it downloads the release from github.com. You can switch the check
 off on the settings window's About tab, or an administrator can switch it off for everyone.
 

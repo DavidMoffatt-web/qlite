@@ -289,6 +289,10 @@ sandbox = true
 # Look for a newer qlite when the settings window opens: one plain request to github.com,
 # the only time qlite uses the network. false turns it off (Check now still works).
 check = true
+# Which builds the check offers: "stable" (releases), "beta" (beta builds too) or "test"
+# (test builds too: the newest work, least tried). Going back to "stable" keeps the build
+# you have until a release is newer.
+channel = "stable"
 
 [window]
 # Where the Preview was last left, in screen pixels. qlite writes these when a Preview
@@ -337,6 +341,8 @@ pub struct Settings {
     pub space_to_app: bool,
     /// Whether the settings window looks for a newer version when it opens.
     pub update_check: bool,
+    /// Which builds the update check offers.
+    pub update_channel: crate::update::Channel,
 }
 
 impl Default for Settings {
@@ -358,6 +364,7 @@ impl Default for Settings {
             apps: Switches::default(),
             space_to_app: false,
             update_check: true,
+            update_channel: crate::update::Channel::Stable,
         }
     }
 }
@@ -671,6 +678,15 @@ const FIELDS: &[Field] = &[
     flag!("debug", "enabled", debug),
     flag!("security", "sandbox", sandbox),
     flag!("updates", "check", update_check),
+    Field {
+        section: "updates",
+        keys: Keys::One("channel"),
+        write: |s, _| quoted(s.update_channel.name()),
+        read: |s, _, v| {
+            s.update_channel = crate::update::Channel::from_name(v.trim_matches('"')).ok_or_else(|| "should be \"stable\", \"beta\" or \"test\"".to_string())?;
+            Ok(())
+        },
+    },
 ];
 
 /// The row for `section.key`, if qlite knows that setting.

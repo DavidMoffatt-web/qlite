@@ -9,6 +9,13 @@
 # - A version tag (v0.1.1, v0.2.0, ...) pushed to DavidMoffatt-web/qlite also attaches the zip
 #   and a SHA256SUMS.txt for it to its GitHub release, creating a draft release if there is none
 #   yet. The settings window's Update now checks the zip against that file.
+# - A push to the test or beta branch of DavidMoffatt-web/qlite builds a pre-release and
+#   publishes it with its zip and SHA256SUMS.txt: vX.Y.Z-test.N or vX.Y.Z-beta.N, where X.Y.Z
+#   is Cargo.toml's version if no release has it yet, else the patch after the newest release,
+#   and N is this workflow's run number (unique and always growing). The About tab's Beta and
+#   Test channels offer them. Only the newest three test pre-releases are kept (their tags
+#   stay, so a number is never reused); beta pre-releases are kept. Work flows test -> beta ->
+#   main, each moved on by fast-forward, and a release is still a tag made by hand.
 #
 # Runs only in public repos (GitHub-hosted runners are free there). No build cache is used, so
 # every zip is built from the checked-out source alone, with a pinned Rust toolchain. Builds are
@@ -20,10 +27,10 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, beta, test]
     tags: ["v*"]
   pull_request:
-    branches: [main]
+    branches: [main, beta, test]
   workflow_dispatch:
 
 permissions:
@@ -39,10 +46,32 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       name: ${{ steps.package.outputs.name }}
+      pre: ${{ steps.package.outputs.pre }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+
+      # Test and beta pushes: the pre-release's version goes into Cargo.toml and Cargo.lock
+      # before the build, so the exe reports it. Release tags are read anonymously (public repo).
+      - name: Work out the pre-release version
+        if: github.ref == 'refs/heads/test' || github.ref == 'refs/heads/beta'
+        run: |
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          newest="$(git ls-remote --tags --refs "https://github.com/$GITHUB_REPOSITORY.git" 'v*' \
+            | sed -n 's|.*refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$|\1|p' | sort -V | tail -n1)"
+          if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$ver" "$newest" | sort -V | tail -n1)" = "$newest" ]; then
+            IFS=. read -r major minor patch <<< "$newest"
+            ver="$major.$minor.$((patch + 1))"
+          fi
+          pre="$ver-$GITHUB_REF_NAME.$GITHUB_RUN_NUMBER"
+          echo "newest release: ${newest:-none}; this build: $pre"
+          sed -i "0,/^version = \".*\"/s//version = \"$pre\"/" Cargo.toml
+          # The lock file's own entry for qlite, so the --locked build accepts the change.
+          awk -v pre="$pre" '/^name = "qlite"$/ { print; getline; sub(/".*"/, "\"" pre "\"") } { print }' Cargo.lock > Cargo.lock.new
+          mv Cargo.lock.new Cargo.lock
+          grep -A1 '^name = "qlite"$' Cargo.lock
+          echo "PRE_VERSION=$pre" >> "$GITHUB_ENV"
 
       - name: Check the tag matches Cargo.toml
         if: startsWith(github.ref, 'refs/tags/v')
@@ -83,6 +112,8 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             name="qlite-${GITHUB_REF_NAME#v}"
+          elif [ -n "${PRE_VERSION:-}" ]; then
+            name="qlite-$PRE_VERSION"
           else
             name="qlite-${GITHUB_SHA::7}"
           fi
@@ -92,6 +123,7 @@ jobs:
           (cd "$name" && sha256sum qlite.exe pdfium.dll)
           zip -r "$name-win-x64.zip" "$name"
           echo "name=$name-win-x64" >> "$GITHUB_OUTPUT"
+          echo "pre=${PRE_VERSION:-}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -103,6 +135,8 @@ jobs:
   # in Partner Center. The Store signs it itself, so no certificate is involved.
   msix:
     needs: build
+    # The Store only gets releases.
+    if: github.ref != 'refs/heads/test' && github.ref != 'refs/heads/beta'
     runs-on: windows-2025
     outputs:
       name: ${{ steps.pack.outputs.name }}
@@ -213,3 +247,48 @@ jobs:
             gh release create "$GITHUB_REF_NAME" "$ZIP" SHA256SUMS.txt --draft --verify-tag \
               --title "qlite $GITHUB_REF_NAME" --generate-notes
           fi
+
+  # Test and beta pushes: publishes the pre-release built above for the About tab's channels.
+  # Made as a draft, given its files, then published, so it is never listed without them.
+  # A release made with this token starts no workflow run of its own, so its tag isn't built
+  # twice.
+  prerelease:
+    needs: build
+    if: >-
+      (github.ref == 'refs/heads/test' || github.ref == 'refs/heads/beta') &&
+      github.repository == 'DavidMoffatt-web/qlite' && needs.build.outputs.pre != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.build.outputs.name }}
+
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ZIP: ${{ needs.build.outputs.name }}.zip
+          TAG: v${{ needs.build.outputs.pre }}
+        run: |
+          sha256sum "$ZIP" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create "$TAG" "$ZIP" SHA256SUMS.txt --draft --prerelease --target "$GITHUB_SHA" \
+            --title "qlite $TAG" --generate-notes
+          gh release edit "$TAG" --draft=false
+
+      # The newest three test pre-releases stay; older ones go (their tags stay).
+      - name: Remove older test pre-releases
+        if: github.ref == 'refs/heads/test'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release list --limit 100 --json tagName,isPrerelease,createdAt \
+            --jq '[.[] | select(.isPrerelease and (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-test\\.[0-9]+$")))]
+                  | sort_by(.createdAt) | reverse | .[3:][] | .tagName' |
+          while read -r tag; do
+            echo "removing pre-release $tag"
+            gh release delete "$tag" --yes
+          done

@@ -76,6 +76,10 @@ autoplay = false     # video decodes on the shared CPU, so it waits for a click
 
 With `check = false`, the About tab says "Updates are managed by your administrator."
 
+Updates come from stable releases. To have the shared copy take beta or test builds (on a test
+host, say), set `channel = "beta"` or `"test"` under `[updates]`: **Update from GitHub** and
+`--admin-update` then install the newest build of that channel.
+
 ### Locking whole sections
 
 To take a whole section out of users' hands, list it under `[admin]`:

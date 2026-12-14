@@ -11,7 +11,9 @@ fn resource_script() -> String {
     let ver = env::var("CARGO_PKG_VERSION").unwrap();
     let mut nums: Vec<u16> = ver
         .split(|c: char| !c.is_ascii_digit())
-        .take(3)
+        .filter(|p| !p.is_empty())
+        // 0.2.1 is 0.2.1.0; a pre-release 0.2.1-test.7 is 0.2.1.7.
+        .take(4)
         .map(|p| p.parse().unwrap_or(0))
         .collect();
     nums.resize(4, 0);

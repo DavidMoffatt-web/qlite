@@ -1,5 +1,6 @@
 //! Updating qlite from its GitHub releases: the platform-free half. Reading the newest tag from
-//! the redirect `releases/latest` answers with, comparing versions, checking a download against
+//! the redirect `releases/latest` answers with (or, for the Beta and Test channels, the newest
+//! fitting pre-release from the releases feed), comparing versions, checking a download against
 //! `SHA256SUMS.txt`, picking the four files out of the release zip, and swapping them into
 //! qlite's folder (and back, for an administrator's rollback). The network and the window are
 //! in `src/win/update.rs`, the administrator's `--admin-update` in `src/win/admin_update.rs`,
@@ -14,6 +15,14 @@ pub mod run;
 
 /// Where `releases/latest` redirects to the newest published release.
 pub const LATEST_URL: &str = "https://github.com/DavidMoffatt-web/qlite/releases/latest";
+/// The releases feed: the newest releases, pre-releases included (unlike `releases/latest`),
+/// newest first. A plain github.com page like `releases/latest`, so not under the API's
+/// per-address limit that shared hosts run into. Read only for the Beta and Test channels.
+pub const FEED_URL: &str = "https://github.com/DavidMoffatt-web/qlite/releases.atom";
+/// The feed holds the last ten releases with their notes: well under this.
+pub const MAX_FEED: usize = 1 << 20;
+/// A new issue on the public repository, for feedback on a beta or test build.
+const NEW_ISSUE: &str = "https://github.com/DavidMoffatt-web/qlite/issues/new";
 /// The licences, as shipped in the repository.
 pub const LICENCES_URL: &str = "https://github.com/DavidMoffatt-web/qlite/blob/main/THIRD-PARTY-NOTICES.txt";
 const RELEASES: &str = "/DavidMoffatt-web/qlite/releases";
@@ -33,16 +42,100 @@ pub const MAX_DOWNLOAD: usize = 64 << 20;
 /// `SHA256SUMS.txt` is a line per file.
 pub const MAX_SUMS: usize = 64 << 10;
 
-/// A release number, `major.minor.patch`. Compared numerically.
+/// Which builds the update check offers: stable releases only, or beta pre-releases as well,
+/// or test pre-releases too (`[updates] channel`). Ordered by how much is taken.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Channel {
+    #[default]
+    Stable,
+    Beta,
+    Test,
+}
+
+impl Channel {
+    pub const ALL: [Channel; 3] = [Channel::Stable, Channel::Beta, Channel::Test];
+
+    /// The name in the settings file and in a pre-release's version (`-beta.N`, `-test.N`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Beta => "beta",
+            Channel::Test => "test",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Channel> {
+        Channel::ALL.into_iter().find(|c| c.name().eq_ignore_ascii_case(name))
+    }
+
+    /// Whether this channel offers `v`: every channel takes stable releases, Beta takes beta
+    /// builds too, Test takes both kinds of pre-release.
+    pub fn takes(self, v: Version) -> bool {
+        v.3.map_or(true, |pre| pre.channel <= self)
+    }
+}
+
+/// What makes a version a pre-release: `-beta.N` or `-test.N`, N counting up as builds are made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Version(pub u32, pub u32, pub u32);
+pub struct Pre {
+    /// Beta or Test (never Stable).
+    pub channel: Channel,
+    pub n: u32,
+}
+
+/// A release number, `major.minor.patch`, with `-beta.N` or `-test.N` after it for a
+/// pre-release. Compared numerically, and as semantic versioning does: a pre-release comes
+/// before the release of the same number, and a test build after the beta of the same number
+/// (test is promoted to beta, so a beta never holds anything newer than the test builds).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Version(pub u32, pub u32, pub u32, pub Option<Pre>);
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.0, self.1, self.2).cmp(&(other.0, other.1, other.2)).then_with(|| match (self.3, other.3) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (Some(a), Some(b)) => a.cmp(&b),
+        })
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A whole number written plainly: digits only, no sign or leading `+`.
+fn number(p: &str) -> Option<u32> {
+    (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())).then(|| p.parse::<u32>().ok()).flatten()
+}
 
 impl Version {
-    /// `1.2.3`, exactly three whole numbers (no `v`, no suffix).
+    /// A stable release.
+    pub const fn stable(major: u32, minor: u32, patch: u32) -> Version {
+        Version(major, minor, patch, None)
+    }
+
+    /// `1.2.3`, `1.2.3-beta.4` or `1.2.3-test.4` (no `v`, no other suffix).
     pub fn parse(s: &str) -> Option<Version> {
-        let mut parts = s.split('.').map(|p| (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())).then(|| p.parse::<u32>().ok()).flatten());
-        let v = Version(parts.next()??, parts.next()??, parts.next()??);
+        let (release, pre) = match s.split_once('-') {
+            Some((release, pre)) => {
+                let (channel, n) = pre.split_once('.')?;
+                let channel = Channel::from_name(channel).filter(|c| *c != Channel::Stable && c.name() == channel)?;
+                (release, Some(Pre { channel, n: number(n)? }))
+            }
+            None => (s, None),
+        };
+        let mut parts = release.split('.').map(number);
+        let v = Version(parts.next()??, parts.next()??, parts.next()??, pre);
         parts.next().is_none().then_some(v)
+    }
+
+    /// Whether this is a beta or test build.
+    pub fn is_pre(self) -> bool {
+        self.3.is_some()
     }
 
     /// The running version.
@@ -71,7 +164,11 @@ impl Version {
 
 impl std::fmt::Display for Version {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+        write!(f, "{}.{}.{}", self.0, self.1, self.2)?;
+        match self.3 {
+            Some(pre) => write!(f, "-{}.{}", pre.channel.name(), pre.n),
+            None => Ok(()),
+        }
     }
 }
 
@@ -160,6 +257,42 @@ pub fn tag_from_location(location: &str) -> Option<Version> {
     let rest = path.get(..prefix.len()).filter(|p| p.eq_ignore_ascii_case(&prefix)).map(|_| &path[prefix.len()..])?;
     let tag = rest.split(['?', '#']).next()?;
     Version::parse(tag.strip_prefix('v')?)
+}
+
+/// The newest release in the releases feed that `channel` takes: the versions of every link to
+/// one of this repository's `releases/tag/vX.Y.Z` pages. None if it lists none.
+pub fn newest_in_feed(feed: &str, channel: Channel) -> Option<Version> {
+    let marker = format!("{RELEASES}/tag/v");
+    let mut newest: Option<Version> = None;
+    for (at, _) in feed.match_indices(&marker) {
+        let rest = &feed[at + marker.len()..];
+        let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-')).unwrap_or(rest.len());
+        if let Some(v) = Version::parse(&rest[..end]).filter(|v| channel.takes(*v)) {
+            newest = newest.max(Some(v));
+        }
+    }
+    newest
+}
+
+/// A new GitHub issue for feedback on this build, filled in with its version and channel.
+pub fn feedback_url() -> String {
+    let channel = Version::current().and_then(|v| v.3).map_or("stable", |p| p.channel.name());
+    let title = format!("Feedback on qlite {CURRENT}");
+    let body = format!("qlite {CURRENT} ({channel} build)\n\nWhat happened, and what did you expect?\n");
+    format!("{NEW_ISSUE}?title={}&body={}", query_escape(&title), query_escape(&body))
+}
+
+/// `s` for a query string: everything but letters, digits and `-._~` as `%XX`.
+fn query_escape(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// The address a redirect leads to, or None if it must not be followed: only `https://` and
