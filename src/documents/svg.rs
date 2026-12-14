@@ -12,6 +12,7 @@ use resvg::{tiny_skia, usvg};
 
 use super::{
     image::{composite, fit_within, vector_size, Source},
+    linked::{Check, Trusted},
     Bitmap, Color, Document, Format, OpenContext, Rect, Size,
 };
 
@@ -19,8 +20,8 @@ pub const EXTENSIONS: &[&str] = &["svg"];
 
 pub const FORMAT: Format = Format { name: "svg", extensions: EXTENSIONS, folders: false, open };
 
-fn open(path: &Path, _ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    super::image::open_picture(path, Box::new(Svg::open(path)?))
+fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+    super::link_strip::open(path, ctx, |path, _ctx, links| super::image::open_picture(path, Box::new(Svg::open(path, Some(&links))?)))
 }
 
 /// An SVG drawing, parsed and ready to draw at any size.
@@ -30,15 +31,25 @@ pub struct Svg {
 }
 
 impl Svg {
-    pub fn open(path: &Path) -> Result<Self, String> {
+    /// The drawing in `path`, its picture links judged by `links` (by the plain rule, with no
+    /// server trusted, when `None`).
+    pub fn open(path: &Path, links: Option<&Check>) -> Result<Self, String> {
         super::picture_decoding::checked_len(path, super::picture_decoding::SVG_BYTES, "This drawing is too large to preview")?;
-        let dir = path.parent().map(Path::to_path_buf);
-        super::with_file_bytes(path, |bytes| Self::from_bytes(bytes, dir)).map_err(|e| e.to_string())?
+        let own;
+        let links = match links {
+            Some(l) => l,
+            None => {
+                own = Check::new(path.parent().unwrap_or(Path::new("")), Trusted::default());
+                &own
+            }
+        };
+        super::with_file_bytes(path, |bytes| Self::from_bytes(bytes, Some(links))).map_err(|e| e.to_string())?
     }
 
-    /// Parses a drawing; `dir` is where pictures it links by relative path are looked for.
-    pub fn from_bytes(bytes: &[u8], dir: Option<std::path::PathBuf>) -> Result<Self, String> {
-        let mut opt = usvg::Options { resources_dir: dir, ..usvg::Options::default() };
+    /// Parses a drawing. `links` judges the pictures it links by path; with `None` (a drawing
+    /// inside another file) no path is opened.
+    pub fn from_bytes(bytes: &[u8], links: Option<&Check>) -> Result<Self, String> {
+        let mut opt = usvg::Options { image_href_resolver: pictures(links), ..usvg::Options::default() };
         // Text needs fonts; scanning Windows' font folder costs time, so only when there is text.
         if memchr::memmem::find(bytes, b"<text").is_some() {
             let mut db = usvg::fontdb::Database::new();
@@ -51,6 +62,22 @@ impl Svg {
         let s = tree.size();
         let natural = Size { width: (s.width().round() as i32).max(1), height: (s.height().round() as i32).max(1) };
         Ok(Svg { tree, size: vector_size(natural) })
+    }
+}
+
+/// How an `<image>` link is loaded: `data:` pictures as usvg does; a path only if `links`
+/// allows it ([`super::linked`]), and then by its full path. usvg's own loader would open any
+/// absolute path, `\\server\share` too, and Windows would sign in to that server with this
+/// user's credentials.
+fn pictures(links: Option<&Check>) -> usvg::ImageHrefResolver<'_> {
+    let load = usvg::ImageHrefResolver::default_string_resolver();
+    usvg::ImageHrefResolver {
+        resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+        resolve_string: Box::new(move |href, opt| {
+            let path = links?.file(href)?;
+            // `resources_dir` is unset, so usvg opens this path as it is.
+            load(path.to_str()?, opt)
+        }),
     }
 }
 
@@ -77,5 +104,58 @@ impl Source for Svg {
             p.swap(0, 2);
         }
         Ok(composite(w, h, px, bg))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn images(tree: &usvg::Tree) -> usize {
+        fn count(g: &usvg::Group) -> usize {
+            g.children()
+                .iter()
+                .map(|n| match n {
+                    usvg::Node::Image(_) => 1,
+                    usvg::Node::Group(g) => count(g),
+                    _ => 0,
+                })
+                .sum()
+        }
+        count(tree.root())
+    }
+
+    fn shown(href: &str, dir: Option<PathBuf>) -> usize {
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image href="{href}" width="10" height="10"/></svg>"#);
+        let links = dir.map(|d| Check::new(&d, Trusted::default()));
+        images(&Svg::from_bytes(svg.as_bytes(), links.as_ref()).unwrap().tree)
+    }
+
+    #[test]
+    fn only_relative_pictures_are_opened() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let pic = assets.join("screenshots").join("hero-light.webp");
+        assert!(pic.is_file());
+        let here = || Some(assets.clone());
+
+        assert_eq!(shown("screenshots/hero-light.webp", here()), 1, "a picture beside the drawing is shown");
+        assert_eq!(shown("screenshots%2Fhero-light.webp", here()), 1);
+        // The same file named by an absolute path is never opened: on Windows that path could
+        // be `\\server\share\pic.png`, and opening it signs in to the server.
+        // An absolute path to a file on this computer is a drive path on Windows (loaded) and
+        // means nothing elsewhere; a server is skipped.
+        assert_eq!(shown(&format!("file://{}", pic.to_string_lossy()), here()), 0);
+        assert_eq!(shown(r"\\server\share\pic.png", here()), 0);
+        // A drawing inside another file has no folder, so it opens no path at all.
+        assert_eq!(shown("screenshots/hero-light.webp", None), 0);
+        assert_eq!(shown(&pic.to_string_lossy(), None), 0);
+    }
+
+    #[test]
+    fn data_pictures_still_load() {
+        // A 1x1 GIF.
+        let gif = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+        assert_eq!(shown(&format!("data:image/gif;base64,{gif}"), None), 1);
     }
 }

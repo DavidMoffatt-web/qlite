@@ -112,37 +112,58 @@ fn local_pictures_are_sized_from_their_header_and_web_pictures_show_their_descri
 }
 
 #[test]
-fn only_pictures_beside_the_file_are_opened() {
+fn pictures_on_other_computers_are_not_opened() {
     let dir = TempDir::new("md");
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
     png.extend_from_slice(&120u32.to_be_bytes());
     png.extend_from_slice(&60u32.to_be_bytes());
     std::fs::create_dir_all(dir.join("docs")).unwrap();
     std::fs::write(dir.join("pic.png"), &png).unwrap();
-    let abs = dir.join("pic.png").to_string_lossy().replace('\\', "/");
-    // A link that names a place by itself (another computer, a drive, the root, a file: URL)
-    // is never opened, even when a picture is there: opening a share signs in to its server.
-    let named = [
-        abs.clone(),
-        format!("file:///{}", abs.trim_start_matches('/')),
-        format!("file://{abs}"),
-        abs.replace('/', "%2F"),
-        format!("/{abs}"),
-        "\\\\server\\share\\pic.png".to_string(),
-        "/\\server/share/pic.png".to_string(),
-        "%5C%5Cserver%5Cshare%5Cpic.png".to_string(),
-        "C:pic.png".to_string(),
-        "pic.png:stream".to_string(),
-    ];
-    for link in &named {
-        let mut doc = open(&dir, &format!("![far](<{link}>)\n"));
-        let f = view(&mut doc);
-        assert_eq!(f.texts(), vec!["[far]"], "{link}");
+    // A link to another computer is never opened (opening it signs in to that computer): it
+    // shows where it points, and a strip offers to load it.
+    for (link, server) in [
+        ("\\\\server\\share\\pic.png", "\\\\server"),
+        ("/\\server/share/pic.png", "\\\\server"),
+        ("//Server/share/pic.png", "\\\\server"),
+        ("%5C%5Cserver%5Cshare%5Cpic.png", "\\\\server"),
+        ("file://server/share/pic.png", "\\\\server"),
+        ("\\\\?\\UNC\\fs01\\share\\pic.png", "\\\\fs01"),
+    ] {
+        // Markdown reads `\\` as an escaped `\`.
+        let mut doc = open(&dir, &format!("![far](<{}>)\n", link.replace('\\', "\\\\")));
+        let t = view(&mut doc).texts().join(" | ");
+        assert!(t.contains(&format!("[far on {server}, not loaded]")), "{link}: {t}");
+        assert!(t.contains(&format!("Pictures on {server} weren't loaded")), "{link}: {t}");
+        assert!(t.contains("Load pictures"), "{link}: {t}");
+    }
+    // Web addresses, devices and streams are never opened, and need no strip.
+    for link in ["https://server/pic.png", "\\\\.\\pipe\\x", "pic.png:stream", "file:///nowhere/pic.png"] {
+        let mut doc = open(&dir, &format!("![far](<{}>)\n", link.replace('\\', "\\\\")));
+        assert_eq!(view(&mut doc).texts(), vec!["[far]"], "{link}");
     }
     // Relative links still work, also up and back down.
     let mut doc = open(&dir, "![near](docs/../pic.png)\n");
     let f = support::view_until(|| view(&mut doc), |f| f.texts().contains(&"Picture"));
     assert!(f.texts().contains(&"Picture"), "{:?}", f.texts());
+}
+
+#[test]
+fn trusted_servers_and_load_pictures_reach_the_link() {
+    let dir = TempDir::new("md");
+    let text = "![far](<//fs07/share/pic.png>)\n";
+    // Trusted: looked for there (and missing from here), so no strip.
+    let ctx = OpenContext { trusted_servers: vec!["FS07".into()], ..OpenContext::default() };
+    let mut doc = open_with(&dir, text, &ctx);
+    assert_eq!(view(&mut doc).texts(), vec!["[far]"]);
+    // Not trusted: the strip, then Load pictures and Load anyway open it again with fs07 allowed.
+    let mut doc = open(&dir, text);
+    let vp = Viewport::new(900, 600);
+    for label in ["Load pictures", "Load anyway"] {
+        let f = doc.view(&vp, &FixedMeasure);
+        let (r, _, _) = find(&f, label);
+        doc.click(&vp, &FixedMeasure, r.x + r.w / 2, r.y + r.h / 2);
+    }
+    assert_eq!(doc.view(&vp, &FixedMeasure).texts(), vec!["[far]"]);
 }
 
 #[test]

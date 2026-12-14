@@ -300,10 +300,11 @@ pub fn draw_metafile(bytes: &[u8], full: Size, src: Rect) -> Result<Bitmap, Stri
 
 /// An enhanced metafile handle for WMF or EMF `bytes`.
 unsafe fn enhanced(bytes: &[u8]) -> Option<HENHMETAFILE> {
-    use qlite::documents::image::{metafile_kind, metafile_size, Metafile};
+    use qlite::documents::{emf_profiles, image::{metafile_kind, metafile_size, Metafile}};
     match metafile_kind(bytes)? {
         Metafile::Emf => {
-            let emf = SetEnhMetaFileBits(bytes);
+            // Colour-profile records can name a file on another computer; Windows would sign in to open it.
+            let emf = SetEnhMetaFileBits(&emf_profiles::without_profiles(bytes)?);
             (!emf.is_invalid()).then_some(emf)
         }
         Metafile::Wmf { placeable } => {

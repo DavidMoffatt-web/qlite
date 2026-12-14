@@ -177,7 +177,7 @@ impl<'a> PictureFile<'a> {
             Reader::Icon => icon::open_source(path, platform)?,
             Reader::Psd => Box::new(psd::Psd::open(path)?),
             Reader::Raw => raw::open_source(path, platform)?,
-            Reader::Svg => Box::new(svg::Svg::open(path)?),
+            Reader::Svg => Box::new(svg::Svg::open(path, None)?),
             Reader::Windows => (platform.open_image)(path)?,
         })
     }

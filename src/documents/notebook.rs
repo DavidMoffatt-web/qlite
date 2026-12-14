@@ -5,14 +5,14 @@
 //! The file is JSON, read by [`json`](super::json) straight from the map; pictures stay
 //! base64 in the file until they scroll into view.
 
-use std::{fs::File, ops::Range, path::{Path, PathBuf}};
+use std::{fs::File, ops::Range, path::Path, sync::Arc};
 
 
 use super::codec::{picture, transfer::Base64};
 use super::flow::{Block, Budget, Cell, FlowDocument, Flowed, Inline, Para, PictureSource, RunStyle, Table};
 use super::json::{self, Value};
 use super::syntax::{self, State, Syntax};
-use super::{markdown, theme::{self, Palette}, Color, Document, Family, FileBytes, Format, OpenContext};
+use super::{linked::Check, markdown, theme::{self, Palette}, Color, Document, Family, FileBytes, Format, OpenContext};
 
 pub const EXTENSIONS: &[&str] = &["ipynb"];
 
@@ -29,19 +29,23 @@ const DEFAULT_BOX: (i32, i32) = (320, 240);
 const MAX_PICTURES: usize = 300;
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
+    super::link_strip::open(path, ctx, open_checked)
+}
+
+/// The notebook, the picture links in its markdown cells judged by `links`.
+fn open_checked(path: &Path, ctx: &OpenContext, links: Arc<Check>) -> Result<Box<dyn Document>, String> {
     let file = File::open(path).map_err(|e| format!("This notebook can't be read: {e}"))?;
     if file.metadata().map_err(|e| e.to_string())?.len() > MAX_BYTES {
         return Err("This notebook is too large to preview".to_string());
     }
     let map = super::map_file(&file, ctx).map_err(|e| format!("This notebook can't be read: {e}"))?;
-    let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let pal = theme::palette();
-    let (flowed, pictures) = parse(&map, &dir, &pal).ok_or("This isn't a Jupyter notebook, or it is damaged")?;
-    Ok(FlowDocument::plain_boxed("ipynb", flowed, pal, Outputs { map, pictures, dir }, reparse, ctx.host))
+    let (flowed, pictures) = parse(&map, &links, &pal).ok_or("This isn't a Jupyter notebook, or it is damaged")?;
+    Ok(FlowDocument::plain_boxed("ipynb", flowed, pal, Outputs { map, pictures, links }, reparse, ctx.host))
 }
 
 fn reparse(src: &Outputs, pal: &Palette) -> Option<Flowed> {
-    parse(&src.map, &src.dir, pal).map(|(flowed, _)| flowed)
+    parse(&src.map, &src.links, pal).map(|(flowed, _)| flowed)
 }
 
 /// The notebook's bytes, and where each output picture's base64 text is in them.
@@ -49,8 +53,8 @@ struct Outputs {
     map: FileBytes,
     /// Picture `i` is key `out:i`: its string pieces (a notebook may split one into lines).
     pictures: Vec<Vec<Range<usize>>>,
-    /// The notebook's folder, for pictures markdown cells link to.
-    dir: PathBuf,
+    /// Judges the pictures markdown cells link to.
+    links: Arc<Check>,
 }
 
 /// The picture whose base64 text is in `pieces` of `src`, decoded from at most `limit`
@@ -109,7 +113,7 @@ fn syntax_for(nb: &Value, src: &[u8]) -> Syntax {
 }
 
 /// The notebook in `bytes` as blocks, and where its output pictures are.
-fn parse(bytes: &[u8], dir: &Path, pal: &Palette) -> Option<(Flowed, Vec<Vec<Range<usize>>>)> {
+fn parse(bytes: &[u8], links: &Arc<Check>, pal: &Palette) -> Option<(Flowed, Vec<Vec<Range<usize>>>)> {
     let nb = json::parse(bytes)?;
     let cells = nb.get(bytes, "cells")?.items();
     let syntax = syntax_for(&nb, bytes);
@@ -126,7 +130,7 @@ fn parse(bytes: &[u8], dir: &Path, pal: &Palette) -> Option<(Flowed, Vec<Vec<Ran
         let source = cell.get(bytes, "source").and_then(|v| v.text(bytes)).unwrap_or_default();
         let source = budget.text(&source);
         match kind.as_str() {
-            "markdown" => blocks.extend(markdown::parse(source, dir, pal).blocks),
+            "markdown" => blocks.extend(markdown::parse(source, links, pal).blocks),
             "code" => {
                 let count = cell.get(bytes, "execution_count").and_then(Value::number).map_or(" ".to_string(), |n| format!("{n}"));
                 blocks.push(Block::Para(Para { inlines: vec![Inline::Text(format!("In [{count}]:"), label)], before: 120, mark: label, ..Para::default() }));

@@ -231,6 +231,25 @@ fn the_sandbox_is_on_by_default_and_can_be_switched_off() {
 }
 
 #[test]
+fn no_server_is_trusted_until_listed_and_an_admin_list_is_locked() {
+    assert!(Settings::parse(DEFAULT_FILE).settings.trusted_servers.is_empty());
+    let listed = Settings::parse(&DEFAULT_FILE.replace("trusted_servers = []", r#"trusted_servers = ["fs01", "Files.corp.local", "FS01"]"#));
+    assert!(listed.problems.is_empty(), "{:?}", listed.problems);
+    assert_eq!(listed.settings.trusted_servers, vec!["fs01".to_string(), "Files.corp.local".to_string()]);
+    assert_eq!(listed.settings.open_context(None).trusted_servers, listed.settings.trusted_servers);
+    for bad in ["fs01", "[fs01]", r#"["fs01""#, r#"["a"b"]"#, r#"[""]"#] {
+        let read = Settings::parse(&format!("[security]\ntrusted_servers = {bad}\n"));
+        assert!(read.settings.trusted_servers.is_empty(), "{bad}");
+        assert_eq!(read.problems.len(), 1, "{bad}");
+    }
+    // The administrator's list replaces the user's, and the user can't change it.
+    let mut s = Settings::parse("[security]\ntrusted_servers = [\"mine\"]\n").settings;
+    let locked = qlite::settings::merge_admin(&mut s, "[security]\ntrusted_servers = [\"fs01\", \"fs02\"]\n");
+    assert_eq!(s.trusted_servers, vec!["fs01".to_string(), "fs02".to_string()]);
+    assert!(locked.contains(&("security", "trusted_servers")));
+}
+
+#[test]
 fn media_autoplays_by_default_and_can_be_switched_off() {
     assert!(Settings::parse(DEFAULT_FILE).settings.autoplay);
     assert!(Settings::parse("").settings.open_context(None).autoplay);
@@ -329,6 +348,7 @@ fn the_window_writes_each_changed_value_where_it_stands_and_keeps_comments() {
     s.set_view_mode("pdf", ViewMode::Fit);
     s.debug = true;
     s.sandbox = false;
+    s.trusted_servers = vec!["fs01".into(), "files.corp.local".into()];
     let out = rewrite(&mine, &s);
     let back = Settings::parse(&out);
     assert!(back.problems.is_empty(), "{:?}", back.problems);
@@ -464,6 +484,7 @@ fn every_setting_round_trips_through_its_edit() {
     s.space_to_app = true;
     s.debug = true;
     s.sandbox = false;
+    s.trusted_servers = vec!["fs01".into(), "files.corp.local".into()];
     s.update_check = false;
     s.update_channel = qlite::update::Channel::Test;
     s.window = Some(LEFT);

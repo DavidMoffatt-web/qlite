@@ -83,6 +83,7 @@ check = false        # you update with --admin-update; qlite makes no network re
 
 [security]
 sandbox = true       # users can't turn the preview lock-down off
+trusted_servers = ["fs01", "files.corp.local"]   # pictures from these load without asking
 
 [apps]
 everything = false   # experimental file manager support stays off
@@ -125,7 +126,7 @@ greyed out. A tab whose settings are all locked says "These settings are set by 
 | `keys` | The preview key | General |
 | `view` | Theme, and Fill or Fit per kind of file | General |
 | `sheet` | Spreadsheet and CSV row and column limits | Advanced |
-| `security` | The preview sandbox | Advanced |
+| `security` | The preview sandbox, and the servers pictures may load from | Advanced |
 | `debug` | Debug logging | Advanced |
 | `updates` | The update check | About |
 | `program` | The SHA-256 and VirusTotal links on program previews | Advanced |
@@ -173,6 +174,23 @@ A line qlite can't read is skipped and the rest still apply. The `[window]` sect
 Some remote-desktop software loads its own DLLs into every program, and the preview sandbox refuses
 add-in DLLs. If previews fail to open on your host, set `sandbox = false` under `[security]` in this
 file.
+
+### Pictures on your file servers
+
+A Markdown or SVG file can show pictures from another computer (`\\fs01\share\logo.png`).
+Opening one signs in to that computer as the user, so qlite doesn't open it unless the computer
+is listed in `trusted_servers` under `[security]`, the file itself is on that computer, or the
+user clicks **Load pictures** on the preview (never offered for downloaded files). List your
+own file servers here so their pictures just show. Setting it here also stops users from
+changing the list. Drive letters, mapped drives included, always load.
+
+### Blocking NTLM sign-ins
+
+Previews never open links to other computers you haven't trusted, but other programs on the
+host might. On Windows 11
+24H2 and Windows Server 2025 you can stop the SMB client from ever sending NTLM credentials, for
+every program, with `Set-SmbClientConfiguration -BlockNTLM $true` (as administrator). Test it first:
+servers that only accept NTLM stop working for everyone.
 
 ## 5. Updating
 

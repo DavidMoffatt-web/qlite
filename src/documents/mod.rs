@@ -50,8 +50,11 @@ pub mod folder;
 pub mod font;
 pub mod grid;
 pub mod icon;
+pub mod emf_profiles;
 pub mod image;
 pub mod json;
+pub mod link_strip;
+pub mod linked;
 pub mod later;
 pub mod locale;
 pub mod listing;
@@ -270,6 +273,9 @@ pub struct OpenContext {
     pub program_hash: bool,
     /// Offer "Look up on VirusTotal" next to that hash (`[program] virustotal`, off by default).
     pub virustotal: bool,
+    /// Servers a previewed file's links may reach without asking (`[security]
+    /// trusted_servers`); see [`linked`].
+    pub trusted_servers: Vec<String>,
     /// How a document reaches outside itself (see [`platform`]): threads, the window and
     /// Windows in the Viewer; in tests [`Host::INLINE`] (every job has answered when `open`
     /// returns) with fakes for Windows where a test needs them.
@@ -278,7 +284,7 @@ pub struct OpenContext {
 
 impl Default for OpenContext {
     fn default() -> Self {
-        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, types: crate::settings::TypeSet::default(), copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, volume: 100, program_hash: false, virustotal: false, host: Host::THREADS }
+        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, types: crate::settings::TypeSet::default(), copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, volume: 100, program_hash: false, virustotal: false, trusted_servers: Vec::new(), host: Host::THREADS }
     }
 }
 

@@ -284,6 +284,12 @@ enabled = false
 # false only if previews stop working (some remote-desktop add-ins need to load into every
 # program). Applies to the next Preview.
 sandbox = true
+# Computers that pictures in a previewed file (Markdown, SVG) may be loaded from without
+# asking, for example ["fs01", "files.corp.local"]. Opening a file on another computer signs
+# in to it as you, so a link to a computer not listed here (or the file's own) isn't opened:
+# the Preview says so and offers to load it for that file. Drive letters, mapped drives too,
+# are always allowed. A short name (fs01) also covers its full name (fs01.corp.local).
+trusted_servers = []
 
 [updates]
 # Look for a newer qlite when the settings window opens: one plain request to github.com,
@@ -324,6 +330,9 @@ pub struct Settings {
     pub theme: Choice,
     /// Whether a Viewer locks itself down before it opens a file.
     pub sandbox: bool,
+    /// Computers a previewed file's picture links may reach without asking (see
+    /// `documents::linked`).
+    pub trusted_servers: Vec<String>,
     /// Whether audio and video start playing as soon as they open.
     pub autoplay: bool,
     /// How loud audio and video play, 0 to [`MAX_VOLUME`].
@@ -356,6 +365,7 @@ impl Default for Settings {
             views: Vec::new(),
             theme: Choice::System,
             sandbox: true,
+            trusted_servers: Vec::new(),
             autoplay: true,
             volume: MAX_VOLUME,
             program_hash: false,
@@ -445,6 +455,7 @@ impl Settings {
             volume: self.volume,
             program_hash: self.program_hash,
             virustotal: self.virustotal,
+            trusted_servers: self.trusted_servers.clone(),
             ..OpenContext::default()
         }
     }
@@ -575,6 +586,30 @@ pub fn parse_volume(v: &str) -> Option<u8> {
     v.bytes().all(|b| b.is_ascii_digit()).then(|| v.parse::<u8>().ok()).flatten().filter(|&n| n <= MAX_VOLUME)
 }
 
+/// A list of names on one line: `["fs01", "files.corp.local"]` (`[]` for none). Names are
+/// quoted, and may not hold a quote, a comma or a bracket.
+pub fn parse_list(v: &str) -> Option<Vec<String>> {
+    let inner = v.trim().strip_prefix('[')?.strip_suffix(']')?;
+    let mut out: Vec<String> = Vec::new();
+    for item in inner.split(',').map(str::trim) {
+        if item.is_empty() {
+            continue;
+        }
+        let name = item.strip_prefix('"')?.strip_suffix('"')?.trim();
+        if name.is_empty() || name.contains(['"', '[', ']']) {
+            return None;
+        }
+        if !out.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            out.push(name.to_string());
+        }
+    }
+    Some(out)
+}
+
+fn write_list(names: &[String]) -> String {
+    format!("[{}]", names.iter().map(|n| quoted(n)).collect::<Vec<_>>().join(", "))
+}
+
 fn quoted(v: &str) -> String {
     format!("\"{v}\"")
 }
@@ -677,6 +712,15 @@ const FIELDS: &[Field] = &[
     flag!("apps", "space_to_app", space_to_app),
     flag!("debug", "enabled", debug),
     flag!("security", "sandbox", sandbox),
+    Field {
+        section: "security",
+        keys: Keys::One("trusted_servers"),
+        write: |s, _| write_list(&s.trusted_servers),
+        read: |s, _, v| {
+            s.trusted_servers = parse_list(v).ok_or_else(|| "should be a list of names, like [\"fs01\", \"files.corp.local\"]".to_string())?;
+            Ok(())
+        },
+    },
     flag!("updates", "check", update_check),
     Field {
         section: "updates",

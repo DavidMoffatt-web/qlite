@@ -4,8 +4,15 @@
 
 A preview reads the file, so qlite is careful with what a file can ask of it.
 
-- It never fetches anything from the network, and never follows a link to another computer or
-  drive. A Markdown picture is shown only when its link is relative to the file.
+- It never fetches anything from the web. A picture in a Markdown or SVG file can come from
+  beside the file or from one of your drives (mapped network drives too). A picture on another
+  computer (`\\server\share\...`) isn't opened: opening it makes Windows sign in to that
+  computer as you, which would hand your Windows credentials to whoever wrote the file. The
+  preview shows where each one points, and a strip offers **Load pictures** for that file after
+  a warning. A downloaded file gets no such button. Computers listed in `trusted_servers` under
+  `[security]` in the [settings file](settings.md), and the computer the file itself is on, are
+  loaded without asking. Links that are symbolic links or junctions are judged by where they
+  lead.
 - It never deletes your files.
 - Each preview may use at most 1 GB of memory (1.5 GB for the separate process that decodes HEIC
   photos). A file made to use more ends that preview, and the next Space says it couldn't be

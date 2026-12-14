@@ -10,12 +10,19 @@
 //! Files over [`MAX_BYTES`], and every .md file while the `markdown` setting is off, open
 //! in the plain [`text`](super::text) view instead, whose cost doesn't grow with the file.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::flow::{labels, Block, Budget, Cell, FlowDocument, Flowed, Inline, Para, PictureSource, RunStyle, Table};
-use super::{theme::{self, Palette}, Align, Color, Document, Family, Format, OpenContext};
+use super::{
+    linked::{Check, Target},
+    theme::{self, Palette},
+    Align, Color, Document, Family, Format, OpenContext,
+};
 
 pub const EXTENSIONS: &[&str] = &["md", "markdown", "mdown", "mkd", "mkdn"];
 
@@ -41,27 +48,31 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     if len > MAX_BYTES {
         return super::text::open_text(path, ctx).map(|d| Box::new(d) as Box<dyn Document>);
     }
+    super::link_strip::open(path, ctx, open_checked)
+}
+
+/// The file, its picture links judged by `links`.
+fn open_checked(path: &Path, ctx: &OpenContext, links: Arc<Check>) -> Result<Box<dyn Document>, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("This file can't be read: {e}"))?;
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     let text = String::from_utf8_lossy(bytes);
-    let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let pal = theme::palette();
-    let flowed = parse(&text, &dir, &pal);
-    Ok(FlowDocument::plain_boxed("markdown", flowed, pal, LocalPictures { path: path.to_path_buf() }, reparse, ctx.host))
+    let flowed = parse(&text, &links, &pal);
+    Ok(FlowDocument::plain_boxed("markdown", flowed, pal, LocalPictures { path: path.to_path_buf(), links }, reparse, ctx.host))
 }
 
 /// Parses the file again in `pal`'s colours, when the theme changes.
 fn reparse(src: &LocalPictures, pal: &Palette) -> Option<Flowed> {
     let bytes = std::fs::read(&src.path).ok()?;
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-    let dir = src.path.parent().map(Path::to_path_buf).unwrap_or_default();
-    Some(parse(&String::from_utf8_lossy(bytes), &dir, pal))
+    Some(parse(&String::from_utf8_lossy(bytes), &src.links, pal))
 }
 
-/// Pictures named by their path on disk (relative links resolved when parsed), and the file
-/// itself, to parse again in the other theme's colours.
+/// Pictures named by their path on disk (links judged when parsed), and the file itself, to
+/// parse again in the other theme's colours.
 struct LocalPictures {
     path: PathBuf,
+    links: Arc<Check>,
 }
 
 impl PictureSource for LocalPictures {
@@ -84,11 +95,11 @@ pub(crate) fn read_picture(path: &Path) -> Option<Vec<u8>> {
 // ---------------------------------------------------------------------------------------------
 // Parsing.
 
-/// Markdown text into flow blocks, links, quotes and code in `pal`'s colours. `dir` is where
-/// relative picture paths start.
-pub fn parse(text: &str, dir: &Path, pal: &Palette) -> Flowed {
+/// Markdown text into flow blocks, links, quotes and code in `pal`'s colours. `links` judges
+/// picture links (and notes the servers it skips).
+pub fn parse(text: &str, links: &Arc<Check>, pal: &Palette) -> Flowed {
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut b = Builder { dir: dir.to_path_buf(), pal: *pal, ..Builder::default() };
+    let mut b = Builder { checks: Some(links.clone()), pal: *pal, ..Builder::default() };
     for ev in Parser::new_ext(text, opts) {
         if b.budget.spent() {
             break;
@@ -119,7 +130,8 @@ struct TableBuild {
 
 #[derive(Default)]
 struct Builder {
-    dir: PathBuf,
+    /// Judges picture links.
+    checks: Option<Arc<Check>>,
     pal: Palette,
     budget: Budget,
     out: Vec<Container>,
@@ -416,17 +428,19 @@ impl Builder {
 
     fn end_image(&mut self) {
         let Some((url, alt)) = self.image.take() else { return };
-        match local_picture(&self.dir, &url) {
-            Some(path) => {
+        let target = self.checks.as_ref().map_or(Target::Never, |l| l.resolve(&url));
+        let shown = if alt.is_empty() { "picture".to_string() } else { alt };
+        let note = match target {
+            Target::Open(path) => {
                 let (w, h) = picture_size(&path).unwrap_or(DEFAULT_BOX);
                 self.para().inlines.push(Inline::Picture { key: Some(path.to_string_lossy().into_owned()), w, h });
+                return;
             }
-            None => {
-                let shown = if alt.is_empty() { "picture".to_string() } else { alt };
-                let style = RunStyle { italic: Some(true), color: Some(self.pal.muted), ..self.run() };
-                self.text(&format!("[{shown}]"), style);
-            }
-        }
+            Target::Skipped(server) => format!("[{shown} on {server}, not loaded]"),
+            Target::Never => format!("[{shown}]"),
+        };
+        let style = RunStyle { italic: Some(true), color: Some(self.pal.muted), ..self.run() };
+        self.text(&note, style);
     }
 
     /// Raw HTML: its text without the tags; `<br>` breaks the line.
@@ -470,40 +484,6 @@ fn code_cell(budget: &Budget, code: &str, style: RunStyle, shade: Color) -> Cell
         }
     }
     Cell { span: 1, shade: Some(shade), blocks: vec![Block::Para(Para { inlines, mark: style, ..Para::default() })] }
-}
-
-/// The file a picture link names, if the link is relative to `dir`. A link that names a place
-/// by itself gives `None` and is never opened: a web or file: URL, another computer
-/// (`\\server\share`), a drive (`C:`) or the root. Opening a path on another computer signs in
-/// to it, which would hand this user's Windows credentials to whoever wrote the file.
-fn local_picture(dir: &Path, url: &str) -> Option<PathBuf> {
-    let url = url.trim();
-    let p = percent_decode(url.split(['?', '#']).next().unwrap_or(url));
-    // Judged after decoding, and as Windows reads it: either slash separates, and any colon
-    // means a scheme, a drive or a named stream.
-    if p.is_empty() || p.starts_with(['/', '\\']) || p.contains(':') {
-        return None;
-    }
-    let path = dir.join(p);
-    path.is_file().then_some(path)
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' {
-            if let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// A picture's size in pixels from its header (PNG, GIF, JPEG, BMP, WebP), without decoding.
