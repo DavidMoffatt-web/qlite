@@ -257,6 +257,10 @@ pub enum Event {
     /// A Viewer asked for this change in the settings file
     /// ([`crate::handover::SAVE_SETTING`]).
     SaveSetting(Change),
+    /// A Viewer asked to "Copy to..." ([`crate::handover::COPY_OUT`]), its staging folder
+    /// spelled right. The Win32 inbox takes it before the logic sees it: it only starts the
+    /// copy, which changes no decision.
+    CopyOut(crate::handover::CopyOutRequest),
     /// QuickLook's pipe for this user is held by a process in another session (another
     /// account on a Shared host, most likely), so apps that use it won't reach qlite.
     PipeHeldElsewhere,
@@ -560,6 +564,7 @@ impl Helper {
             }
             Event::ElevatedApp(m) => self.notice_once(elevated_notice(m)),
             Event::PipeHeldElsewhere => self.notice_once(PIPE_ELSEWHERE_NOTICE.to_string()),
+            Event::CopyOut(_) => Vec::new(),
             Event::PinRefused => vec![Action::Notice(PIN_LIMIT_NOTICE.to_string())],
             Event::SaveSetting(change) => match change {
                 Change::View(key, mode) => {

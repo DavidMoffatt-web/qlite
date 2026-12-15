@@ -12,7 +12,7 @@ use windows::{
     core::{s, w, Interface, Result, GUID, HRESULT},
     Win32::{
         Foundation::ERROR_MOD_NOT_FOUND,
-        Media::MediaFoundation::{IMFActivate, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceResolver, MFT_ENUM_FLAG, MFT_REGISTER_TYPE_INFO},
+        Media::MediaFoundation::{IMFActivate, IMFByteStream, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceResolver, MFT_ENUM_FLAG, MFT_REGISTER_TYPE_INFO},
         System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
     },
 };
@@ -26,6 +26,7 @@ struct Mfplat {
     create_sample: Out,
     create_memory_buffer: unsafe extern "system" fn(u32, *mut *mut c_void) -> HRESULT,
     create_source_resolver: Out,
+    byte_stream_on_stream: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
     #[allow(clippy::type_complexity)]
     tenum_ex: unsafe extern "system" fn(GUID, u32, *const MFT_REGISTER_TYPE_INFO, *const MFT_REGISTER_TYPE_INFO, *mut *mut Option<IMFActivate>, *mut u32) -> HRESULT,
 }
@@ -46,6 +47,7 @@ fn lib() -> Result<&'static Mfplat> {
             create_sample: f!("MFCreateSample"),
             create_memory_buffer: f!("MFCreateMemoryBuffer"),
             create_source_resolver: f!("MFCreateSourceResolver"),
+            byte_stream_on_stream: f!("MFCreateMFByteStreamOnStream"),
             tenum_ex: f!("MFTEnumEx"),
         })
     })
@@ -90,6 +92,12 @@ pub unsafe fn create_memory_buffer(max_length: u32) -> Result<IMFMediaBuffer> {
 pub unsafe fn create_source_resolver() -> Result<IMFSourceResolver> {
     let f = lib()?.create_source_resolver;
     out(|p| f(p))
+}
+
+/// A Media Foundation byte stream that reads `stream`.
+pub unsafe fn byte_stream_on_stream(stream: &windows::Win32::System::Com::IStream) -> Result<IMFByteStream> {
+    let f = lib()?.byte_stream_on_stream;
+    out(|p| f(stream.as_raw(), p))
 }
 
 pub unsafe fn tenum_ex(

@@ -97,6 +97,20 @@ pub fn wrap(inner: Box<dyn Document>, servers: Vec<String>, from_internet: bool,
     Box::new(LinkStrip { inner, servers, allowed: Vec::new(), from_internet, reopen, state: State::Note, buttons: Vec::new(), failed: None })
 }
 
+/// The most characters of a computer's name the strip shows.
+const NAME_MAX: usize = 40;
+
+/// `name`, or the end of it after `…` when it is long: the end is the domain that says whose
+/// computer it is.
+fn short(name: &str) -> String {
+    let n = name.chars().count();
+    if n <= NAME_MAX {
+        return name.to_string();
+    }
+    let tail: String = name.chars().skip(n - (NAME_MAX - 1)).collect();
+    format!("…{tail}")
+}
+
 impl LinkStrip {
     fn showing(&self) -> bool {
         self.state != State::Hidden && !self.servers.is_empty()
@@ -119,9 +133,9 @@ impl LinkStrip {
 
     fn names(&self) -> String {
         match self.servers.as_slice() {
-            [one] => one.clone(),
-            [a, b] => format!("{a} and {b}"),
-            [first, rest @ ..] => format!("{first} and {} more", rest.len()),
+            [one] => short(one),
+            [a, b] => format!("{} and {}", short(a), short(b)),
+            [first, rest @ ..] => format!("{} and {} more", short(first), rest.len()),
             [] => String::new(),
         }
     }
@@ -383,6 +397,43 @@ mod tests {
             })
             .unwrap_or_else(|| panic!("no {label:?} in {:?}", f.texts()));
         doc.click(vp, &FixedMeasure, rect.x + rect.w / 2, rect.y + rect.h / 2);
+    }
+
+    #[test]
+    fn long_names_keep_their_end() {
+        let long = format!(r"\\{}.corp.example.com", "a".repeat(60));
+        let shown = short(&long);
+        assert_eq!(shown.chars().count(), NAME_MAX);
+        assert!(shown.starts_with('…') && shown.ends_with(".corp.example.com"), "{shown}");
+        assert_eq!(short(r"\\fs01.corp.local"), r"\\fs01.corp.local");
+        let strip = LinkStrip { servers: vec![long.clone(), r"\\fs02".into(), r"\\fs03".into()], ..strip_for_names() };
+        assert_eq!(strip.names(), format!("{shown} and 2 more"));
+    }
+
+    fn strip_for_names() -> LinkStrip {
+        LinkStrip {
+            inner: Box::new(Plain(Rc::new(RefCell::new(0)), "x")),
+            servers: Vec::new(),
+            allowed: Vec::new(),
+            from_internet: false,
+            reopen: Box::new(|_| Err(String::new())),
+            state: State::Note,
+            failed: None,
+            buttons: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_webdav_name_is_loaded_as_that_form() {
+        use std::path::Path;
+        let first = Check::new(Path::new("/nowhere"), Trusted::default());
+        first.resolve(r"\\fs01@ssl@443\x\a.png");
+        let asked = first.skipped();
+        assert_eq!(asked, vec![r"\\fs01@ssl@443".to_string()]);
+        let again = Check::new(Path::new("/nowhere"), Trusted { servers: Vec::new(), this_file: asked });
+        assert!(again.resolve(r"\\fs01@ssl@443\x\a.png") == linked::Target::Never);
+        assert!(again.skipped().is_empty());
+        assert_eq!(again.resolve(r"\\fs01\x\a.png"), linked::Target::Skipped(r"\\fs01".into()));
     }
 
     #[test]

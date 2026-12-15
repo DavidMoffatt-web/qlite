@@ -24,6 +24,11 @@ pub fn check(exit: fn()) {
     let var = |name| std::env::var(name).unwrap_or_default();
     let listed = qlite::test_copy::listed(&users, &var("USERDOMAIN"), &var("USERNAME"));
     let Some(dir) = qlite::test_copy::move_to(&here, listed, qlite::test_copy::has_exe) else { return };
+    // Both copies' folders must be ones only administrators can change; otherwise stay put.
+    if !trust::admin_only_folder(&here) || !trust::admin_only_folder(&dir) {
+        debug::emit(|| DebugEvent::CopyMoveSkipped { reason: "a copy's folder isn't locked down to administrators" });
+        return;
+    }
     if MOVING.swap(true, Ordering::Relaxed) {
         return;
     }

@@ -148,6 +148,8 @@ unsafe fn serve(r: &qlite::handover::DecoderRequest) -> Option<isize> {
         if !may_take_from(viewer, r.pid) {
             return None;
         }
+        // Held while the inheritable copies below exist (see `low_spawn::spawn_lock`).
+        let _spawning = super::low_spawn::spawn_lock();
         let me = GetCurrentProcess();
         let mut input = HANDLE::default();
         let mut output = HANDLE::default();

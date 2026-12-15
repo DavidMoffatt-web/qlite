@@ -28,60 +28,97 @@ pub fn without_profiles(bytes: &[u8]) -> Option<Cow<'_, [u8]>> {
     // Nested pictures are searched again at each level; this caps the total work and the
     // copies of split objects, so a crafted file can't make the check run for minutes.
     let mut budget = bytes.len().saturating_mul(8).saturating_add(1 << 20);
-    let patches = find(bytes, 0, &mut budget)?;
+    clean(bytes, &mut budget)
+}
+
+/// `without_profiles` with the work budget passed in, so tests can see how much was used.
+fn clean<'a>(bytes: &'a [u8], budget: &mut usize) -> Option<Cow<'a, [u8]>> {
+    let patches = find(bytes, 0, budget)?;
     if patches.is_empty() {
         return Some(Cow::Borrowed(bytes));
     }
     let mut out = bytes.to_vec();
     for (at, value) in patches {
-        out[at] = value;
+        *out.get_mut(at)? = value;
     }
     Some(Cow::Owned(out))
 }
 
 /// Byte writes, by offset into the bytes searched, that switch off every profile record of
 /// every EMF in `bytes`.
+///
+/// The work is linear in the size of `bytes`, however it is laid out. Every record a walk
+/// steps over is charged to `budget` (at least 8 per record, its size in all), as are the
+/// scan for headers and every copied piece, so the total work can never pass the budget,
+/// which is a small multiple of the input; when it runs out the picture is refused, not
+/// drawn half checked. On top of that, a header that sits on the record chain of the walk
+/// before it is skipped: that walk already went over the same records, so a file packed
+/// with header-like records is walked once, not once per header. A header inside the data
+/// of a record is not on any chain and is still walked, which is how nested pictures are
+/// found.
 fn find(bytes: &[u8], depth: usize, budget: &mut usize) -> Option<Vec<(usize, u8)>> {
     if depth > MAX_DEPTH {
         return None;
     }
     *budget = budget.checked_sub(bytes.len())?;
     let mut patches = Vec::new();
+    // (record boundary reached so far, where the walk stopped) of the last walk.
+    let mut chain: Option<(usize, usize)> = None;
     // Every EMF header, wherever it is: the file's own at 0 and any nested in a comment.
     for i in memchr::memmem::find_iter(bytes, b" EMF").filter(|&i| i >= 40) {
         let start = i - 40;
         if u32_at(bytes, start) == Some(EMR_HEADER) && u32_at(bytes, start + 4).is_some_and(|size| size >= 88) {
-            walk(bytes, start, depth, budget, &mut patches)?;
+            if let Some((cur, stop)) = &mut chain {
+                // Candidates come in rising order, so the cursor only moves forward; its
+                // steps are over records the walk already paid for.
+                while *cur < start && *cur < *stop {
+                    match u32_at(bytes, *cur + 4) {
+                        Some(size) if size >= 8 => *cur += size as usize,
+                        _ => *cur = *stop,
+                    }
+                }
+                if *cur == start && start < *stop {
+                    continue;
+                }
+            }
+            let stop = walk(bytes, start, depth, budget, &mut patches)?;
+            chain = Some((start, stop));
         }
     }
     Some(patches)
 }
 
 /// Switches off the profile records of the EMF at `start`, and checks the split EMF+
-/// objects it carries.
-/// The walk goes on to EOF (or a broken record), not to the header's byte count, since
-/// that count needn't be right.
+/// objects it carries. Returns where the walk stopped. A profile record too small to be
+/// switched off is a broken picture: `None`, so it isn't drawn.
+/// The walk ends at the first record that isn't well formed, not at the header's byte count,
+/// since that count needn't be right. For the picture that starts the bytes (the one drawn)
+/// it goes on past EOF too, so a profile record placed after it is switched off as well. A
+/// picture found inside another's data stops at its EOF, as the records after it are the
+/// outer picture's, which its own walk covers: so several such pictures cost one pass each
+/// over their own records, not over the rest of the file.
 fn walk(
     bytes: &[u8],
     start: usize,
     depth: usize,
     budget: &mut usize,
     patches: &mut Vec<(usize, u8)>,
-) -> Option<()> {
+) -> Option<usize> {
     let end = bytes.len();
     let mut split = Split::default();
     let mut at = start;
-    while at + 8 <= end {
+    while at.checked_add(8).is_some_and(|e| e <= end) {
         let (Some(kind), Some(size)) =
             (u32_at(bytes, at), u32_at(bytes, at + 4).map(|s| s as usize))
         else {
             break;
         };
-        if size < 8 || size % 4 != 0 || at + size > end {
+        if size < 8 || size % 4 != 0 || at.checked_add(size).is_none_or(|e| e > end) {
             break;
         }
+        *budget = budget.checked_sub(size)?;
         if at > start && PROFILE_RECORDS.contains(&kind) {
-            switch_off(at, size, |off, v| patches.push((off, v)));
+            switch_off(at, size, |off, v| patches.push((off, v)))?;
         } else if kind == EMR_COMMENT && u32_at(bytes, at + 12) == Some(EMF_PLUS) {
             let data_end = (at + 12)
                 .saturating_add(u32_at(bytes, at + 8)? as usize)
@@ -89,16 +126,18 @@ fn walk(
             split.records(bytes, at + 16, data_end, depth, budget, patches)?;
         }
         at += size;
-        if kind == EMR_EOF {
+        if kind == EMR_EOF && start > 0 {
             break;
         }
     }
-    Some(())
+    Some(at)
 }
 
 /// Turns the record at `at` into an empty comment of the same size: type 70, its data size,
 /// and a zero first word, so it isn't read as an EMF+ or public comment either.
-fn switch_off(at: usize, size: usize, mut write: impl FnMut(usize, u8)) {
+/// `None` (nothing written) when the record is too small to hold those fields.
+fn switch_off(at: usize, size: usize, mut write: impl FnMut(usize, u8)) -> Option<()> {
+    let data_size = u32::try_from(size.checked_sub(12)?).ok()?;
     let mut put = |off: usize, v: u32| {
         v.to_le_bytes()
             .iter()
@@ -106,10 +145,11 @@ fn switch_off(at: usize, size: usize, mut write: impl FnMut(usize, u8)) {
             .for_each(|(i, b)| write(at + off + i, *b))
     };
     put(0, EMR_COMMENT);
-    put(8, (size - 12) as u32);
+    put(8, data_size);
     if size >= 16 {
         put(12, 0);
     }
+    Some(())
 }
 
 /// EMF+ objects too big for one record, being put back together by object id.
@@ -419,5 +459,102 @@ mod tests {
         assert!(without_profiles(&huge).is_some());
         huge.truncate(60);
         assert!(without_profiles(&huge).is_some());
+    }
+
+    /// `count` header-like records back to back, as one run of bytes.
+    fn header_run(count: usize) -> Vec<u8> {
+        let one = emf(&[]);
+        let header = &one[..108];
+        header.repeat(count)
+    }
+
+    fn used(bytes: &[u8]) -> (bool, usize) {
+        let start = bytes.len() * 8 + (1 << 20);
+        let mut budget = start;
+        let ok = clean(bytes, &mut budget).is_some();
+        (ok, start - budget)
+    }
+
+    #[test]
+    fn a_run_of_header_like_records_is_walked_once() {
+        let bytes = header_run(60_000); // about 6.5 MB
+        let (ok, work) = used(&bytes);
+        assert!(ok);
+        assert!(work <= bytes.len() * 3, "work {work} for {} bytes", bytes.len());
+        // The same run inside the data of one record is found and walked once as well.
+        let nested = emf(&[record(EMR_COMMENT, &bytes)]);
+        let (ok, work) = used(&nested);
+        assert!(ok);
+        assert!(work <= nested.len() * 3, "work {work} for {} bytes", nested.len());
+    }
+
+    #[test]
+    fn many_pictures_inside_comments_cost_one_pass_each() {
+        // Each nested picture's walk stops at its own EOF instead of running on over the
+        // rest of the file, so many of them in a big file stay within a small multiple.
+        let inner = emf(&[profile(), rectangle()]);
+        let mut records = Vec::new();
+        for _ in 0..200 {
+            records.push(record(EMR_COMMENT, &inner));
+            records.push(record(EMR_COMMENT, &vec![0u8; 20_000]));
+        }
+        let bytes = emf(&records);
+        let (ok, work) = used(&bytes);
+        assert!(ok);
+        assert!(work <= bytes.len() * 3, "work {work} for {} bytes", bytes.len());
+        // Every nested profile record became a comment.
+        let p = profile();
+        let count = |b: &[u8]| b.windows(p.len()).filter(|w| *w == p.as_slice()).count();
+        assert_eq!(count(&bytes), 200);
+        assert_eq!(count(&without_profiles(&bytes).unwrap()), 0);
+    }
+
+    #[test]
+    fn work_over_the_budget_refuses_the_picture() {
+        let bytes = emf(&[profile(), rectangle()]);
+        let mut budget = 16;
+        assert!(clean(&bytes, &mut budget).is_none());
+    }
+
+    #[test]
+    fn a_profile_record_with_only_a_header_is_refused() {
+        let tiny = record(113, &[]);
+        assert_eq!(tiny.len(), 8);
+        // In the middle.
+        let bytes = emf(&[rectangle(), tiny.clone(), rectangle()]);
+        assert!(without_profiles(&bytes).is_none());
+        // At the very end of the bytes.
+        let mut bytes = emf(&[rectangle()]);
+        bytes.truncate(108);
+        bytes.extend_from_slice(&tiny);
+        assert!(without_profiles(&bytes).is_none());
+        // Too small for the fields written, but not header only.
+        let mut bytes = emf(&[]);
+        bytes.truncate(108);
+        bytes.extend_from_slice(&[98, 0, 0, 0, 8, 0, 0, 0]);
+        assert!(without_profiles(&bytes).is_none());
+        // Size 12 holds the fields and is switched off.
+        let ok = emf(&[record(98, &[1, 0, 0, 0])]);
+        assert!(without_profiles(&ok).is_some());
+        let mut out = Vec::new();
+        assert!(switch_off(0, 8, |o, v| out.push((o, v))).is_none() && out.is_empty());
+    }
+
+    #[test]
+    fn a_profile_record_after_eof_is_switched_off() {
+        let mut bytes = emf(&[rectangle()]);
+        bytes.extend_from_slice(&profile());
+        bytes.extend_from_slice(&rectangle());
+        assert!(has_profile_name(&bytes));
+        let clean = without_profiles(&bytes).unwrap();
+        assert_eq!(clean.len(), bytes.len());
+        assert_eq!(
+            kinds(&clean),
+            vec![EMR_HEADER, 43, EMR_EOF, EMR_COMMENT, 43]
+        );
+        // Records after EOF that stop being well formed end the walk quietly.
+        let mut bytes = emf(&[rectangle()]);
+        bytes.extend_from_slice(&[0xFF; 20]);
+        assert!(without_profiles(&bytes).is_some());
     }
 }

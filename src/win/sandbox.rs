@@ -61,7 +61,7 @@ use windows::{
                 AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
                 SetInformationJobObject, JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
                 JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS,
-                JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
+                JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
                 JOB_OBJECT_UILIMIT, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
             },
             Threading::{
@@ -220,10 +220,17 @@ unsafe fn low_integrity() -> Step {
     r.map_err(|e| e.to_string())
 }
 
-/// The job's window-system limits, with no clipboard writing either if `no_clipboard_write`.
-/// Global atoms stay allowed: the mark on a pinned window (a window property) is one, and the
-/// Helper has to see it.
-unsafe fn ui_limits(job: Option<HANDLE>, no_clipboard_write: bool) -> Step {
+/// The job's window-system limits. For the photo decoder (`decoder`) there is also no
+/// clipboard writing, no use of other processes' window handles, and no global atoms. A Viewer
+/// gets none of those three: it owns windows and writes the clipboard, and global atoms stay
+/// allowed for it because the mark on a pinned window (a window property) is one, which the
+/// Helper has to see.
+///
+/// The decoder uses no window of its own except the hidden one that apartment-threaded COM
+/// (WIC, Media Foundation) makes. That window belongs to the decoder process, which is inside
+/// its own job, so the handle limit does not touch it: the limit only blocks handles to
+/// windows of processes outside the job.
+unsafe fn ui_limits(job: Option<HANDLE>, decoder: bool) -> Step {
     let job = match job {
         Some(job) => job,
         // No memory-cap job: one for these limits alone, which processes started from here
@@ -245,7 +252,7 @@ unsafe fn ui_limits(job: Option<HANDLE>, no_clipboard_write: bool) -> Step {
             | JOB_OBJECT_UILIMIT_EXITWINDOWS
             | JOB_OBJECT_UILIMIT_READCLIPBOARD
             | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
-            | if no_clipboard_write { JOB_OBJECT_UILIMIT_WRITECLIPBOARD } else { JOB_OBJECT_UILIMIT(0) },
+            | if decoder { JOB_OBJECT_UILIMIT_WRITECLIPBOARD | JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_GLOBALATOMS } else { JOB_OBJECT_UILIMIT(0) },
     };
     let size = std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32;
     SetInformationJobObject(job, JobObjectBasicUIRestrictions, std::ptr::from_ref(&ui).cast(), size).map_err(|e| e.to_string())

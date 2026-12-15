@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering},
         mpsc, OnceLock,
     },
     time::{Duration, Instant},
@@ -115,6 +115,27 @@ fn wants_container(path: &Path) -> bool {
         && qlite::documents::file_access::container_ready(path)
 }
 
+/// When the last "Look up on VirusTotal" was accepted, in ms of [`Instant`] time since the
+/// first one (plus 1, so 0 means never).
+static LAST_LOOK_UP: AtomicU64 = AtomicU64::new(0);
+/// The least time between two accepted look-ups.
+const LOOK_UP_GAP_MS: u64 = 2000;
+
+/// Opens `url` on a thread of its own (starting a browser can be slow), unless one was
+/// opened less than [`LOOK_UP_GAP_MS`] ago. On the hook's thread: takes no locks.
+fn look_up(url: String) -> bool {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let now = START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1;
+    let last = LAST_LOOK_UP.load(Ordering::Relaxed);
+    // A look-up that comes too soon is dropped but answered yes: a no would send the Viewer
+    // to open the page itself.
+    if (last != 0 && now.saturating_sub(last) < LOOK_UP_GAP_MS) || LAST_LOOK_UP.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return true;
+    }
+    // ShellExecute needs more than the usual small stack.
+    std::thread::Builder::new().name("look-up".into()).stack_size(256 << 10).spawn(move || super::update::open_url(&url)).is_ok()
+}
+
 /// Posts an event to the worker thread. Cheap enough for the hook: a channel send and one
 /// `SetEvent`.
 fn post(event: Event) {
@@ -201,6 +222,8 @@ pub fn run() {
         return;
     };
     let _ = INBOX_EVENT.set(inbox_event.0 as isize);
+    // The staging folders' spellings, worked out here once so the hook thread never does it.
+    let _ = super::copy_out::plausible_roots();
     let (tx, rx) = mpsc::channel::<Event>();
     let _ = TX.set(tx);
     // The icon exists before the worker starts, so even a notice at start has somewhere to go.
@@ -359,15 +382,19 @@ extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 reload_settings();
                 true
             }
-            // "Copy to..." in an archive's listing: checked there, then a folder dialog and
-            // the copy on a thread of their own.
-            Some(Request::CopyOut(req)) => super::copy_out::requested(req),
+            // "Copy to..." in an archive's listing: only its spelling is checked here (no file
+            // is touched); the worker does the rest and answers the Viewer when it is done or
+            // refused.
+            Some(Request::CopyOut(req)) => {
+                let ok = super::copy_out::plausible(&req);
+                if ok {
+                    post(Event::CopyOut(req));
+                }
+                ok
+            }
             // A program card's "Look up on VirusTotal", opened off this (the keyboard hook's)
             // thread, since starting a browser can be slow.
-            Some(Request::LookUp(url)) => {
-                let _ = std::thread::Builder::new().name("look-up".into()).spawn(move || super::update::open_url(&url));
-                true
-            }
+            Some(Request::LookUp(url)) => look_up(url),
             // Pin reports and settings saves: the work happens on the worker, never on this
             // (the keyboard hook's) thread.
             Some(Request::Event(e)) => {
@@ -492,6 +519,8 @@ impl Inbox for Win32 {
     fn wait(&mut self, deadline: Option<Instant>, ready: bool) -> Wake {
         loop {
             match self.rx.try_recv() {
+                // A "Copy to...": started here, on the worker, not by the logic.
+                Ok(Event::CopyOut(req)) => super::copy_out::requested(req),
                 Ok(event) => return Wake::Event(event),
                 Err(mpsc::TryRecvError::Disconnected) => return Wake::Closed,
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -662,14 +691,18 @@ impl ViewerProcess for Win32 {
             let mut env: Vec<(&str, &std::ffi::OsStr)> =
                 settings.iter().map(|s| (qlite::settings::SETTINGS_ENV, s.as_os_str())).collect();
             let started = Instant::now();
+            // The settings' text, for a Viewer in the AppContainer, which can't open them (read
+            // before the spawn lock is taken).
+            let texts = if wants_container(path) { container_texts(settings.as_deref()) } else { None };
+            // Held from making the inheritable handles (the log's, and the container's) until
+            // the Viewer exists and they are closed.
+            let spawning = super::low_spawn::spawn_lock();
             // It can't open the debug log itself: it is given a handle that may only append.
             let log = debug::for_viewer();
             if let Some((_, (name, value))) = &log {
                 env.push((name, value.as_ref()));
             }
             let log_handle = log.as_ref().map(|(h, _)| *h);
-            // The settings' text, for a Viewer in the AppContainer, which can't open them.
-            let texts = if wants_container(path) { container_texts(settings.as_deref()) } else { None };
             let in_container = texts.as_ref().and_then(|(user, admin)| {
                 let mut env = env.clone();
                 env.push((qlite::settings::SETTINGS_TEXT_ENV, user.as_os_str()));
@@ -691,6 +724,7 @@ impl ViewerProcess for Win32 {
                     let _ = CloseHandle(handle);
                 }
             }
+            drop(spawning);
             match spawned {
                 Ok(child) => {
                     let pid = child.pid;
@@ -718,7 +752,11 @@ impl ViewerProcess for Win32 {
             cmd.env(qlite::settings::SETTINGS_ENV, settings);
         }
         let started = Instant::now();
-        match cmd.spawn() {
+        let spawned = {
+            let _spawning = super::low_spawn::spawn_lock();
+            cmd.spawn()
+        };
+        match spawned {
             Ok(child) => {
                 let pid = child.id();
                 debug::emit(|| DebugEvent::ViewerSpawn {
@@ -796,6 +834,7 @@ impl Tray for Win32 {
             unsafe {
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
             }
+            let _spawning = super::low_spawn::spawn_lock();
             cmd.spawn()
         });
         if started.is_err() {

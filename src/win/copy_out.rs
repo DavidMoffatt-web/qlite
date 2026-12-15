@@ -23,7 +23,7 @@ use std::{
     io,
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
 };
 
 use qlite::{
@@ -36,7 +36,7 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, HWND, WAIT_OBJECT_0},
         Storage::FileSystem::{
-            GetFileInformationByHandle, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            GetDiskFreeSpaceExW, GetFileInformationByHandle, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
             FILE_NAME_NORMALIZED, FILE_SHARE_READ, FILE_SHARE_WRITE,
         },
         System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE},
@@ -196,38 +196,94 @@ pub fn finished(data: &str) -> bool {
     }
 }
 
-/// The Helper got [`COPY_OUT`]: checks it, then asks for a folder and copies on a thread of
-/// its own (never on the keyboard hook's). False if refused.
-pub fn requested(req: handover::CopyOutRequest) -> bool {
+/// The staging roots as text, worked out once (a path on a slow drive must not cost the
+/// keyboard hook's thread anything later).
+pub fn plausible_roots() -> &'static [String] {
+    static ROOTS: OnceLock<Vec<String>> = OnceLock::new();
+    ROOTS.get_or_init(|| staging_roots().iter().map(|r| r.to_string_lossy().into_owned()).collect())
+}
+
+/// Whether a [`COPY_OUT`] request's staging folder sits under one of the staging roots,
+/// judged by its spelling alone: no file is opened. On the keyboard hook's thread.
+pub fn plausible(req: &handover::CopyOutRequest) -> bool {
+    req.staging.to_str().is_some_and(|s| copy_out::under_a_root(s, plausible_roots()))
+}
+
+/// Pids of Previews that have a "Copy to..." running.
+static BUSY: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// A Preview's turn at "Copy to...", given back when dropped (so on every way out).
+struct Turn(u32);
+
+impl Turn {
+    /// None if `pid` has a copy running already.
+    fn take(pid: u32) -> Option<Turn> {
+        let mut busy = BUSY.lock().unwrap_or_else(|p| p.into_inner());
+        if busy.contains(&pid) {
+            return None;
+        }
+        busy.push(pid);
+        Some(Turn(pid))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        BUSY.lock().unwrap_or_else(|p| p.into_inner()).retain(|&p| p != self.0);
+    }
+}
+
+/// The Helper's worker got [`COPY_OUT`] (its spelling already checked on the hook's thread):
+/// checks the rest, then starts the process that asks for a folder and copies. A Preview that
+/// is refused here is told so the way a failed copy is.
+pub fn requested(req: handover::CopyOutRequest) {
     let hwnd = HWND(req.hwnd as *mut _);
-    let Some(pid) = our_preview(hwnd) else { return false };
+    // Not a Preview of ours: nobody to answer.
+    let Some(pid) = our_preview(hwnd) else { return };
+    let reply = req.staging.clone();
+    if let Err(why) = start_copy(req, pid) {
+        let data = handover::copy_done(&reply, &CopyOutcome::Failed(why.to_string()));
+        super::instance::send(hwnd, COPY_DONE, Some(Path::new(&data)));
+    }
+}
+
+fn start_copy(req: handover::CopyOutRequest, pid: u32) -> Result<(), &'static str> {
+    // One at a time per Preview, until its process is done.
+    let turn = Turn::take(pid).ok_or("A copy is already running: finish or cancel it first")?;
     // Opened now and held until the copy is over: what is checked is what is copied.
-    let Some(held) = hold_staging(&req.staging, pid) else { return false };
+    let held = hold_staging(&req.staging, pid).ok_or("Couldn't read the unpacked files")?;
     // The files this Helper handed that process: a Viewer it never handed anything gets
     // copies marked as from the Internet.
     let args = qlite::cli::CopyOutArgs { window: req.hwnd, items: req.items, staging: held.path.clone(), reply: req.staging, archives: shown_by(pid) };
     // The dialog and the copy run in a short-lived process of their own: a shell folder dialog
     // loads about 10 MB the Helper would otherwise keep until it restarts.
-    let Ok(exe) = std::env::current_exe() else { return false };
-    let Ok(mut child) = std::process::Command::new(exe).args(qlite::cli::copy_out_args(&args)).spawn() else { return false };
+    let exe = std::env::current_exe().map_err(|_| "Couldn't start the copy")?;
+    let mut command = std::process::Command::new(exe);
+    command.args(qlite::cli::copy_out_args(&args));
+    let spawned = {
+        let _spawning = super::low_spawn::spawn_lock();
+        command.spawn()
+    };
+    let mut child = spawned.map_err(|_| "Couldn't start the copy")?;
     unsafe {
         // The click that asked was the user's: let the dialog come to the front.
         let _ = AllowSetForegroundWindow(child.id());
     }
-    // Holds the staging folder until that process is done; answers for it if it died
-    // without answering.
-    std::thread::Builder::new()
-        .name("copy-out".into())
-        .spawn(move || {
-            let answered = child.wait().is_ok_and(|s| s.success());
-            drop(held);
-            if !answered {
-                let failed = CopyOutcome::Failed("The copy stopped unexpectedly".to_string());
-                let data = handover::copy_done(&args.reply, &failed);
-                super::instance::send(HWND(args.window as *mut _), COPY_DONE, Some(Path::new(&data)));
-            }
-        })
-        .is_ok()
+    // Holds the staging folder and the Preview's turn until that process is done; answers for
+    // it if it died without answering.
+    let waiter = std::thread::Builder::new().name("copy-out".into()).stack_size(64 << 10).spawn(move || {
+        let answered = child.wait().is_ok_and(|s| s.success());
+        drop(held);
+        drop(turn);
+        if !answered {
+            let failed = CopyOutcome::Failed("The copy stopped unexpectedly".to_string());
+            let data = handover::copy_done(&args.reply, &failed);
+            super::instance::send(HWND(args.window as *mut _), COPY_DONE, Some(Path::new(&data)));
+        }
+    });
+    // No thread to wait: the child runs on by itself and answers for itself.
+    let _ = waiter;
+    Ok(())
 }
 
 /// The "Copy to..." process the Helper starts ([`qlite::cli::Role::CopyOut`]): checks the
@@ -302,11 +358,18 @@ pub fn open_plain(path: &Path) -> io::Result<Opened> {
     unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }.map_err(io::Error::other)?;
     const REPARSE_POINT: u32 = 0x400;
     const DIRECTORY: u32 = 0x10;
+    const SPARSE_FILE: u32 = 0x200;
     let attributes = info.dwFileAttributes;
     if !(Seen { owner: None, reparse: attributes & REPARSE_POINT != 0, links: info.nNumberOfLinks }).plain() {
         return Ok(Opened::Skip);
     }
-    Ok(if attributes & DIRECTORY != 0 { Opened::Dir(f) } else { Opened::File(f) })
+    Ok(if attributes & DIRECTORY != 0 {
+        Opened::Dir(f)
+    } else if attributes & SPARSE_FILE != 0 {
+        Opened::Sparse
+    } else {
+        Opened::File(f)
+    })
 }
 
 /// Where an open file or folder really is (`\\?\C:\...`).
@@ -357,11 +420,25 @@ fn run(owner: HWND, items: usize, staging: &Held, mark: Option<&str>) -> CopyOut
         Ok(d) => d,
         Err(e) => return CopyOutcome::Failed(e),
     };
-    match copy_out::copy_into(&staging.path, &dest.path, mark, open_plain) {
+    match copy_out::copy_into(&staging.path, &dest.path, mark, open_plain, volume_of(&dest)) {
         // Named as the user picked it, not by its \\?\ path.
         Ok(c) => CopyOutcome::Done(c.message(&picked)),
         Err(e) => CopyOutcome::Failed(e),
     }
+}
+
+/// What the volume under the held destination folder can do: whether it holds named streams
+/// (the mark), and how much space is free for this user. Either that can't be read is left
+/// as "no" and "unknown", so the copy goes on as it would without the check.
+fn volume_of(dest: &Held) -> copy_out::Volume {
+    const FILE_NAMED_STREAMS: u32 = 0x0004_0000;
+    let mut flags = 0u32;
+    let streams = unsafe { GetVolumeInformationByHandleW(HANDLE(dest._dir.as_raw_handle()), None, None, None, Some(&mut flags), None) }.is_ok()
+        && flags & FILE_NAMED_STREAMS != 0;
+    let mut free = 0u64;
+    let path = HSTRING::from(dest.path.as_os_str());
+    let free = unsafe { GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), Some(&mut free), None, None) }.is_ok().then_some(free);
+    copy_out::Volume { streams, free }
 }
 
 fn pick_folder(owner: HWND, title: &str) -> Option<PathBuf> {

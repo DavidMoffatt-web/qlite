@@ -64,8 +64,8 @@ fn the_copy_takes_only_plain_files_and_marks_them() {
     let out = s.0.join("out");
     fs::create_dir(&out).unwrap();
     let mark = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.com/a.zip\r\n";
-    let c = copy_out::copy_into(&staging, &out, Some(mark), open_plain).unwrap();
-    assert_eq!(c, copy_out::Copied { files: 2, bytes: 5 });
+    let c = copy_out::copy_into(&staging, &out, Some(mark), open_plain, copy_out::Volume::UNKNOWN).unwrap();
+    assert_eq!(c, copy_out::Copied { files: 2, bytes: 5, ..Default::default() });
     assert!(!out.join("sub").join("j").exists());
     assert!(!out.join("hard.txt").exists());
     let stream = |p: &Path| fs::read_to_string(format!("{}:Zone.Identifier", p.display())).unwrap();

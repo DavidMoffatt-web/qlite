@@ -83,7 +83,7 @@ check = false        # you update with --admin-update; qlite makes no network re
 
 [security]
 sandbox = true       # users can't turn the preview lock-down off
-trusted_servers = ["fs01", "files.corp.local"]   # pictures from these load without asking
+trusted_servers = ["fs01", "files.corp.local", "*.corp.local"]   # pictures from these load without asking
 
 [apps]
 everything = false   # experimental file manager support stays off
@@ -181,8 +181,11 @@ A Markdown or SVG file can show pictures from another computer (`\\fs01\share\lo
 Opening one signs in to that computer as the user, so qlite doesn't open it unless the computer
 is listed in `trusted_servers` under `[security]`, the file itself is on that computer, or the
 user clicks **Load pictures** on the preview (never offered for downloaded files). List your
-own file servers here so their pictures just show. Setting it here also stops users from
-changing the list. Drive letters, mapped drives included, always load.
+own file servers here so their pictures just show. An entry is an exact name
+(`files.corp.local`), `*.corp.local` for every computer in a domain, or a short name (`fs01`),
+which also covers its full name in this computer's own domain (`fs01.corp.local`). A WebDAV
+address with a port (`fs01@ssl@443`) needs an entry of its own. Setting it here also stops users
+from changing the list. Drive letters, mapped drives included, always load.
 
 ### Blocking NTLM sign-ins
 
@@ -229,7 +232,9 @@ run from an administrator command prompt:
     start /wait "" "C:\Program Files\qlite\qlite.exe" --admin-update \\server\share\qlite-<version>-win-x64.zip
     echo %errorlevel%
 
-qlite refuses the zip unless `SHA256SUMS.txt` is beside it, lists it and matches. Without a zip
+qlite refuses the zip unless `SHA256SUMS.txt` is beside it, lists it and matches. That file guards
+against a damaged download, not a changed one, so take the zip from the release page itself, not
+from a share or mail someone else could have written to. Without a zip
 path, `--admin-update` downloads the newest release from GitHub and checks it the same way. It
 installs into the folder `qlite.exe` is in, prints each step, and doesn't ask for elevation: if it
 can't write to the folder it says so and exits with 2. (`qlite.exe` has no console of its own, so
@@ -257,6 +262,10 @@ the main one and name the users who get it. In the administrator window:
    that channel. Later presses update it. **Roll back test copy** swaps its previous version back.
 3. Type the test users in **Test users** (`alice`, or `DOMAIN\alice`, separated by commas) and
    press **Save**.
+
+The test copy, and **Start qlite for every user when they sign in**, are only offered and used when
+the folders involved are ones only administrators can change (Program Files is one); in a folder
+users can write to, the window greys them out and a listed user stays on the main copy.
 
 Everyone still starts the main copy. A listed user's qlite hands over to the test copy at start,
 and within seconds of being added to the list (once their previews close). Take a name off and that

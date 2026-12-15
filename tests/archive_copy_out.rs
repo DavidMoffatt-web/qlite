@@ -28,7 +28,7 @@ fn stand_in(staging: &Path, _items: usize, done: Box<dyn FnOnce(CopyOutcome) + S
     let dests = DEST.lock().unwrap().clone();
     let dest = dests.iter().map(|(_, d)| d).find(|d| d.join(".mine").exists() && marker_matches(staging, d));
     match dest {
-        Some(d) => match copy_out::copy_into(staging, d, None, copy_out::open_portable) {
+        Some(d) => match copy_out::copy_into(staging, d, None, copy_out::open_portable, copy_out::Volume::UNKNOWN) {
             Ok(c) => done(CopyOutcome::Done(c.message(d))),
             Err(e) => done(CopyOutcome::Failed(e)),
         },
@@ -162,8 +162,8 @@ fn the_copy_never_replaces_and_numbers_before_the_extension() {
     let out = dir.join("out");
     std::fs::create_dir(&out).unwrap();
     std::fs::write(out.join("a.txt"), b"old").unwrap();
-    let c = copy_out::copy_into(&staging, &out, None, copy_out::open_portable).unwrap();
-    assert_eq!(c, copy_out::Copied { files: 2, bytes: 4 });
+    let c = copy_out::copy_into(&staging, &out, None, copy_out::open_portable, copy_out::Volume::UNKNOWN).unwrap();
+    assert_eq!(c, copy_out::Copied { files: 2, bytes: 4, ..Default::default() });
     assert_eq!(std::fs::read(out.join("a.txt")).unwrap(), b"old");
     assert_eq!(std::fs::read(out.join("a (2).txt")).unwrap(), b"new");
     assert_eq!(std::fs::read(out.join("d").join("b.txt")).unwrap(), b"b");
@@ -182,7 +182,7 @@ fn links_in_the_staging_folder_are_never_followed() {
     std::os::unix::fs::symlink(secret.join("s.txt"), staging.join("top-link.txt")).unwrap();
     let out = dir.join("out");
     std::fs::create_dir(&out).unwrap();
-    copy_out::copy_into(&staging, &out, None, copy_out::open_portable).unwrap();
+    copy_out::copy_into(&staging, &out, None, copy_out::open_portable, copy_out::Volume::UNKNOWN).unwrap();
     assert!(!out.join("d").join("link").exists());
     assert!(!out.join("top-link.txt").exists());
 }
@@ -272,15 +272,15 @@ fn every_copied_file_gets_the_mark_and_folders_do_not() {
     std::fs::write(staging.join("d").join("e").join("doc.docx"), b"PK").unwrap();
     let out = dir.join("out");
     std::fs::create_dir(&out).unwrap();
-    let c = copy_out::copy_into(&staging, &out, Some(DOWNLOADED), copy_out::open_portable).unwrap();
-    assert_eq!(c, copy_out::Copied { files: 2, bytes: 4 });
+    let c = copy_out::copy_into(&staging, &out, Some(DOWNLOADED), copy_out::open_portable, copy_out::Volume::UNKNOWN).unwrap();
+    assert_eq!(c, copy_out::Copied { files: 2, bytes: 4, ..Default::default() });
     assert_eq!(std::fs::read_to_string(stream(&out.join("setup.exe"))).unwrap(), DOWNLOADED);
     assert_eq!(std::fs::read_to_string(stream(&out.join("d").join("e").join("doc.docx"))).unwrap(), DOWNLOADED);
     assert!(!stream(&out.join("d")).exists());
     // No mark asked for, none written.
     let out2 = dir.join("out2");
     std::fs::create_dir(&out2).unwrap();
-    copy_out::copy_into(&staging, &out2, None, copy_out::open_portable).unwrap();
+    copy_out::copy_into(&staging, &out2, None, copy_out::open_portable, copy_out::Volume::UNKNOWN).unwrap();
     assert!(!stream(&out2.join("setup.exe")).exists());
 }
 
@@ -321,10 +321,126 @@ fn what_the_opener_refuses_is_not_copied_and_what_it_opens_is_read_through_its_h
     std::fs::write(staging.join("d").join("ok.txt"), b"ok").unwrap();
     let out = dir.join("out");
     std::fs::create_dir(&out).unwrap();
-    let c = copy_out::copy_into(&staging, &out, None, skipping_open).unwrap();
-    assert_eq!(c, copy_out::Copied { files: 2, bytes: 3 });
+    let c = copy_out::copy_into(&staging, &out, None, skipping_open, copy_out::Volume::UNKNOWN).unwrap();
+    assert_eq!(c, copy_out::Copied { files: 2, bytes: 3, ..Default::default() });
     assert!(out.join("keep.txt").exists() && out.join("d").join("ok.txt").exists());
     assert!(!out.join("skip-me.txt").exists());
     assert!(!out.join("d").join("skip-me.bin").exists());
     assert!(!out.join("d").join("skip-me-dir").exists());
+}
+
+fn staged(dir: &TempDir, files: &[(&str, &[u8])]) -> (PathBuf, PathBuf) {
+    let staging = dir.join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    for (name, data) in files {
+        let p = staging.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    }
+    let out = dir.join("out");
+    std::fs::create_dir(&out).unwrap();
+    (staging, out)
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn staged_names_are_made_safe_at_every_level() {
+    let dir = TempDir::new("copy-names");
+    let (staging, out) = staged(
+        &dir,
+        &[("x.", b"1"), ("y ", b"2"), ("CON", b"3"), ("aux.txt", b"4"), ("a:b", b"5"), ("d:1/z.", b"6"), ("d:1/NUL.txt", b"7"), ("ok.txt", b"8")],
+    );
+    copy_out::copy_into(&staging, &out, None, copy_out::open_portable, copy_out::Volume::UNKNOWN).unwrap();
+    assert_eq!(names(&out), ["_CON", "_aux.txt", "a_b", "d_1", "ok.txt", "x", "y"]);
+    assert_eq!(names(&out.join("d_1")), ["_NUL.txt", "z"]);
+}
+
+#[test]
+fn names_that_come_out_the_same_are_numbered_not_refused() {
+    let dir = TempDir::new("copy-same");
+    let (staging, out) = staged(&dir, &[("d/a:b", b"1"), ("d/a_b", b"22"), ("d/a?b", b"333")]);
+    let c = copy_out::copy_into(&staging, &out, None, copy_out::open_portable, copy_out::Volume::UNKNOWN).unwrap();
+    assert_eq!((c.files, c.bytes), (3, 6));
+    assert_eq!(names(&out.join("d")), ["a_b", "a_b (2)", "a_b (3)"]);
+}
+
+#[test]
+fn a_copy_that_does_not_fit_copies_nothing() {
+    let dir = TempDir::new("copy-space");
+    let (staging, out) = staged(&dir, &[("a.bin", &[0u8; 1000]), ("d/b.bin", &[0u8; 1000])]);
+    let tight = copy_out::Volume { streams: false, free: Some(1999) };
+    let e = copy_out::copy_into(&staging, &out, None, copy_out::open_portable, tight).unwrap_err();
+    assert!(e.starts_with("Not enough free space at the destination: needs "), "{e}");
+    assert!(names(&out).is_empty());
+    let enough = copy_out::Volume { streams: false, free: Some(2020) };
+    assert_eq!(copy_out::copy_into(&staging, &out, None, copy_out::open_portable, enough).unwrap().files, 2);
+}
+
+#[test]
+fn space_check_keeps_a_margin_of_one_percent_up_to_64_mb() {
+    assert!(copy_out::fits(990, 1000));
+    assert!(!copy_out::fits(991, 1000));
+    assert!(copy_out::fits(0, 0));
+    let big = 100u64 << 30;
+    assert!(copy_out::fits(big - (64 << 20), big));
+    assert!(!copy_out::fits(big - (64 << 20) + 1, big));
+    assert!(!copy_out::fits(1, 0));
+}
+
+/// Opens every file named "sparse*" as a sparse one, as the Windows opener does.
+fn sparse_open(p: &Path) -> std::io::Result<copy_out::Opened> {
+    if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("sparse")) {
+        return Ok(copy_out::Opened::Sparse);
+    }
+    copy_out::open_portable(p)
+}
+
+#[test]
+fn sparse_files_are_skipped_and_counted() {
+    let dir = TempDir::new("copy-sparse");
+    let (staging, out) = staged(&dir, &[("sparse.bin", b"s"), ("d/sparse2", b"s"), ("ok.txt", b"ok")]);
+    let c = copy_out::copy_into(&staging, &out, None, sparse_open, copy_out::Volume { streams: true, free: Some(1 << 30) }).unwrap();
+    assert_eq!((c.files, c.sparse), (1, 2));
+    assert!(out.join("ok.txt").exists() && !out.join("sparse.bin").exists() && !out.join("d").join("sparse2").exists());
+    assert!(c.message(&out).ends_with("(2 sparse files were skipped)"));
+}
+
+#[test]
+fn marks_that_could_not_be_written_are_counted_where_the_volume_holds_them() {
+    let dir = TempDir::new("copy-unmarked");
+    let (staging, out) = staged(&dir, &[("a.txt", b"a"), ("b.txt", b"b"), ("c.txt", b"c")]);
+    // A stream already there for two of the names makes writing theirs fail.
+    for n in ["a.txt", "b.txt"] {
+        std::fs::write(out.join(format!("{n}{}", copy_out::ZONE_STREAM)), b"x").unwrap();
+    }
+    let ntfs = copy_out::Volume { streams: true, free: None };
+    let c = copy_out::copy_into(&staging, &out, Some(DOWNLOADED), copy_out::open_portable, ntfs).unwrap();
+    assert_eq!((c.files, c.unmarked), (3, 2));
+    assert_eq!(std::fs::read(out.join("a.txt")).unwrap(), b"a", "the copy stays");
+    assert!(c.message(&out).contains("(2 couldn't be marked as downloaded)"));
+}
+
+#[test]
+fn a_volume_without_streams_does_not_count_unmarked_copies() {
+    let dir = TempDir::new("copy-fat");
+    let (staging, out) = staged(&dir, &[("a.txt", b"a")]);
+    std::fs::write(out.join(format!("a.txt{}", copy_out::ZONE_STREAM)), b"x").unwrap();
+    let fat = copy_out::Volume { streams: false, free: None };
+    let c = copy_out::copy_into(&staging, &out, Some(DOWNLOADED), copy_out::open_portable, fat).unwrap();
+    assert_eq!((c.files, c.unmarked), (1, 0));
+    assert!(!c.message(&out).contains("couldn't"));
+}
+
+#[test]
+fn result_text_names_what_was_not_marked() {
+    let one = copy_out::Copied { files: 1, bytes: 0, unmarked: 1, sparse: 0 };
+    assert!(one.message(Path::new("D:\\x")).ends_with("to D:\\x (1 couldn't be marked as downloaded)"));
+    let both = copy_out::Copied { files: 5, bytes: 0, unmarked: 2, sparse: 1 };
+    assert!(both.message(Path::new("D:\\x")).starts_with("Copied 5 files ("));
+    assert!(both.message(Path::new("D:\\x")).ends_with("(2 couldn't be marked as downloaded, 1 sparse file was skipped)"));
 }

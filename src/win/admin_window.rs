@@ -113,6 +113,21 @@ fn test_folder() -> Option<PathBuf> {
     folder().map(|d| qlite::test_copy::test_of(&d, qlite::test_copy::has_exe))
 }
 
+/// Said when this copy's folder is one users can change themselves.
+const NOT_LOCKED: &str = "Install qlite in a folder only administrators can change, such as Program Files, to turn on Start for every user and the test copy.";
+
+/// Whether this copy's folder is one only administrators can change (see
+/// `trust::admin_only_folder`): the startup entry for every user points into it.
+fn locked() -> bool {
+    folder().is_some_and(|d| super::trust::admin_only_folder(&d))
+}
+
+/// Whether the test copy may be installed or updated: this copy's folder is locked, and so is
+/// the test copy's if it is already there.
+fn test_allowed(locked: bool) -> bool {
+    locked && test_folder().is_some_and(|t| !t.exists() || super::trust::admin_only_folder(&t))
+}
+
 /// Whether the previous version is there to go back to.
 fn has_previous() -> bool {
     folder().is_some_and(|d| d.join("qlite.exe.old").is_file())
@@ -159,12 +174,11 @@ pub fn run() {
         layout(main, dpi);
         refresh(main);
         let dir = folder().map_or_else(|| "?".to_string(), |d| d.display().to_string());
-        let shared = folder().and_then(|d| super::trust::shared_folder(&d));
         say(main, &format!("qlite {} is installed in {dir}.", update::CURRENT));
         if !super::trust::elevated() {
             say(main, "This window isn't running as administrator, so it can't change that folder. Close it and open qlite.exe with Run as administrator.");
-        } else if shared == Some(false) {
-            say(main, "Note: users can change this folder themselves, so it isn't a shared copy. Each user's own Update now works here too.");
+        } else if !locked() {
+            say(main, NOT_LOCKED);
         }
         say_everyone(main);
         show_users(main);
@@ -271,15 +285,18 @@ fn refresh(main: HWND) {
         }
         let _ = EnableWindow(item(main, ID_ROLLBACK), idle && has_previous());
         let _ = EnableWindow(item(main, ID_CLOSE), !busy());
-        let _ = EnableWindow(item(main, ID_EVERYONE), super::trust::elevated());
+        let locked = locked();
+        let on = super::tray::machine_startup().is_some();
+        // Turning the entry on needs a locked folder; turning it off is always possible.
+        let _ = EnableWindow(item(main, ID_EVERYONE), super::trust::elevated() && (locked || on));
         let _ = EnableWindow(item(main, ID_SETTINGS), super::trust::elevated());
         let test_there = test_folder().is_some_and(|d| d.join("qlite.exe").is_file());
-        let _ = EnableWindow(item(main, ID_TESTUPDATE), idle);
-        let _ = EnableWindow(item(main, ID_TESTROLLBACK), idle && test_there && test_folder().is_some_and(|d| d.join("qlite.exe.old").is_file()));
+        let test_ok = test_allowed(locked);
+        let _ = EnableWindow(item(main, ID_TESTUPDATE), idle && test_ok);
+        let _ = EnableWindow(item(main, ID_TESTROLLBACK), idle && test_ok && test_there && test_folder().is_some_and(|d| d.join("qlite.exe.old").is_file()));
         for id in [ID_TESTCHANNEL, ID_TESTUSERS, ID_TESTSAVE] {
             let _ = EnableWindow(item(main, id), super::trust::elevated());
         }
-        let on = super::tray::machine_startup().is_some();
         SendMessageW(item(main, ID_EVERYONE), BM_SETCHECK, WPARAM(usize::from(on)), LPARAM(0));
     }
 }
@@ -310,6 +327,11 @@ fn same_exe(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// Turns the machine's startup entry on (pointing at this copy) or off.
 fn toggle_everyone(main: HWND) {
     let on = super::tray::machine_startup().is_none();
+    if on && !locked() {
+        say(main, NOT_LOCKED);
+        refresh(main);
+        return;
+    }
     let result = if on { everyone_command().map_or(Ok(()), |c| super::tray::set_machine_startup(Some(&c))) } else { super::tray::set_machine_startup(None) };
     match result {
         Ok(()) if on => say(main, "qlite now starts for every user at their next sign-in. Users already signed in keep the qlite they have."),
@@ -328,7 +350,11 @@ fn open_settings(main: HWND) {
     if qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>()) {
         cmd.arg("--debug");
     }
-    if let Err(e) = cmd.spawn() {
+    let spawned = {
+        let _spawning = super::low_spawn::spawn_lock();
+        cmd.spawn()
+    };
+    if let Err(e) = spawned {
         say(main, &format!("Couldn't open the settings window: {e}"));
     }
 }

@@ -62,6 +62,20 @@ fn copy_out_is_parsed_here() {
 }
 
 #[test]
+fn copy_out_refuses_staging_paths_of_the_wrong_shape() {
+    for bad in [
+        r"\\server\share\qlite-archive-1-1\out-1",
+        r"\\?\C:\t\qlite-archive-1-1\out-1",
+        r"C:\t\..\qlite-archive-1-1\out-1",
+        r"C:/t/qlite-archive-1-1/out-1",
+        r"C:\t\qlite-archive-1-1\out-1\x",
+        r"relative\qlite-archive-1-1\out-1",
+    ] {
+        assert!(helper(COPY_OUT, Some(&format!("5|1|{bad}"))).is_none(), "{bad}");
+    }
+}
+
+#[test]
 fn each_window_takes_only_its_own_tags() {
     let decoder = decoder_request(42, 4, 8, None);
     assert!(matches!(read(Window::DecoderBroker, SPAWN_DECODER, Some(&decoder)), Some(Request::SpawnDecoder(_))));

@@ -128,6 +128,8 @@ pub enum Event<'a> {
     /// The administrator's test users list moves this user to the other copy (the test copy,
     /// or back to the main one): this Helper hands over to the one in `to`.
     CopyMove { to: &'a dyn Display },
+    /// A move to the other copy was skipped (the text says why).
+    CopyMoveSkipped { reason: &'a str },
     /// The preview key the Helper's hook listens for, as the settings file writes it.
     PreviewKey { name: &'a str },
     HookFailed { error: &'a dyn Display },
@@ -239,6 +241,7 @@ impl Event<'_> {
             Event::AdminSettingsChanged => "admin_settings_changed",
             Event::AdminWatchFailed => "admin_watch_failed",
             Event::CopyMove { .. } => "copy_move",
+            Event::CopyMoveSkipped { .. } => "copy_move_skipped",
             Event::PreviewKey { .. } => "preview_key",
             Event::HookFailed { .. } => "hook_failed",
             Event::PipeListening => "pipe_listening",
@@ -318,6 +321,9 @@ impl Event<'_> {
             }
             Event::SelfRestartFailed { error } => {
                 w.display("error", error);
+            }
+            Event::CopyMoveSkipped { reason } => {
+                w.str("reason", reason);
             }
             Event::AdminSettingsIgnored { reason } => {
                 w.str("reason", reason);

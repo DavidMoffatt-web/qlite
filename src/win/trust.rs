@@ -40,8 +40,8 @@ use windows::{
             TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::{
-            CreateDirectoryW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS,
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            CreateDirectoryW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_APPEND_DATA, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA,
         },
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     },
@@ -119,7 +119,7 @@ pub fn open_checked(path: &Path, how: How, whose: Whose) -> Result<File, Refused
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
                 .open(dir)
                 .map_err(|_| Refused::Folder)?;
-            if !seen_trusted(&folder, true) {
+            if !seen_trusted(&folder, true, false) {
                 return Err(Refused::Folder);
             }
             Some(folder)
@@ -133,7 +133,9 @@ pub fn open_checked(path: &Path, how: How, whose: Whose) -> Result<File, Refused
         How::Replace => options.write(true).create(true),
     };
     let file = options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path).map_err(Refused::Io)?;
-    if !seen_trusted(&file, whose == Whose::Admin) {
+    // An administrator's file that is read (the settings) must also be one the user's everyday
+    // rights can't write; what is only appended to (the log) is judged by its owner.
+    if !seen_trusted(&file, whose == Whose::Admin, whose == Whose::Admin && how == How::Read) {
         return Err(Refused::File);
     }
     if how == How::Replace {
@@ -144,33 +146,42 @@ pub fn open_checked(path: &Path, how: How, whose: Whose) -> Result<File, Refused
 
 /// What [`open_checked`] asks of an open file or folder: [`settings::Seen::trusted`] for an
 /// administrator's, else [`settings::Seen::plain`]. The owner is only read when it matters.
-fn seen_trusted(file: &File, admin: bool) -> bool {
+/// With `closed_to_user` an administrator's file must also not be writable by the user's
+/// everyday rights; the owner and that come from one security read.
+fn seen_trusted(file: &File, admin: bool, closed_to_user: bool) -> bool {
     let handle = HANDLE(file.as_raw_handle());
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(handle, &mut info) }.is_err() {
         return false;
     }
-    let owner = if admin { handle_owner(handle) } else { None };
+    let (owner, writable) = if admin { handle_security(handle, closed_to_user.then_some(&FILE_WRITE_RIGHTS[..])) } else { (None, None) };
     let seen = Seen { owner: owner.as_deref(), reparse: info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0, links: info.nNumberOfLinks };
     if admin {
-        seen.trusted()
+        seen.trusted() && (!closed_to_user || writable == Some(false))
     } else {
         seen.plain()
     }
 }
 
-/// The owner of an open file as a string SID.
-fn handle_owner(handle: HANDLE) -> Option<String> {
+/// What the user's everyday rights must not hold on an administrator's file: writing to it.
+const FILE_WRITE_RIGHTS: [u32; 2] = [FILE_WRITE_DATA.0, FILE_APPEND_DATA.0];
+
+/// The owner of an open file as a string SID and, when `rights` are given, whether the user's
+/// everyday token holds any of them on it (None when that can't be told), from one security
+/// read.
+fn handle_security(handle: HANDLE, rights: Option<&[u32]>) -> (Option<String>, Option<bool>) {
     unsafe {
         let mut owner = PSID::default();
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        let status = GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, Some(&mut owner), None, None, None, Some(&mut descriptor));
+        let info = if rights.is_some() { OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION } else { OWNER_SECURITY_INFORMATION };
+        let status = GetSecurityInfo(handle, SE_FILE_OBJECT, info, Some(&mut owner), None, None, None, Some(&mut descriptor));
         if status != ERROR_SUCCESS || owner.0.is_null() {
-            return None;
+            return (None, None);
         }
         let sid = sid_text(owner);
+        let held = rights.and_then(|rights| everyday_holds(descriptor, rights));
         let _ = LocalFree(HLOCAL(descriptor.0));
-        sid
+        (sid, held)
     }
 }
 
@@ -319,20 +330,56 @@ pub fn can_elevate() -> bool {
 pub fn shared_folder(dir: &Path) -> Option<bool> {
     let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
     unsafe {
-        let token = everyday_token()?;
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         let info = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
         let status = GetNamedSecurityInfoW(PCWSTR(wide.as_ptr()), SE_FILE_OBJECT, info, None, None, None, None, &mut descriptor);
         if status != ERROR_SUCCESS || descriptor.0.is_null() {
-            let _ = CloseHandle(token);
             return None;
         }
-        let mapping = GENERIC_MAPPING {
-            GenericRead: FILE_GENERIC_READ.0,
-            GenericWrite: FILE_GENERIC_WRITE.0,
-            GenericExecute: FILE_GENERIC_EXECUTE.0,
-            GenericAll: FILE_ALL_ACCESS.0,
-        };
+        let held = everyday_holds(descriptor, &[FILE_ADD_FILE.0]);
+        let _ = LocalFree(HLOCAL(descriptor.0));
+        held.map(|held| !held)
+    }
+}
+
+/// Whether `dir` is a folder only administrators can change: it is a real folder (not a link
+/// or junction), an administrator owns it (Administrators, SYSTEM or TrustedInstaller), and the
+/// user's everyday rights can't add files to it. Program Files is one. A test copy, and
+/// starting qlite for every user, are only used from such folders, since anyone who can change
+/// a folder's files would be running their own program as every user. The folder is opened
+/// once without following a link and the open folder is asked: one open, one security read.
+pub fn admin_only_folder(dir: &Path) -> bool {
+    let Ok(folder) = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(dir)
+    else {
+        return false;
+    };
+    let handle = HANDLE(folder.as_raw_handle());
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(handle, &mut info) }.is_err() {
+        return false;
+    }
+    let (owner, held) = handle_security(handle, Some(&[FILE_ADD_FILE.0]));
+    let seen = Seen { owner: owner.as_deref(), reparse: info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0, links: 1 };
+    qlite::test_copy::locked_down(&seen, held.map(|held| !held))
+}
+
+/// Whether the user's everyday token (see [`everyday_token`]) is granted any of `rights` by a
+/// security descriptor holding owner, group and DACL. None when it can't be told.
+unsafe fn everyday_holds(descriptor: PSECURITY_DESCRIPTOR, rights: &[u32]) -> Option<bool> {
+    let token = everyday_token()?;
+    let mapping = GENERIC_MAPPING {
+        GenericRead: FILE_GENERIC_READ.0,
+        GenericWrite: FILE_GENERIC_WRITE.0,
+        GenericExecute: FILE_GENERIC_EXECUTE.0,
+        GenericAll: FILE_ALL_ACCESS.0,
+    };
+    let mut any = false;
+    let mut told = true;
+    for &right in rights {
         // PRIVILEGE_SET with room for a few entries: AccessCheck fills it in.
         let mut privileges = [0u64; 8];
         let mut privileges_len = std::mem::size_of_val(&privileges) as u32;
@@ -340,18 +387,22 @@ pub fn shared_folder(dir: &Path) -> Option<bool> {
         let checked = AccessCheck(
             descriptor,
             token,
-            FILE_ADD_FILE.0,
+            right,
             &mapping,
             Some(privileges.as_mut_ptr().cast::<PRIVILEGE_SET>()),
             &mut privileges_len,
             &mut granted,
             &mut allowed,
         );
-        let _ = CloseHandle(token);
-        let _ = LocalFree(HLOCAL(descriptor.0));
-        checked.ok()?;
-        Some(!allowed.as_bool())
+        if checked.is_err() {
+            told = false;
+        } else if allowed.as_bool() {
+            any = true;
+        }
     }
+    let _ = CloseHandle(token);
+    // One right granted is an answer whatever happened to the others.
+    (any || told).then_some(any)
 }
 
 /// A token AccessCheck takes, for this user without elevation: the linked (filtered) token

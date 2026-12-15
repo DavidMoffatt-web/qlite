@@ -10,6 +10,7 @@ use std::{
     ffi::{c_void, OsStr},
     os::windows::ffi::OsStrExt,
     path::Path,
+    sync::{Mutex, MutexGuard},
 };
 
 use windows::{
@@ -17,8 +18,8 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE},
         Security::{
-            CreateWellKnownSid, SECURITY_CAPABILITIES, DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TokenIntegrityLevel, TokenPrimary,
-            WinLowLabelSid, PSID, SID_AND_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+            CreateRestrictedToken, CreateWellKnownSid, GetTokenInformation, SECURITY_CAPABILITIES, DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TokenIntegrityLevel, TokenPrimary,
+            WinBuiltinAdministratorsSid, WinLowLabelSid, DISABLE_MAX_PRIVILEGE, TokenLinkedToken, TokenOwner, TokenUser, TOKEN_LINKED_TOKEN, TOKEN_OWNER, TOKEN_USER, PSID, SID_AND_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
             TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
         },
         System::Threading::{
@@ -28,6 +29,17 @@ use windows::{
         },
     },
 };
+
+/// The one lock for starting child processes in the Helper. A child started with
+/// `std::process::Command` inherits every inheritable handle the Helper holds at that moment,
+/// so a thread that makes an inheritable handle for one child (a pipe end, the debug log, the
+/// ready event) holds this from making it until the child exists and the handle is closed,
+/// and every other thread holds it around `Command::spawn`. Hold it only while creating a
+/// child, never across a wait or a dialog, and never take it twice on one thread.
+pub fn spawn_lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// A process started here: its id and a handle to it (the caller closes it).
 pub struct Started {
@@ -42,13 +54,33 @@ fn low_token() -> Result<HANDLE, String> {
     TOKEN.get_or_init(|| make_low_token().map(|h| h.0 as isize)).clone().map(|h| HANDLE(h as *mut c_void))
 }
 
+/// The token a Preview starts from, lowered. When this process runs elevated, the copy is of
+/// its non-elevated form where there is one (so a Preview doesn't keep the administrator's
+/// group and privileges, only at a lower level), else of a restricted copy with those taken
+/// away. If neither can be made, the process's own token is used, as for a non-elevated one.
 fn make_low_token() -> Result<HANDLE, String> {
     unsafe {
+        let elevated = super::trust::elevated();
         let mut own = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &mut own).map_err(|e| e.to_string())?;
+        // Making a restricted copy needs the right to assign it as a primary token too.
+        let mut open = TOKEN_DUPLICATE.0 | TOKEN_QUERY.0;
+        if elevated {
+            open |= TOKEN_ASSIGN_PRIMARY.0;
+        }
+        OpenProcessToken(GetCurrentProcess(), TOKEN_ACCESS_MASK(open), &mut own).map_err(|e| e.to_string())?;
         let mut token = HANDLE::default();
         let access = TOKEN_ACCESS_MASK(TOKEN_QUERY.0 | TOKEN_DUPLICATE.0 | TOKEN_ASSIGN_PRIMARY.0 | TOKEN_ADJUST_DEFAULT.0);
-        let dup = DuplicateTokenEx(own, access, None, SecurityImpersonation, TokenPrimary, &mut token);
+        let reduced = if elevated { reduced_token(own, access) } else { None };
+        if elevated && reduced.is_none() {
+            super::trace("low token: no reduced token for an elevated start, using the full one");
+        }
+        let dup = match reduced {
+            Some(t) => {
+                token = t;
+                Ok(())
+            }
+            None => DuplicateTokenEx(own, access, None, SecurityImpersonation, TokenPrimary, &mut token),
+        };
         let _ = CloseHandle(own);
         dup.map_err(|e| e.to_string())?;
         let mut sid = [0u8; 68];
@@ -68,6 +100,51 @@ fn make_low_token() -> Result<HANDLE, String> {
             }
         }
     }
+}
+
+/// For an elevated process: a primary token with `access` that lacks the administrator's
+/// rights, or None. First choice is the linked (filtered) token that a split-token administrator
+/// has; with none (UAC off, the built-in Administrator) a copy of `own` with all privileges
+/// removed and the Administrators group set to deny-only. Every handle opened here is closed
+/// except the one returned.
+unsafe fn reduced_token(own: HANDLE, access: TOKEN_ACCESS_MASK) -> Option<HANDLE> {
+    let mut linked = TOKEN_LINKED_TOKEN::default();
+    let mut len = 0u32;
+    let size = std::mem::size_of::<TOKEN_LINKED_TOKEN>() as u32;
+    if GetTokenInformation(own, TokenLinkedToken, Some(std::ptr::from_mut(&mut linked).cast::<c_void>()), size, &mut len).is_ok() && !linked.LinkedToken.is_invalid() {
+        // The linked token is usually only an impersonation token: make a primary one of it.
+        let mut primary = HANDLE::default();
+        let made = DuplicateTokenEx(linked.LinkedToken, access, None, SecurityImpersonation, TokenPrimary, &mut primary);
+        let _ = CloseHandle(linked.LinkedToken);
+        if made.is_ok() {
+            return Some(primary);
+        }
+    }
+    let mut sid = [0u8; 68];
+    let mut sid_len = sid.len() as u32;
+    let psid = PSID(sid.as_mut_ptr().cast());
+    CreateWellKnownSid(WinBuiltinAdministratorsSid, None, psid, &mut sid_len).ok()?;
+    let admins = [SID_AND_ATTRIBUTES { Sid: psid, Attributes: 0 }];
+    let mut restricted = HANDLE::default();
+    CreateRestrictedToken(own, DISABLE_MAX_PRIVILEGE, Some(&admins), None, None, &mut restricted).ok()?;
+    // A copy with the rights the caller needs (the new handle needn't carry them), owned by
+    // the user rather than by the Administrators group, which is now deny-only.
+    let mut primary = HANDLE::default();
+    let made = DuplicateTokenEx(restricted, access, None, SecurityImpersonation, TokenPrimary, &mut primary);
+    let _ = CloseHandle(restricted);
+    made.ok()?;
+    // TOKEN_USER and the SID it points to, which follows it: well under 256 bytes.
+    let mut user = [0u64; 32];
+    let owned = GetTokenInformation(own, TokenUser, Some(user.as_mut_ptr().cast::<c_void>()), std::mem::size_of_val(&user) as u32, &mut len)
+        .and_then(|()| {
+            let owner = TOKEN_OWNER { Owner: (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+            SetTokenInformation(primary, TokenOwner, std::ptr::from_ref(&owner).cast(), std::mem::size_of::<TOKEN_OWNER>() as u32)
+        });
+    if owned.is_err() {
+        let _ = CloseHandle(primary);
+        return None;
+    }
+    Some(primary)
 }
 
 /// Appends `arg` to a command line, quoted the way the C runtime (and Rust's `args`) splits it.

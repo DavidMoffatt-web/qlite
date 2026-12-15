@@ -277,10 +277,19 @@ fn serve() -> Stop {
             continue;
         }
         let raw = conn.0 as isize;
-        std::thread::spawn(move || {
+        // A small stack: the reader only holds a few small locals (its message buffer is on the
+        // heap), so the default 2 MB would be wasted on each connection.
+        let spawned = std::thread::Builder::new().name("quicklook-read".into()).stack_size(64 << 10).spawn(move || {
             read(raw);
             READERS.fetch_sub(1, Ordering::SeqCst);
         });
+        if spawned.is_err() {
+            // No thread to read it: give the slot back and close the connection.
+            READERS.fetch_sub(1, Ordering::SeqCst);
+            unsafe {
+                let _ = CloseHandle(conn);
+            }
+        }
     }
 }
 
@@ -294,31 +303,45 @@ fn read(raw: isize) {
     let done = Arc::new(Mutex::new(false));
     let timer = Arc::clone(&done);
     let me = unsafe { OpenThread(THREAD_TERMINATE, false, GetCurrentThreadId()) }.ok().map(|h| h.0 as isize);
+    // The timer waits on this channel: when the read is over the sender is dropped, which wakes
+    // the timer at once, so it doesn't sit out the whole timeout.
+    let (over, wake) = std::sync::mpsc::channel::<()>();
     if let Some(thread) = me {
-        std::thread::spawn(move || {
-            std::thread::sleep(READ_TIMEOUT);
-            // Again until the read is over: a cancel that lands between two reads is lost.
-            loop {
-                let done = timer.lock().unwrap_or_else(|e| e.into_inner());
-                if *done {
-                    break;
+        let spawned = std::thread::Builder::new().name("quicklook-timer".into()).stack_size(64 << 10).spawn(move || {
+            // Only a full timeout means the read is still going; a closed channel means it ended.
+            if wake.recv_timeout(READ_TIMEOUT) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                // Again until the read is over: a cancel that lands between two reads is lost.
+                loop {
+                    let done = timer.lock().unwrap_or_else(|e| e.into_inner());
+                    if *done {
+                        break;
+                    }
+                    // The blocked read below fails, and the connection ends.
+                    unsafe {
+                        let _ = CancelSynchronousIo(HANDLE(thread as *mut _));
+                    }
+                    drop(done);
+                    std::thread::sleep(Duration::from_millis(50));
                 }
-                // The blocked read below fails, and the connection ends.
-                unsafe {
-                    let _ = CancelSynchronousIo(HANDLE(thread as *mut _));
-                }
-                drop(done);
-                std::thread::sleep(Duration::from_millis(50));
             }
             unsafe {
                 let _ = CloseHandle(HANDLE(thread as *mut _));
             }
         });
+        if spawned.is_err() {
+            // Without a timer a stalled client could hold this thread for good: drop the
+            // connection (closing the File) instead of reading.
+            unsafe {
+                let _ = CloseHandle(HANDLE(thread as *mut _));
+            }
+            return;
+        }
     }
     let mut bytes = Vec::new();
     // One byte past the limit tells a flood from a full-sized message.
     let finished = (&mut file).take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes).is_ok();
     *done.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    drop(over);
     drop(file);
     // A connection cut off (or broken) mid-line may hold half a path: nothing in it is used.
     if !finished {

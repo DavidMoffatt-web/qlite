@@ -21,7 +21,7 @@
 
 use std::{
     path::{Component, Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
 };
 
 /// Links followed through symbolic links or junctions before giving up.
@@ -34,7 +34,8 @@ enum Place {
     Relative(String),
     /// A drive letter path (`C:\...`), local or mapped.
     Drive(String),
-    /// A path on a computer, by its host name (lower case, WebDAV's `@SSL@port` dropped).
+    /// A path on a computer, by its host name (lower case). A WebDAV address keeps its suffix
+    /// (`fs01@ssl@443`), so it is a place of its own.
     Server { host: String, path: String },
     /// Never opened.
     Never,
@@ -60,14 +61,70 @@ pub struct Trusted {
 }
 
 impl Trusted {
-    /// Whether `host` (lower case) matches an entry: the same name, or a short name (`fs01`)
-    /// whose full name it is (`fs01.corp.local`).
-    fn has(&self, host: &str) -> bool {
+    /// Whether `host` (lower case) matches an entry:
+    /// - the same name;
+    /// - `*.corp.local`: any computer below that domain (not the domain itself);
+    /// - a short name (`fs01`): also its full name in one of `domains`, the DNS domains known to
+    ///   be this computer's own (`fs01.corp.local`). An all-digit entry (`10`) is only itself.
+    ///
+    /// A WebDAV address with a port or `@SSL` (`fs01@ssl@443`) matches only an entry that is
+    /// exactly that.
+    fn has(&self, host: &str, domains: &[String]) -> bool {
+        let plain = !host.contains('@');
         self.servers.iter().chain(&self.this_file).any(|e| {
             let e = e.trim().trim_start_matches(['\\', '/']).to_ascii_lowercase();
-            !e.is_empty() && (host == e || (!e.contains('.') && host.strip_prefix(e.as_str()).is_some_and(|rest| rest.starts_with('.'))))
+            if e.is_empty() {
+                return false;
+            }
+            if host == e {
+                return true;
+            }
+            if !plain {
+                return false;
+            }
+            if let Some(suffix) = e.strip_prefix("*.") {
+                return suffix.contains('.')
+                    && suffix.split('.').all(|l| !l.is_empty())
+                    && host.len() > suffix.len() + 1
+                    && host.ends_with(suffix)
+                    && host.as_bytes()[host.len() - suffix.len() - 1] == b'.';
+            }
+            let short = !e.contains(['.', '*', '@']) && !e.bytes().all(|b| b.is_ascii_digit());
+            short && domains.iter().any(|d| host.strip_prefix(e.as_str()).and_then(|r| r.strip_prefix('.')) == Some(d.as_str()))
         })
     }
+}
+
+/// This computer's DNS domain (`corp.local`), lower case; none when it has none or can't be
+/// read. Looked up once. Short names in `trusted_servers` match inside it.
+fn machine_domain() -> Option<&'static str> {
+    static DOMAIN: OnceLock<Option<String>> = OnceLock::new();
+    DOMAIN.get_or_init(read_machine_domain).as_deref()
+}
+
+#[cfg(windows)]
+fn read_machine_domain() -> Option<String> {
+    use windows::{
+        core::PWSTR,
+        Win32::System::SystemInformation::{ComputerNameDnsDomain, GetComputerNameExW},
+    };
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    unsafe { GetComputerNameExW(ComputerNameDnsDomain, PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
+    let name = String::from_utf16_lossy(buf.get(..len as usize)?).trim().trim_matches('.').to_ascii_lowercase();
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(not(windows))]
+fn read_machine_domain() -> Option<String> {
+    None
+}
+
+/// The DNS domain after the first dot of `host`, if that part is itself a domain (has a dot):
+/// `corp.local` for `fs01.corp.local`.
+fn domain_of(host: &str) -> Option<&str> {
+    let name = host.split('@').next().unwrap_or("");
+    name.split_once('.').map(|(_, d)| d).filter(|d| d.contains('.'))
 }
 
 /// The links of one previewed file: where it is, who is trusted, and which servers it named
@@ -78,6 +135,8 @@ pub struct Check {
     /// Helper, which opens the pictures.
     from: Option<PathBuf>,
     own_host: Option<String>,
+    /// DNS domains known to be ours: this computer's, and the previewed file's own server's.
+    domains: Vec<String>,
     trusted: Trusted,
     skipped: Mutex<Vec<String>>,
 }
@@ -89,7 +148,9 @@ impl Check {
             Place::Server { host, .. } => Some(host),
             _ => None,
         };
-        Check { dir: dir.to_path_buf(), from: None, own_host, trusted, skipped: Mutex::new(Vec::new()) }
+        let mut domains: Vec<String> = own_host.as_deref().and_then(domain_of).map(str::to_string).into_iter().collect();
+        domains.extend(machine_domain().map(str::to_string));
+        Check { dir: dir.to_path_buf(), from: None, own_host, domains, trusted, skipped: Mutex::new(Vec::new()) }
     }
 
     /// For the links of the file `path`.
@@ -145,7 +206,7 @@ impl Check {
     }
 
     fn allowed(&self, host: &str) -> bool {
-        self.own_host.as_deref() == Some(host) || self.trusted.has(host)
+        self.own_host.as_deref() == Some(host) || self.trusted.has(host, &self.domains)
     }
 
     /// An absolute place: opened from its root, every step below it checked.
@@ -279,15 +340,23 @@ fn drive(p: &str) -> Place {
     }
 }
 
-/// `host\share\...` after the leading `\\`.
+/// `host\share\...` after the leading `\\`. The host name is at most 64 letters, digits, `.`,
+/// `-` or `_`. A WebDAV suffix (`@SSL@443`) stays part of the place.
 fn server(rest: &str) -> Place {
     let host = rest.split('\\').next().unwrap_or("");
-    // WebDAV: \\host@SSL@443\..., \\host@80\...
-    let name = host.split('@').next().unwrap_or("").to_ascii_lowercase();
-    if name.is_empty() || name == "." || name == "?" || rest[host.len()..].contains(':') {
+    let (name, suffix) = host.split_once('@').unwrap_or((host, ""));
+    let word = |c: char| c.is_ascii_alphanumeric() || ".-_".contains(c);
+    if name.is_empty()
+        || name == "."
+        || name.len() > 64
+        || !name.chars().all(word)
+        || suffix.len() > 32
+        || !suffix.chars().all(|c| word(c) || c == '@')
+        || rest[host.len()..].contains(':')
+    {
         return Place::Never;
     }
-    Place::Server { host: name, path: format!(r"\\{rest}") }
+    Place::Server { host: host.to_ascii_lowercase(), path: format!(r"\\{rest}") }
 }
 
 /// A URL scheme at the start (`http:`, `data:`...): two or more characters before a colon, so
@@ -366,8 +435,8 @@ mod tests {
         assert_eq!(place(r"\/server/share/a.png"), srv("server", r"\\server\share\a.png"));
         assert_eq!(place(r"\\?\UNC\server\share\a.png"), srv("server", r"\\server\share\a.png"));
         assert_eq!(place(r"\??\UNC\server\share"), srv("server", r"\\server\share"));
-        assert_eq!(place(r"\\server@SSL\DavWWWRoot\a.png"), srv("server", r"\\server@SSL\DavWWWRoot\a.png"));
-        assert_eq!(place(r"\\server@SSL@443\x"), srv("server", r"\\server@SSL@443\x"));
+        assert_eq!(place(r"\\server@SSL\DavWWWRoot\a.png"), srv("server@ssl", r"\\server@SSL\DavWWWRoot\a.png"));
+        assert_eq!(place(r"\\server@SSL@443\x"), srv("server@ssl@443", r"\\server@SSL@443\x"));
         assert_eq!(place("%5C%5Cserver%5Cshare%5Ca.png"), srv("server", r"\\server\share\a.png"));
         assert_eq!(place("%5c%5cserver/a.png"), srv("server", r"\\server\a.png"));
         assert_eq!(place("%2F%2Fserver/share/a.png"), srv("server", r"\\server\share\a.png"));
@@ -402,18 +471,127 @@ mod tests {
         }
     }
 
+    fn trusted(servers: &[&str]) -> Trusted {
+        Trusted { servers: servers.iter().map(|s| s.to_string()).collect(), this_file: vec![] }
+    }
+
+    fn dom(d: &[&str]) -> Vec<String> {
+        d.iter().map(|s| s.to_string()).collect()
+    }
+
     #[test]
     fn trusted_servers_match_by_name() {
         let t = Trusted { servers: vec!["FS01".into(), r"\\files.corp.local".into(), "10.0.0.5".into()], this_file: vec![] };
-        assert!(t.has("fs01"));
-        assert!(t.has("fs01.corp.local"), "a short name trusts its full name");
-        assert!(t.has("files.corp.local"));
-        assert!(t.has("10.0.0.5"));
-        assert!(!t.has("files"), "a full name doesn't trust the short one");
-        assert!(!t.has("fs011"));
-        assert!(!t.has("evil-fs01"));
-        assert!(!t.has("10.0.0.50"));
-        assert!(!Trusted::default().has("fs01"));
+        let d = dom(&["corp.local"]);
+        assert!(t.has("fs01", &d));
+        assert!(t.has("fs01.corp.local", &d), "a short name trusts its full name in a known domain");
+        assert!(t.has("files.corp.local", &d));
+        assert!(t.has("10.0.0.5", &d));
+        assert!(!t.has("files", &d), "a full name doesn't trust the short one");
+        assert!(!t.has("fs011", &d));
+        assert!(!t.has("evil-fs01", &d));
+        assert!(!t.has("10.0.0.50", &d));
+        assert!(!Trusted::default().has("fs01", &d));
+    }
+
+    #[test]
+    fn a_short_name_needs_a_known_domain() {
+        let t = trusted(&["fs01"]);
+        assert!(!t.has("fs01.attacker.net", &[]));
+        assert!(!t.has("fs01.attacker.net", &dom(&["corp.local"])));
+        assert!(!t.has("fs01.corp.local", &[]));
+        assert!(t.has("fs01.corp.local", &dom(&["corp.local"])));
+        assert!(!t.has("fs01.sub.corp.local", &dom(&["corp.local"])));
+        assert!(t.has("fs01", &[]));
+    }
+
+    #[test]
+    fn wildcard_entries_cover_a_domain() {
+        let t = trusted(&["*.corp.local"]);
+        assert!(t.has("a.corp.local", &[]));
+        assert!(t.has("x.y.corp.local", &[]));
+        assert!(!t.has("corp.local", &[]));
+        assert!(!t.has("evilcorp.local", &[]));
+        assert!(!t.has(".corp.local", &[]));
+        for e in ["*", "*.", "*.com", "*..a.b", "*.a.", "*x.corp.local"] {
+            assert!(!trusted(&[e]).has("a.com", &[]), "{e:?} is ignored");
+            assert!(!trusted(&[e]).has("x.a.b", &[]), "{e:?} is ignored");
+            assert!(!trusted(&[e]).has("fs01", &dom(&["com"])), "{e:?} is ignored");
+        }
+    }
+
+    #[test]
+    fn an_all_digit_entry_is_only_itself() {
+        let t = trusted(&["10"]);
+        assert!(t.has("10", &dom(&["0.0"])));
+        assert!(!t.has("10.0.0.5", &dom(&["0.0.5"])));
+        assert!(!t.has("10.1.2.3", &[]));
+    }
+
+    #[test]
+    fn webdav_forms_match_only_exactly() {
+        let t = trusted(&["fs01", "*.corp.local", "fs02@ssl@443"]);
+        let d = dom(&["corp.local"]);
+        assert!(!t.has("fs01@8080", &d));
+        assert!(!t.has("fs01.corp.local@ssl", &d));
+        assert!(!t.has("a.corp.local@ssl", &d));
+        assert!(t.has("fs02@ssl@443", &d));
+        assert!(!t.has("fs02@ssl", &d));
+        assert!(!t.has("fs02", &d));
+        assert!(trusted(&[r"\\FS01@SSL@443"]).has("fs01@ssl@443", &d));
+    }
+
+    #[test]
+    fn domains_known_from_a_file_on_a_server() {
+        assert_eq!(domain_of("fs01.corp.local"), Some("corp.local"));
+        assert_eq!(domain_of("fs01.corp.local@ssl"), Some("corp.local"));
+        assert_eq!(domain_of("fs01.local"), None);
+        assert_eq!(domain_of("fs01"), None);
+        let check = Check::new(Path::new(r"\\fs01.corp.local\share"), trusted(&["fs02"]));
+        assert!(check.domains.contains(&"corp.local".to_string()));
+        assert_eq!(check.resolve(r"\\fs02.corp.local\x\a.png"), Target::Never, "allowed, then not found");
+        assert_eq!(check.resolve(r"\\fs02.other.net\x\a.png"), Target::Skipped(r"\\fs02.other.net".into()));
+    }
+
+    #[test]
+    fn host_names_are_plain() {
+        let long = "a".repeat(65);
+        assert_eq!(place(&format!(r"\\{long}\x")), Place::Never);
+        let ok = "a".repeat(64);
+        assert_eq!(place(&format!(r"\\{ok}\x")), srv(&ok, &format!(r"\\{ok}\x")));
+        for link in [r"\\fs 01\x", "\\\\fs01\u{202e}\\x", r"\\fs01!\x", r"\\fs01,evil\x", "\\\\f\u{f6}\\x", r"\\fs01@a b\x", r"\\fs01@a:b\x"] {
+            assert_eq!(place(link), Place::Never, "{link:?}");
+        }
+        assert_eq!(place(r"\\fs_01-a.b\x"), srv("fs_01-a.b", r"\\fs_01-a.b\x"));
+    }
+
+    #[test]
+    fn webdav_forms_are_places_of_their_own() {
+        let t = Trusted { servers: vec!["fs01".into(), "fs03@ssl@443".into()], this_file: vec![] };
+        let check = Check::new(Path::new(r"\\fs01\share"), t);
+        assert_eq!(check.resolve(r"\\fs01@8080\x\a.png"), Target::Skipped(r"\\fs01@8080".into()));
+        assert_eq!(check.resolve(r"\\FS01@SSL@443\x\a.png"), Target::Skipped(r"\\fs01@ssl@443".into()));
+        assert_eq!(check.resolve(r"\\fs01\x\a.png"), Target::Never, "the plain form is allowed");
+        assert_eq!(check.resolve(r"\\fs03@SSL@443\x\a.png"), Target::Never, "an exact entry is allowed");
+        assert_eq!(check.resolve(r"\\fs03@ssl\x\a.png"), Target::Skipped(r"\\fs03@ssl".into()));
+    }
+
+    #[test]
+    fn a_files_own_webdav_form_is_allowed_only_as_it_is() {
+        let check = Check::new(Path::new(r"\\fs01@ssl\DavWWWRoot\docs"), Trusted::default());
+        assert_eq!(check.resolve(r"\\fs01@SSL\DavWWWRoot\a.png"), Target::Never, "same form: allowed");
+        assert_eq!(check.resolve(r"\\fs01\x\a.png"), Target::Skipped(r"\\fs01".into()));
+        assert_eq!(check.resolve(r"\\fs01@ssl@443\x\a.png"), Target::Skipped(r"\\fs01@ssl@443".into()));
+    }
+
+    #[test]
+    fn a_loaded_webdav_form_allows_exactly_that_form() {
+        let first = Check::new(Path::new("/nowhere"), Trusted::default());
+        assert_eq!(first.resolve(r"\\fs01@ssl@443\x\a.png"), Target::Skipped(r"\\fs01@ssl@443".into()));
+        let again = Check::new(Path::new("/nowhere"), Trusted { servers: vec![], this_file: first.skipped() });
+        assert_eq!(again.resolve(r"\\fs01@ssl@443\x\a.png"), Target::Never);
+        assert_eq!(again.resolve(r"\\fs01@ssl\x\a.png"), Target::Skipped(r"\\fs01@ssl".into()));
+        assert_eq!(again.resolve(r"\\fs01\x\a.png"), Target::Skipped(r"\\fs01".into()));
     }
 
     #[test]

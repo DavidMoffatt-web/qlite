@@ -818,7 +818,7 @@ fn unpack(extract: &Extract, plan: &[(String, Vec<String>)], staging: &Path, job
 /// `name` made safe to create on Windows: letters, digits and a few marks kept, anything
 /// else (`:`, `\`, control characters) turned into `_`, no trailing dots or spaces, and no
 /// device name (CON, NUL, COM1...).
-fn safe_name(name: &str) -> String {
+pub(crate) fn safe_name(name: &str) -> String {
     let mut s: String = name
         .chars()
         .map(|c| if c.is_alphanumeric() || " -_.()[],+&'!#$%@~".contains(c) { c } else { '_' })

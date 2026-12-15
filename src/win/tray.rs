@@ -242,6 +242,7 @@ pub fn open_in_notepad(path: &Path) {
     // would run instead.
     let windir = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
     let notepad = Path::new(&windir).join("System32").join("notepad.exe");
+    let _spawning = super::low_spawn::spawn_lock();
     let _ = Command::new(notepad).arg(super::package::real_path(path)).spawn();
 }
 

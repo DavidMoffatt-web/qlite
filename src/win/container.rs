@@ -8,8 +8,9 @@
 //! through `documents::file_access`, whose opener here looks the path up among the handles
 //! given ([`viewer_init`]).
 //!
-//! Only types whose readers need nothing beside their file go in a container
-//! (`file_access::container_ready`); the rest open in a Viewer at low integrity as before.
+//! Anything else a reader needs (files beside it, its folder, linked pictures) it asks the
+//! Helper's broker for. Types left out by `file_access::container_ready` open in a Viewer at
+//! low integrity as before.
 //! The settings arrive as text, and the ready event as an inherited handle, since the
 //! container can't open the user's settings file or the Helper's named event either.
 

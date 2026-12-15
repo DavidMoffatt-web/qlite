@@ -216,7 +216,21 @@ fn target(out: &dyn Say, args: &AdminUpdate) -> Option<std::path::PathBuf> {
     }
     let test = qlite::test_copy::test_of(&here, qlite::test_copy::has_exe);
     let exe = test.join("qlite.exe");
-    if exe.is_file() || args.rollback {
+    // A test copy is only used from, or made in, a folder only administrators can change, beside
+    // a main copy in such a folder.
+    if test.exists() {
+        if !(super::trust::admin_only_folder(&test) && super::trust::admin_only_folder(&main)) {
+            out.line(&format!(
+                "Not touching the test copy: {} and {} must both be folders only administrators can change, such as folders in Program Files.",
+                test.display(),
+                main.display()
+            ));
+            return None;
+        }
+        if exe.is_file() || args.rollback {
+            return Some(exe);
+        }
+    } else if args.rollback {
         return Some(exe);
     }
     out.line(&format!("Making the test copy in {} from {}...", test.display(), main.display()));
@@ -227,10 +241,22 @@ fn target(out: &dyn Say, args: &AdminUpdate) -> Option<std::path::PathBuf> {
     Some(exe)
 }
 
-/// Copies the main copy's files into a new test copy folder, which takes the permissions of
-/// the folder it is in (Program Files: users read and run, only administrators change).
+/// Copies the main copy's files into a new test copy folder. The folder is made owned by
+/// Administrators with users only reading (as `%ProgramData%\qlite` is), checked once made,
+/// and nothing is copied unless the main copy's folder is one only administrators can change
+/// too. A folder that is already there is only used if it passes the same check.
 fn make_test_copy(main: &std::path::Path, test: &std::path::Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(test)?;
+    use super::trust::{admin_only_folder, make_admin_folder};
+    let refused = || std::io::Error::other("the folders must be ones only administrators can change, such as folders in Program Files");
+    if !admin_only_folder(main) {
+        return Err(refused());
+    }
+    if !test.exists() {
+        make_admin_folder(test)?;
+    }
+    if !admin_only_folder(test) {
+        return Err(refused());
+    }
     for name in ["qlite.exe", "pdfium.dll", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt"] {
         let from = main.join(name);
         if from.is_file() {

@@ -28,10 +28,14 @@ use qlite::documents::{
 use windows::{
     core::{implement, w, Interface, BSTR, GUID, HRESULT, IUnknown, PCWSTR, PROPVARIANT},
     Win32::{
-        Foundation::BOOL,
+        Foundation::{BOOL, E_FAIL, E_NOTIMPL, S_FALSE, S_OK, STG_E_ACCESSDENIED, STG_E_INVALIDFUNCTION},
         Media::MediaFoundation::*,
         System::{
-            Com::{CoInitializeEx, COINIT_APARTMENTTHREADED},
+            Com::{
+                CoInitializeEx, ISequentialStream_Impl, IStream, IStream_Impl, COINIT_APARTMENTTHREADED, LOCKTYPE,
+                STATFLAG, STATSTG, STGC, STGTY_STREAM, STREAM_SEEK, STREAM_SEEK_CUR, STREAM_SEEK_END,
+                STREAM_SEEK_SET,
+            },
             LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
         },
         UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY},
@@ -244,7 +248,17 @@ impl MfEngine {
         let resolver = mfplat::create_source_resolver()?;
         let mut kind = MF_OBJECT_INVALID;
         let mut object: Option<IUnknown> = None;
-        resolver.CreateObjectFromURL(PCWSTR(wide.as_ptr()), MF_RESOLUTION_MEDIASOURCE.0 as u32 | MF_RESOLUTION_READ.0 as u32, None, &mut kind, &mut object)?;
+        let flags = MF_RESOLUTION_MEDIASOURCE.0 as u32 | MF_RESOLUTION_READ.0 as u32;
+        if qlite::documents::file_access::brokered() {
+            // A Viewer in an AppContainer can't let Media Foundation open the file by name:
+            // it reads a handle of its own instead. The name still tells it what kind of file.
+            let file = qlite::documents::file_access::open_own(path).map_err(|e| windows::core::Error::from_hresult(HRESULT::from_win32(e.raw_os_error().unwrap_or(5) as u32)))?;
+            let stream: IStream = FileStream { file, pos: Mutex::new(0) }.into();
+            let bytes = mfplat::byte_stream_on_stream(&stream)?;
+            resolver.CreateObjectFromByteStream(&bytes, PCWSTR(wide.as_ptr()), flags, None, &mut kind, &mut object)?;
+        } else {
+            resolver.CreateObjectFromURL(PCWSTR(wide.as_ptr()), flags, None, &mut kind, &mut object)?;
+        }
         let source: IMFMediaSource = object.ok_or_else(|| windows::core::Error::from(MF_E_UNSUPPORTED_BYTESTREAM_TYPE))?.cast()?;
         let built = Self::build(mf, &source);
         if built.is_err() {
@@ -524,5 +538,100 @@ impl Drop for MfEngine {
             }
         }
         *CLOSING.lock().unwrap() = self.closed.take();
+    }
+}
+
+/// A file as a COM stream, for Media Foundation in an AppContainer Viewer: reads at its own
+/// position (the handle is this stream's alone), never writes.
+#[implement(IStream)]
+struct FileStream {
+    file: std::fs::File,
+    pos: Mutex<u64>,
+}
+
+impl ISequentialStream_Impl for FileStream_Impl {
+    fn Read(&self, pv: *mut c_void, cb: u32, pcbread: *mut u32) -> HRESULT {
+        use std::os::windows::fs::FileExt;
+        let mut pos = self.pos.lock().unwrap_or_else(|p| p.into_inner());
+        // SAFETY: the caller gives `cb` writable bytes at `pv`.
+        let buf = unsafe { std::slice::from_raw_parts_mut(pv.cast::<u8>(), cb as usize) };
+        let mut done = 0usize;
+        while done < buf.len() {
+            match self.file.seek_read(&mut buf[done..], *pos + done as u64) {
+                Ok(0) => break,
+                Ok(n) => done += n,
+                // Windows says end of file this way for a read that starts past it.
+                Err(e) if e.raw_os_error() == Some(38) => break,
+                Err(_) => return E_FAIL,
+            }
+        }
+        *pos += done as u64;
+        if !pcbread.is_null() {
+            unsafe { *pcbread = done as u32 };
+        }
+        if done < buf.len() {
+            S_FALSE
+        } else {
+            S_OK
+        }
+    }
+
+    fn Write(&self, _: *const c_void, _: u32, _: *mut u32) -> HRESULT {
+        STG_E_ACCESSDENIED
+    }
+}
+
+impl IStream_Impl for FileStream_Impl {
+    fn Seek(&self, by: i64, from: STREAM_SEEK, to: *mut u64) -> windows::core::Result<()> {
+        let mut pos = self.pos.lock().unwrap_or_else(|p| p.into_inner());
+        let base = match from {
+            STREAM_SEEK_SET => 0,
+            STREAM_SEEK_CUR => *pos,
+            STREAM_SEEK_END => self.file.metadata().map_err(|_| windows::core::Error::from(E_FAIL))?.len(),
+            _ => return Err(STG_E_INVALIDFUNCTION.into()),
+        };
+        *pos = base.checked_add_signed(by).ok_or_else(|| windows::core::Error::from(STG_E_INVALIDFUNCTION))?;
+        if !to.is_null() {
+            unsafe { *to = *pos };
+        }
+        Ok(())
+    }
+
+    fn SetSize(&self, _: u64) -> windows::core::Result<()> {
+        Err(STG_E_ACCESSDENIED.into())
+    }
+
+    fn CopyTo(&self, _: Option<&IStream>, _: u64, _: *mut u64, _: *mut u64) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn Commit(&self, _: &STGC) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn Revert(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn LockRegion(&self, _: u64, _: u64, _: &LOCKTYPE) -> windows::core::Result<()> {
+        Err(STG_E_INVALIDFUNCTION.into())
+    }
+
+    fn UnlockRegion(&self, _: u64, _: u64, _: u32) -> windows::core::Result<()> {
+        Err(STG_E_INVALIDFUNCTION.into())
+    }
+
+    fn Stat(&self, stat: *mut STATSTG, _: &STATFLAG) -> windows::core::Result<()> {
+        let len = self.file.metadata().map_err(|_| windows::core::Error::from(E_FAIL))?.len();
+        if !stat.is_null() {
+            unsafe { *stat = STATSTG { r#type: STGTY_STREAM.0 as u32, cbSize: len, ..Default::default() } };
+        }
+        Ok(())
+    }
+
+    fn Clone(&self) -> windows::core::Result<IStream> {
+        let file = self.file.try_clone().map_err(|_| windows::core::Error::from(E_FAIL))?;
+        let pos = *self.pos.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(FileStream { file, pos: Mutex::new(pos) }.into())
     }
 }

@@ -227,8 +227,10 @@ pub fn is_dir(path: &Path) -> bool {
 /// HEIC/HEIF/AVIF, whose codecs come from Store packages. Everything else reads its file, and
 /// anything beside it (pictures a document links to, checksum files, the folder to watch), through
 /// [`open`] and the [`Broker`].
-const NOT_IN_CONTAINER: &[&str] = &["audio", "video"];
-const NOT_IN_CONTAINER_EXT: &[&str] = &["heic", "heif", "hif", "avif"];
+/// Formats (by name) and extensions a contained Viewer can't show yet. Empty since audio and
+/// video read through a handle and the decoders for HEIC/AVIF run contained too.
+const NOT_IN_CONTAINER: &[&str] = &[];
+const NOT_IN_CONTAINER_EXT: &[&str] = &[];
 
 /// Whether a Viewer in an AppContainer can show `path` as well as any other Viewer, judged by
 /// its name alone (nothing is opened): files no reader claims get a File card, which needs
@@ -252,12 +254,9 @@ mod tests {
     fn container_ready_by_type() {
         for ok in [
             "a.pdf", "a.jpg", "a.png", "a.docx", "a.xlsx", "a.txt", "a.rs", "a.eml", "a.unknownext", "README", "a.md", "a.svg", "a.exe",
-            "a.zip", "a.7z", "a.ipynb",
+            "a.zip", "a.7z", "a.ipynb", "a.mp3", "a.mp4", "a.HEIC", "a.avif",
         ] {
             assert!(container_ready(Path::new(ok)), "{ok}");
-        }
-        for no in ["a.mp3", "a.mp4", "a.HEIC", "a.avif"] {
-            assert!(!container_ready(Path::new(no)), "{no}");
         }
     }
 

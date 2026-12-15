@@ -725,7 +725,7 @@ const FIELDS: &[Field] = &[
         keys: Keys::One("trusted_servers"),
         write: |s, _| write_list(&s.trusted_servers),
         read: |s, _, v| {
-            s.trusted_servers = parse_list(v).ok_or_else(|| "should be a list of names, like [\"fs01\", \"files.corp.local\"]".to_string())?;
+            s.trusted_servers = parse_list(v).ok_or_else(|| "should be a list of names, like [\"fs01\", \"files.corp.local\", \"*.corp.local\"]".to_string())?;
             Ok(())
         },
     },

@@ -171,7 +171,7 @@ pub const COPY_OUT: usize = 0x716c_636f; // "qlco"
 pub const COPY_DONE: usize = 0x716c_6364; // "qlcd"
 
 /// What a [`COPY_OUT`] message asks for.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyOutRequest {
     /// The Viewer's window, to own the folder dialog and hear [`COPY_DONE`].
     pub hwnd: isize,
@@ -185,13 +185,15 @@ pub fn copy_out_request(hwnd: isize, items: usize, staging: &Path) -> String {
     format!("{hwnd}|{items}|{}", staging.display())
 }
 
-/// The request in a [`COPY_OUT`] message, or `None` if malformed. Where the staging folder
-/// is gets checked separately ([`crate::copy_out::is_staging`]).
+/// The request in a [`COPY_OUT`] message, or `None` if malformed or if the staging folder is
+/// not spelled like one ([`crate::copy_out::staging_shape`]). Where it really is gets checked
+/// separately ([`crate::copy_out::is_staging`]).
 pub fn parse_copy_out(data: &str) -> Option<CopyOutRequest> {
     let mut parts = data.splitn(3, '|');
     let hwnd = parts.next()?.parse().ok().filter(|&h: &isize| h != 0)?;
     let items = parts.next()?.parse().ok()?;
-    let staging = PathBuf::from(parts.next().filter(|p| !p.is_empty())?);
+    // Spelling only: nothing is opened until the Helper's worker takes the request.
+    let staging = PathBuf::from(parts.next().filter(|p| crate::copy_out::staging_shape(p))?);
     Some(CopyOutRequest { hwnd, items, staging })
 }
 

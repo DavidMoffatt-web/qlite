@@ -26,7 +26,7 @@ A new file lists every setting with a comment saying what it does. The main sect
 | `[program]` | `hash`: work out a program's or installer's SHA-256 on its card and compare it with a `SHA256SUMS` or `<name>.sha256` file next to it (off by default; it reads the whole file). `virustotal`: a link that opens VirusTotal's page for that hash in the browser (off by default). |
 | `[keys]` | `preview`: the key that opens and closes a preview. |
 | `[apps]` | [Other file managers](file-managers.md) (experimental). |
-| `[security]` | `sandbox`: the preview lock-down. `trusted_servers`: computers pictures in a Markdown or SVG file may load from without asking, like `["fs01", "files.corp.local"]`. See [Security and privacy](security-and-privacy.md). |
+| `[security]` | `sandbox`: the preview lock-down. `trusted_servers`: computers pictures in a Markdown or SVG file may load from without asking, like `["fs01", "files.corp.local", "*.corp.local"]`: exact names, `*.corp.local` for a whole domain, and a short name also covers its full name in this computer's own domain; a WebDAV address with a port needs its own entry. See [Security and privacy](security-and-privacy.md). |
 | `[updates]` | `check`: the update check when the settings window opens. `channel`: which builds it offers: `"stable"` (releases, the default), `"beta"` (beta builds too) or `"test"` (test builds too). See [Beta and test builds](security-and-privacy.md#beta-and-test-builds). |
 | `[window]` | Where the preview was last left. Delete these lines to have it open beside Explorer again. |
 

@@ -11,7 +11,9 @@ A preview reads the file, so qlite is careful with what a file can ask of it.
   preview shows where each one points, and a strip offers **Load pictures** for that file after
   a warning. A downloaded file gets no such button. Computers listed in `trusted_servers` under
   `[security]` in the [settings file](settings.md), and the computer the file itself is on, are
-  loaded without asking. Links that are symbolic links or junctions are judged by where they
+  loaded without asking. A name there matches that exact name, `*.corp.local` matches a whole
+  domain, and a short name (`fs01`) also matches its full name in this computer's own domain.
+  A WebDAV address with a port (`\\fs01@ssl@443`) needs its own entry. Links that are symbolic links or junctions are judged by where they
   lead.
 - It never deletes your files.
 - Each preview may use at most 1 GB of memory (1.5 GB for the separate process that decodes HEIC

@@ -488,6 +488,9 @@ fn open_about(exe: &Path, debug: bool) -> Outcome {
     if debug {
         settings.arg("--debug");
     }
-    let _ = settings.spawn();
+    {
+        let _spawning = super::low_spawn::spawn_lock();
+        let _ = settings.spawn();
+    }
     Outcome::Restarted
 }

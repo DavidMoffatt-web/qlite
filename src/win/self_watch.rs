@@ -212,7 +212,11 @@ fn restart(exe: &Path) -> Result<u32, String> {
     if qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>()) {
         cmd.arg("--debug");
     }
-    let mut child = cmd.spawn().map_err(|e| format!("couldn't start the new qlite.exe: {e}"))?;
+    let spawned = {
+        let _spawning = super::low_spawn::spawn_lock();
+        cmd.spawn()
+    };
+    let mut child = spawned.map_err(|e| format!("couldn't start the new qlite.exe: {e}"))?;
     let until = Instant::now() + CHILD_UP;
     while Instant::now() < until {
         if let Ok(Some(status)) = child.try_wait() {
