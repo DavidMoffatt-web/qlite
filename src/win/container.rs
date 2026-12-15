@@ -57,7 +57,7 @@ use windows::{
             FileAttributeTagInfo, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, GetFileInformationByHandleEx, GetFileType,
             GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_TYPE_DISK,
-            GETFINALPATHNAMEBYHANDLE_FLAGS, VOLUME_NAME_DOS,
+            GETFINALPATHNAMEBYHANDLE_FLAGS, VOLUME_NAME_DOS, VOLUME_NAME_NONE,
         },
         System::{
             Com::CoTaskMemFree,
@@ -502,6 +502,15 @@ fn final_path(file: &File) -> Option<PathBuf> {
     Some(PathBuf::from(plain(&String::from_utf16_lossy(&buf[..n]))))
 }
 
+/// The handle's path without its volume (`\\Users\\x\\a.txt`): what an AppContainer can
+/// still learn where the volume's DOS name needs the mount manager, which it may not ask.
+fn path_on_volume(file: &File) -> Option<PathBuf> {
+    let mut buf = vec![0u16; 32768];
+    let flags = GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_NONE.0);
+    let n = unsafe { GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut buf, flags) } as usize;
+    (n != 0 && n < buf.len()).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..n])))
+}
+
 /// `\\?\C:\x` as `C:\x`, `\\?\UNC\server\x` as `\\server\x`.
 fn plain(path: &str) -> String {
     match path.strip_prefix(r"\\?\UNC\") {
@@ -684,18 +693,26 @@ pub fn take(data: &str) -> bool {
         return false;
     }
     let handle = HANDLE(value as *mut c_void);
+    let refused = |why: &str| {
+        let error = format!("{why}: {}", path.display());
+        super::debug::emit(|| qlite::debug::Event::ContainerError { step: "take", error: &error });
+        false
+    };
     let mine = GIVEN.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|(_, f)| f.as_raw_handle() == handle.0);
-    if mine || unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
-        return false;
+    if mine {
+        return refused("handle already kept");
+    }
+    if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
+        return refused("not a disk file");
     }
     // Ours from here: closed on drop if it isn't the file named. The path may reach the file
     // another way (a mapped drive, a link), which can't be looked up from in here, so the names
     // must agree.
     let file = unsafe { File::from_raw_handle(handle.0) };
-    let Some(real) = final_path(&file) else { return false };
+    let Some(real) = final_path(&file).or_else(|| path_on_volume(&file)) else { return refused("no name for the handle") };
     let named = real.file_name().zip(path.file_name()).is_some_and(|(a, b)| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()));
     if !same(&real, &path) && !named {
-        return false;
+        return refused("names differ");
     }
     keep(path, file);
     true

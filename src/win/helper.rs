@@ -645,10 +645,14 @@ impl ViewerProcess for Win32 {
                 // right kind takes the file. Only with the setting on, where both kinds occur.
                 if CONTAINER.load(Ordering::Relaxed) {
                     if super::container::is_contained_window(hwnd) != wants_container(path) {
+                        let shown = path.display();
+                        debug::emit(|| DebugEvent::ContainerError { step: "handover_kind", error: &shown });
                         win_instance::close(hwnd);
                         return Delivery::NoViewer;
                     }
                     if !super::container::give_file(hwnd, path) {
+                        let shown = path.display();
+                        debug::emit(|| DebugEvent::ContainerError { step: "give_file", error: &shown });
                         // The file can't be opened here either: a fresh Viewer says why.
                         win_instance::close(hwnd);
                         return Delivery::NoViewer;
@@ -657,8 +661,12 @@ impl ViewerProcess for Win32 {
                 match win_instance::send_answer(hwnd, SHOW_PATH, Some(path)) {
                     win_instance::Answer::Yes => {}
                     // Going away, or pinned a moment ago: a fresh Viewer takes the file.
-                    win_instance::Answer::No => return Delivery::NoViewer,
+                    win_instance::Answer::No => {
+                        debug::emit(|| DebugEvent::Trace { step: "handover: the Viewer said no" });
+                        return Delivery::NoViewer;
+                    }
                     win_instance::Answer::Silent => {
+                        debug::emit(|| DebugEvent::Trace { step: "handover: the Viewer didn't answer" });
                         // Stuck on its file. Left alone it would stay on screen, not
                         // responding and using a processor, behind the fresh Viewer.
                         end_stuck(hwnd);
@@ -676,7 +684,15 @@ impl ViewerProcess for Win32 {
             // A Viewer that is still starting holds the mutex before its window exists (one
             // in the AppContainer, in that container's own namespace).
             None if win_instance::held(VIEWER_MUTEX) || super::container::held_in_container(VIEWER_MUTEX) => Delivery::Starting,
-            None => Delivery::NoViewer,
+            None => {
+                if debug::on() {
+                    // Preview windows that aren't ours to hand to (pinned, or another qlite.exe).
+                    let others = win_instance::preview_windows().len();
+                    let step = format!("handover: no Viewer to take it ({others} other preview windows)");
+                    debug::emit(|| DebugEvent::Trace { step: &step });
+                }
+                Delivery::NoViewer
+            }
         }
     }
 

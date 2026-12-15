@@ -111,7 +111,7 @@ pub fn release(handle: HANDLE) {
 
 /// Every Preview window in this session, live and pinned, front to back. Window lookup is
 /// per desktop, so other users' Previews on a Shared host are never found.
-fn preview_windows() -> Vec<HWND> {
+pub fn preview_windows() -> Vec<HWND> {
     let class = wide(VIEWER_WINDOW_CLASS);
     let mut found = Vec::new();
     let mut after = HWND::default();
