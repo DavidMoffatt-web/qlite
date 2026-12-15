@@ -640,6 +640,8 @@ impl ViewerProcess for Win32 {
     fn hand_over(&mut self, path: &Path) -> Delivery {
         match win_instance::our_viewer_window() {
             Some(hwnd) => {
+                let mut pid = 0u32;
+                unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
                 // A Viewer in the AppContainer shows only what may go there, and every other
                 // file goes to one at low integrity: on a mismatch, a fresh Viewer of the
                 // right kind takes the file. Only with the setting on, where both kinds occur.
@@ -648,6 +650,7 @@ impl ViewerProcess for Win32 {
                         let shown = path.display();
                         debug::emit(|| DebugEvent::ContainerError { step: "handover_kind", error: &shown });
                         win_instance::close(hwnd);
+                        super::container::dismiss_asks(pid);
                         return Delivery::NoViewer;
                     }
                     if !super::container::give_file(hwnd, path) {
@@ -655,6 +658,7 @@ impl ViewerProcess for Win32 {
                         debug::emit(|| DebugEvent::ContainerError { step: "give_file", error: &shown });
                         // The file can't be opened here either: a fresh Viewer says why.
                         win_instance::close(hwnd);
+                        super::container::dismiss_asks(pid);
                         return Delivery::NoViewer;
                     }
                 }
@@ -670,12 +674,13 @@ impl ViewerProcess for Win32 {
                         // Stuck on its file. Left alone it would stay on screen, not
                         // responding and using a processor, behind the fresh Viewer.
                         end_stuck(hwnd);
+                        super::container::dismiss_asks(pid);
                         return Delivery::NoViewer;
                     }
                 }
                 debug::emit(|| DebugEvent::Handover { file: path });
-                let mut pid = 0u32;
-                unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+                // A "Load the pictures?" box asked about the file it showed before.
+                super::container::dismiss_asks(pid);
                 // Copies out of an archive carry the mark of the file handed here.
                 super::copy_out::note_shown(pid, path);
                 self.watch_window(hwnd);

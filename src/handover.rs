@@ -311,8 +311,49 @@ pub fn parse_give_file(data: &str) -> Option<(isize, PathBuf)> {
 /// me. Such a Viewer can't open the user's files by name, so the Helper opens what it may and
 /// copies the handle in. The data is [`file_request`]; the answer is the handle's value in
 /// the Viewer, or 0 (refused, or not there). For [`FileKind::AllowServers`] the answer is 1
-/// if the user said yes.
+/// if the user said yes before, 0 for no, or [`ASKING`]: the user is being asked, and the
+/// answer follows in a [`SERVERS_ANSWERED`] message.
 pub const FILE_REQUEST: usize = 0x716c_6672; // "qlfr"
+
+/// The answer to a [`FileKind::AllowServers`] request while the Helper asks the user. The
+/// Viewer doesn't wait for the user: it would stop answering, and the Helper would end it.
+pub const ASKING: usize = 2;
+
+/// The Helper -> a Viewer in an AppContainer: the user answered the question of an
+/// [`FileKind::AllowServers`] request (see [`servers_answer`]). Only a nudge to ask again:
+/// a yes is recorded in the Helper, so a forged one loads nothing.
+pub const SERVERS_ANSWERED: usize = 0x716c_7361; // "qlsa"
+
+/// The text of a [`FileKind::AllowServers`] request: the Viewer's number for this question
+/// and the computers, `ask:\\a;\\b`.
+pub fn allow_servers_text(ask: u32, servers: &[String]) -> String {
+    format!("{ask}:{}", servers.join(";"))
+}
+
+/// The question's number and the computers in [`allow_servers_text`], or None. Each must look
+/// like `\\name`.
+pub fn parse_allow_servers(text: &str) -> Option<(u32, Vec<String>)> {
+    let (ask, servers) = text.split_once(':')?;
+    let ask: u32 = ask.parse().ok()?;
+    let server = |s: &str| {
+        s.strip_prefix(r"\\").is_some_and(|h| !h.is_empty() && h.len() <= 255 && h.chars().all(|c| c.is_alphanumeric() || "-._@".contains(c)))
+    };
+    (!servers.is_empty() && servers.split(';').all(server)).then(|| (ask, servers.split(';').map(str::to_string).collect()))
+}
+
+/// The data of a [`SERVERS_ANSWERED`] message: `ask|y` or `ask|n`.
+pub fn servers_answer(ask: u32, yes: bool) -> String {
+    format!("{ask}|{}", if yes { 'y' } else { 'n' })
+}
+
+/// The question's number and the answer in a [`SERVERS_ANSWERED`] message, or None.
+pub fn parse_servers_answer(data: &str) -> Option<(u32, bool)> {
+    match data.split_once('|')? {
+        (ask, "y") => Some((ask.parse().ok()?, true)),
+        (ask, "n") => Some((ask.parse().ok()?, false)),
+        _ => None,
+    }
+}
 
 /// What a [`FILE_REQUEST`] asks for. Each is judged against the *anchor*: a file the Viewer
 /// was given, named by its handle there (the Helper reads where it really is from the handle,
@@ -343,7 +384,7 @@ impl FileKind {
 
 /// What a [`FILE_REQUEST`] message asks for: the Viewer's process id, what kind, the anchor's
 /// handle value in the Viewer (0 for none), and the path, or for
-/// [`FileKind::AllowServers`] the computers (`\\host`, separated by `;`).
+/// [`FileKind::AllowServers`] the question's number and the computers ([`allow_servers_text`]).
 #[derive(Debug, PartialEq, Eq)]
 pub struct FileRequest {
     pub pid: u32,
@@ -372,11 +413,8 @@ pub fn parse_file_request(data: &str) -> Option<FileRequest> {
     };
     let anchor: isize = parts.next()?.parse().ok()?;
     let text = parts.next()?;
-    let server = |s: &str| {
-        s.strip_prefix(r"\\").is_some_and(|h| !h.is_empty() && h.len() <= 255 && h.chars().all(|c| c.is_alphanumeric() || "-._@".contains(c)))
-    };
     let shaped = match kind {
-        FileKind::AllowServers => !text.is_empty() && text.split(';').all(server),
+        FileKind::AllowServers => parse_allow_servers(text).is_some(),
         _ => crate::helper::intake::preview_path(text).is_some(),
     };
     (pid != 0 && anchor >= 0 && anchor % 4 == 0 && shaped).then(|| FileRequest { pid, kind, anchor, text: text.to_string() })

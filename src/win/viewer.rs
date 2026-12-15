@@ -1191,6 +1191,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     Some((handover::GIVE_FILE, Some(data))) => LRESULT(super::container::take(&data.to_string_lossy()) as isize),
                     // The Helper finished a "Copy to...".
                     Some((handover::COPY_DONE, Some(data))) => LRESULT(super::copy_out::finished(&data.to_string_lossy()) as isize),
+                    // The user answered the Helper's "Load the pictures?" box for this Preview.
+                    Some((handover::SERVERS_ANSWERED, Some(data))) => {
+                        let Some((ask, yes)) = handover::parse_servers_answer(&data.to_string_lossy()) else { return LRESULT(0) };
+                        let mine = STATE.with(|s| {
+                            let mut s = s.borrow_mut();
+                            s.as_mut().is_some_and(|v| v.shown.preview_mut().document_mut().servers_answered(ask, yes))
+                        });
+                        if mine {
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                        LRESULT(mine as isize)
+                    }
                     // Kept for the path message that follows it (see `host_for_next_show`).
                     Some((handover::HOST, Some(spec))) => {
                         let spec = spec.to_string_lossy();

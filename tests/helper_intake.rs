@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use qlite::handover::{
-    copy_out_request, decoder_request, file_request, parse_file_request, FileKind, FileRequest, COPY_OUT, FILE_REQUEST, LOOK_UP_HASH, PINNED, PIN_REFUSED, RELOAD_SETTINGS, RETIRED, SAVE_SETTING,
+    allow_servers_text, copy_out_request, decoder_request, file_request, parse_allow_servers, parse_file_request, parse_servers_answer, servers_answer, FileKind, FileRequest, COPY_OUT, FILE_REQUEST, LOOK_UP_HASH, PINNED, PIN_REFUSED, RELOAD_SETTINGS, RETIRED, SAVE_SETTING,
     SPAWN_DECODER, UNPINNED,
 };
 use qlite::helper::intake::{preview_path, read, Request, Window};
@@ -113,7 +113,7 @@ fn file_requests_are_shaped_like_files_or_servers() {
     let parse = |d: &str| parse_file_request(d);
     assert!(parse(&file_request(42, FileKind::Picture, 0, r"\\fs01\share\a.png")).is_some());
     assert!(parse(&file_request(42, FileKind::Folder, 12, r"C:\Docs")).is_some());
-    assert_eq!(parse(&file_request(42, FileKind::AllowServers, 4, r"\\fs01;\\files.corp.local")).map(|r| r.kind), Some(FileKind::AllowServers));
+    assert_eq!(parse(&file_request(42, FileKind::AllowServers, 4, r"7:\\fs01;\\files.corp.local")).map(|r| r.kind), Some(FileKind::AllowServers));
     for bad in [
         file_request(0, FileKind::File, 4, r"C:\a"),
         file_request(42, FileKind::File, -4, r"C:\a"),
@@ -121,11 +121,25 @@ fn file_requests_are_shaped_like_files_or_servers() {
         file_request(42, FileKind::File, 4, r"\\?\C:\a"),
         file_request(42, FileKind::File, 4, r"\\.\pipe\x"),
         file_request(42, FileKind::File, 4, "a.txt"),
-        file_request(42, FileKind::AllowServers, 4, r"fs01"),
-        file_request(42, FileKind::AllowServers, 4, r"\\fs01\share"),
+        file_request(42, FileKind::AllowServers, 4, r"7:fs01"),
+        file_request(42, FileKind::AllowServers, 4, r"7:\\fs01\share"),
+        file_request(42, FileKind::AllowServers, 4, r"\\fs01"),
+        file_request(42, FileKind::AllowServers, 4, r"x:\\fs01"),
+        file_request(42, FileKind::AllowServers, 4, "7:"),
         file_request(42, FileKind::AllowServers, 4, ""),
         "42|x|4|C:\\a".to_string(),
     ] {
         assert!(parse(&bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn server_questions_round_trip() {
+    let servers = vec![r"\\fs01".to_string(), r"\\files.corp.local".to_string()];
+    assert_eq!(parse_allow_servers(&allow_servers_text(7, &servers)), Some((7, servers)));
+    assert_eq!(parse_servers_answer(&servers_answer(7, true)), Some((7, true)));
+    assert_eq!(parse_servers_answer(&servers_answer(8, false)), Some((8, false)));
+    for bad in ["7|", "7|yes", "|y", "x|y", "7"] {
+        assert_eq!(parse_servers_answer(bad), None, "{bad}");
     }
 }

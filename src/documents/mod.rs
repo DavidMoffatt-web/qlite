@@ -240,6 +240,13 @@ pub trait Document {
     fn repaint_after(&self) -> Option<u32> {
         None
     }
+
+    /// The user answered question `ask` about loading pictures from other computers, asked
+    /// for this document in the Helper's own window. True if it was this document's question
+    /// (the window paints again).
+    fn servers_answered(&mut self, _ask: u32, _yes: bool) -> bool {
+        false
+    }
 }
 
 /// Settings a document needs when it opens. Filled from the settings file by the Viewer.

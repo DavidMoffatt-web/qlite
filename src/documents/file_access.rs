@@ -47,8 +47,18 @@ pub struct Broker {
     /// Lists the folder open in the handle given.
     pub list: fn(File) -> io::Result<Entries>,
     /// Asks the user (through the Helper, not this Viewer) whether the document in the file
-    /// may load pictures from these computers (`\\host`). True if they said yes.
-    pub allow_servers: fn(&Path, &[String]) -> bool,
+    /// may load pictures from these computers (`\\host`).
+    pub allow_servers: fn(&Path, &[String]) -> Allow,
+}
+
+/// Whether a document may load pictures from more computers ([`allow_servers`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allow {
+    Yes,
+    No,
+    /// The Helper is asking the user, in a window of its own. The answer comes to the
+    /// Viewer's window later, under this number, and the document asks again then.
+    Asking(u32),
 }
 
 static BROKER: OnceLock<Broker> = OnceLock::new();
@@ -97,10 +107,10 @@ pub fn open_picture(from: &Path, path: &Path) -> io::Result<Opened> {
 
 /// Whether the document in `from` may load pictures from `servers` after all. Without a
 /// [`Broker`] the Viewer's own question was the answer: yes.
-pub fn allow_servers(from: &Path, servers: &[String]) -> bool {
+pub fn allow_servers(from: &Path, servers: &[String]) -> Allow {
     match BROKER.get() {
         Some(b) => (b.allow_servers)(from, servers),
-        None => true,
+        None => Allow::Yes,
     }
 }
 

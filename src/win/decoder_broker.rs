@@ -37,7 +37,7 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, GetMessageW, RegisterClassW,
-            SendMessageTimeoutW, TranslateMessage, HWND_MESSAGE, MSG, MSGFLT_ALLOW, SMTO_ABORTIFHUNG, WINDOW_EX_STYLE, WINDOW_STYLE,
+            SendMessageTimeoutW, TranslateMessage, HWND_MESSAGE, MSG, MSGFLT_ALLOW, SMTO_ABORTIFHUNG, SMTO_BLOCK, WINDOW_EX_STYLE, WINDOW_STYLE,
             WM_COPYDATA, WNDCLASSW,
         },
     },
@@ -223,13 +223,20 @@ pub fn window() -> Option<HWND> {
 }
 
 /// Sends the broker a tagged WM_COPYDATA with `data` and waits up to `timeout_ms` for the
-/// answer, or None if none came.
+/// answer, or None if none came. Every ask the Viewer makes of the Helper goes through here.
+///
+/// The wait takes no message sent to this thread meanwhile (`SMTO_BLOCK`): the Viewer often
+/// asks in the middle of opening a file, with its state borrowed, and a hand-over or settings
+/// change handled then would borrow it again and abort the Viewer. A Viewer that waits longer
+/// than the Helper's hand-over allows is ended as stuck instead, as one reading a slow share
+/// by itself is.
 pub fn ask(broker: HWND, tag: usize, data: &str, timeout_ms: u32) -> Option<usize> {
     let data: Vec<u16> = OsStr::new(data).encode_wide().collect();
     let cds = COPYDATASTRUCT { dwData: tag, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as *mut _ };
     let mut result = 0usize;
+    let flags = SMTO_ABORTIFHUNG | SMTO_BLOCK;
     let ok = unsafe {
-        SendMessageTimeoutW(broker, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const COPYDATASTRUCT as isize), SMTO_ABORTIFHUNG, timeout_ms, Some(&mut result))
+        SendMessageTimeoutW(broker, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const COPYDATASTRUCT as isize), flags, timeout_ms, Some(&mut result))
     };
     (ok.0 != 0).then_some(result)
 }
@@ -273,26 +280,15 @@ pub fn spawn(broker: HWND, input: &PhotoInput) -> io::Result<Pipes> {
             PhotoInput::Stdin => None,
         };
         let request = qlite::handover::decoder_request(GetCurrentProcessId(), child_in.0 as isize, child_out.0 as isize, path);
-        let data: Vec<u16> = OsStr::new(&request).encode_wide().collect();
-        let cds = COPYDATASTRUCT { dwData: SPAWN_DECODER, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as *mut _ };
-        let mut result = 0usize;
-        let ok = SendMessageTimeoutW(
-            broker,
-            WM_COPYDATA,
-            WPARAM(0),
-            LPARAM(&cds as *const COPYDATASTRUCT as isize),
-            SMTO_ABORTIFHUNG,
-            10_000,
-            Some(&mut result),
-        );
+        let answer = ask(broker, SPAWN_DECODER, &request, 10_000);
         // The decoder has its own copies of these now (or none was started).
         let _ = CloseHandle(child_in);
         let _ = CloseHandle(child_out);
-        if ok.0 == 0 || result == 0 {
+        let Some(result) = answer.filter(|&r| r != 0) else {
             let _ = CloseHandle(to_child);
             let _ = CloseHandle(from_child);
             return Err(io::Error::other("the Helper didn't start a photo decoder"));
-        }
+        };
         Ok(Pipes {
             stdin: Box::new(File::from_raw_handle(to_child.0)),
             stdout: Box::new(File::from_raw_handle(from_child.0)),

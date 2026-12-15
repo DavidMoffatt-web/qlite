@@ -1346,6 +1346,10 @@ impl Document for Listing {
     fn repaint_after(&self) -> Option<u32> {
         self.inside.as_ref().and_then(|i| i.doc.repaint_after())
     }
+
+    fn servers_answered(&mut self, ask: u32, yes: bool) -> bool {
+        self.inside.as_mut().is_some_and(|i| i.doc.servers_answered(ask, yes))
+    }
 }
 
 /// The "Back" button over a file previewed from the archive: top centre, like a tab, so it

@@ -25,23 +25,23 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc, Mutex, OnceLock,
     },
 };
 
 use qlite::{
     documents::{
-        file_access::{self, Broker, Entries, FolderEntry, Want},
+        file_access::{self, Allow, Broker, Entries, FolderEntry, Want},
         linked::{Check, Target, Trusted},
     },
-    handover::{FileKind, FileRequest},
+    handover::{self, FileKind, FileRequest},
 };
 use windows::{
     core::{w, HRESULT, PCWSTR, PWSTR},
     Win32::{
         Foundation::{
-            CloseHandle, DuplicateHandle, LocalFree, SetHandleInformation, DUPLICATE_CLOSE_SOURCE,
+            CloseHandle, DuplicateHandle, LocalFree, LPARAM, WPARAM, BOOL, SetHandleInformation, DUPLICATE_CLOSE_SOURCE,
             DUPLICATE_SAME_ACCESS, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, HWND,
         },
         Security::{
@@ -61,10 +61,11 @@ use windows::{
         },
         System::{
             Com::CoTaskMemFree,
-            Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION},
+            Threading::{GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION},
         },
         UI::WindowsAndMessaging::{
-            GetWindowThreadProcessId, MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+            EnumThreadWindows, GetWindowThreadProcessId, MessageBoxW, PostMessageW, IDNO, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND,
+            MB_TOPMOST, MB_YESNO, WM_COMMAND,
         },
     },
 };
@@ -466,7 +467,8 @@ pub fn serve(r: &FileRequest) -> Option<isize> {
             let anchor = if r.anchor != 0 { take_anchor(viewer, r.anchor) } else { None };
             if r.kind == FileKind::AllowServers {
                 let (_, from) = anchor?;
-                return ask_user(&from, &r.text).then_some(1);
+                let (ask, servers) = handover::parse_allow_servers(&r.text)?;
+                return ask_user(r.pid, ask, from, servers);
             }
             let file = pick(r.kind, anchor.as_ref(), Path::new(&r.text))?;
             let mut theirs = HANDLE::default();
@@ -599,18 +601,56 @@ fn allowed_for(from: &Path) -> Vec<String> {
     ALLOWED.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|(k, _)| *k == key).flat_map(|(_, s)| s.clone()).collect()
 }
 
-/// Asks the user, in the Helper's own message box, whether the document in `from` may load
-/// pictures from `servers` (`\\a;\\b`). Never for a file from the Internet (the Viewer's strip
-/// doesn't offer it either). True if they said yes.
-fn ask_user(from: &Path, servers: &str) -> bool {
-    let servers: Vec<String> = servers.split(';').map(|s| s.to_ascii_lowercase()).collect();
-    let have = allowed_for(from);
+/// A "Load the pictures?" box the Helper has open for a Viewer.
+struct OpenAsk {
+    pid: u32,
+    /// The box's thread, 0 until it has started.
+    thread: Arc<AtomicU32>,
+    /// The Viewer moved on to another file: the answer is no, and isn't sent.
+    dismissed: Arc<AtomicBool>,
+}
+
+static OPEN_ASKS: Mutex<Vec<OpenAsk>> = Mutex::new(Vec::new());
+
+/// Whether the document in `from` may load pictures from `servers` (`\\a`), for Viewer `pid`'s
+/// question `ask`: 1 if the user said yes before, None for never (a file from the Internet,
+/// or one that links no pictures), or [`handover::ASKING`]: the user is asked in the Helper's
+/// own message box, on a thread of its own, and the answer goes to the Viewer's windows as
+/// [`handover::SERVERS_ANSWERED`]. The Viewer doesn't wait: it keeps answering, so a hand-over
+/// while the box is up shows the next file instead of ending it as stuck.
+fn ask_user(pid: u32, ask: u32, from: PathBuf, servers: Vec<String>) -> Option<isize> {
+    let servers: Vec<String> = servers.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let have = allowed_for(&from);
     if servers.iter().all(|s| have.contains(s)) {
-        return true;
+        return Some(1);
     }
-    if !links_pictures(from) || qlite::documents::linked::from_internet(from) {
-        return false;
+    if !links_pictures(&from) || qlite::documents::linked::from_internet(&from) {
+        return None;
     }
+    let (thread, dismissed) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
+    let mine = thread.clone();
+    let entry = OpenAsk { pid, thread: thread.clone(), dismissed: dismissed.clone() };
+    OPEN_ASKS.lock().unwrap_or_else(|p| p.into_inner()).push(entry);
+    let started = std::thread::Builder::new().name("ask-servers".into()).spawn(move || {
+        thread.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
+        let yes = !dismissed.load(Ordering::SeqCst) && box_says_yes(&from, &servers) && !dismissed.load(Ordering::SeqCst);
+        if yes {
+            ALLOWED.lock().unwrap_or_else(|p| p.into_inner()).push((from.to_string_lossy().to_lowercase(), servers));
+        }
+        OPEN_ASKS.lock().unwrap_or_else(|p| p.into_inner()).retain(|a| !Arc::ptr_eq(&a.thread, &thread));
+        if !dismissed.load(Ordering::SeqCst) {
+            tell_viewer(pid, &handover::servers_answer(ask, yes));
+        }
+    });
+    if started.is_err() {
+        OPEN_ASKS.lock().unwrap_or_else(|p| p.into_inner()).retain(|a| !Arc::ptr_eq(&a.thread, &mine));
+        return None;
+    }
+    Some(handover::ASKING as isize)
+}
+
+/// The message box itself: true if the user said yes.
+fn box_says_yes(from: &Path, servers: &[String]) -> bool {
     let names = servers.join(", ");
     let file = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let text = format!(
@@ -619,11 +659,44 @@ fn ask_user(from: &Path, servers: &str) -> bool {
     );
     let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND;
-    if unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("qlite"), style) } != IDYES {
-        return false;
+    unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("qlite"), style) == IDYES }
+}
+
+/// Sends `data` as [`handover::SERVERS_ANSWERED`] to every Preview window of Viewer `pid`
+/// (the one that asked may have been pinned since).
+fn tell_viewer(pid: u32, data: &str) {
+    for hwnd in super::instance::preview_windows() {
+        let mut owner = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) };
+        if owner == pid {
+            super::instance::send(hwnd, handover::SERVERS_ANSWERED, Some(Path::new(data)));
+        }
     }
-    ALLOWED.lock().unwrap_or_else(|p| p.into_inner()).push((from.to_string_lossy().to_lowercase(), servers));
-    true
+}
+
+/// Viewer `pid` was handed another file: any "Load the pictures?" box open for it closes as
+/// no, since the file it asks about is no longer shown there.
+pub fn dismiss_asks(pid: u32) {
+    let threads: Vec<u32> = {
+        let asks = OPEN_ASKS.lock().unwrap_or_else(|p| p.into_inner());
+        asks.iter()
+            .filter(|a| a.pid == pid)
+            .map(|a| {
+                a.dismissed.store(true, Ordering::SeqCst);
+                a.thread.load(Ordering::SeqCst)
+            })
+            .collect()
+    };
+    unsafe extern "system" fn press_no(hwnd: HWND, _: LPARAM) -> BOOL {
+        // The box's only window on its thread: No ends it.
+        let _ = unsafe { PostMessageW(hwnd, WM_COMMAND, WPARAM(IDNO.0 as usize), LPARAM(0)) };
+        BOOL(1)
+    }
+    for thread in threads.into_iter().filter(|&t| t != 0) {
+        unsafe {
+            let _ = EnumThreadWindows(thread, Some(press_no), LPARAM(0));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -784,10 +857,17 @@ pub fn refresh(path: &Path) {
     }
 }
 
-/// `file_access::allow_servers` here: the Helper asks the user, in a window of its own.
-fn allow_servers(from: &Path, servers: &[String]) -> bool {
-    let Some(anchor) = given(from) else { return false };
-    ask(FileKind::AllowServers, Some(anchor), &servers.join(";"), 10 * 60 * 1000) == Some(1)
+/// `file_access::allow_servers` here: the Helper asks the user, in a window of its own, and
+/// answers at once that it is asking (see `ask_user`); this Viewer never waits for the user.
+fn allow_servers(from: &Path, servers: &[String]) -> Allow {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let Some(anchor) = given(from) else { return Allow::No };
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    match ask(FileKind::AllowServers, Some(anchor), &handover::allow_servers_text(n, servers), 10_000) {
+        Some(1) => Allow::Yes,
+        Some(handover::ASKING) => Allow::Asking(n),
+        _ => Allow::No,
+    }
 }
 
 fn ask_file(kind: FileKind, anchor: Option<File>, path: &Path) -> io::Result<File> {

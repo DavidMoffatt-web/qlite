@@ -13,6 +13,7 @@ use std::{
 };
 
 use super::{
+    file_access::Allow,
     linked::{self, Check, Trusted},
     media::PlayKey,
     theme, Align, Color, Document, Frame, Item, Measure, OpenContext, Rect, Selectable, Size, TextStyle, Viewport,
@@ -21,10 +22,20 @@ use super::{
 /// Opens a file with its links judged by the given [`Check`].
 pub type OpenChecked = fn(&Path, &OpenContext, Arc<Check>) -> Result<Box<dyn Document>, String>;
 
-/// Opens the document again with these servers loaded too, giving it and the servers its links
-/// still skip; `None` if the user said no where they were asked again (a Viewer in an
-/// AppContainer: the Helper asks, see `file_access::allow_servers`).
-pub type Reopen = Box<dyn FnMut(&[String]) -> Result<Option<(Box<dyn Document>, Vec<String>)>, String>>;
+/// Opens the document again with these servers loaded too (a Viewer in an AppContainer asks
+/// the Helper first, which asks the user: see `file_access::allow_servers`).
+pub type Reopen = Box<dyn FnMut(&[String]) -> Result<Reopened, String>>;
+
+/// What a [`Reopen`] did.
+pub enum Reopened {
+    /// The document again, and the servers its links still skip.
+    Loaded(Box<dyn Document>, Vec<String>),
+    /// The user said no where they were asked again.
+    Refused,
+    /// The user is being asked, under this number; [`Document::servers_answered`] says when
+    /// they have answered.
+    Asking(u32),
+}
 
 // Metrics at 96 dpi (the strip does not zoom with the content).
 const H: i32 = 52;
@@ -40,6 +51,8 @@ enum State {
     Note,
     /// The warning, with Load anyway and Cancel.
     Asking,
+    /// The Helper is asking the user this question (by number), in a window of its own.
+    Waiting(u32),
     Hidden,
 }
 
@@ -77,14 +90,16 @@ pub fn open(path: &Path, ctx: &OpenContext, open: OpenChecked) -> Result<Box<dyn
     }
     let (file, host) = (path.to_path_buf(), ctx.host);
     let reopen: Reopen = Box::new(move |allowed| {
-        if !super::file_access::allow_servers(&file, allowed) {
-            return Ok(None);
+        match super::file_access::allow_servers(&file, allowed) {
+            Allow::Yes => {}
+            Allow::No => return Ok(Reopened::Refused),
+            Allow::Asking(ask) => return Ok(Reopened::Asking(ask)),
         }
         // Copied rather than mapped: the first document still holds the file.
         let ctx = OpenContext { copy_files: true, trusted_servers: servers.clone(), host, ..OpenContext::default() };
         let links = Arc::new(Check::for_file(&file, Trusted { servers: servers.clone(), this_file: allowed.to_vec() }));
         let doc = open(&file, &ctx, links.clone())?;
-        Ok(Some((doc, links.skipped())))
+        Ok(Reopened::Loaded(doc, links.skipped()))
     });
     Ok(wrap(doc, skipped, linked::from_internet(path), reopen))
 }
@@ -147,6 +162,10 @@ impl LinkStrip {
                 format!("Load only if you trust {names} and whoever sent you this file."),
                 "Windows will sign in to that computer as you, handing it your Windows sign-in.".to_string(),
             ),
+            State::Waiting(_) => (
+                format!("Answer qlite's question to load the pictures on {names}"),
+                "It asks in a window of its own.".to_string(),
+            ),
             _ if self.failed.is_some() => (format!("Pictures on {names} couldn't be loaded"), self.failed.clone().unwrap_or_default()),
             _ if self.from_internet => (
                 format!("Pictures on {names} weren't loaded"),
@@ -162,6 +181,7 @@ impl LinkStrip {
     fn button_set(&self) -> &'static [(Button, &'static str)] {
         match self.state {
             State::Asking => &[(Button::LoadAnyway, "Load anyway"), (Button::Cancel, "Cancel")],
+            State::Waiting(_) => &[(Button::Hide, "Hide")],
             _ if self.from_internet || self.failed.is_some() => &[(Button::Hide, "Hide")],
             _ => &[(Button::Load, "Load pictures"), (Button::Hide, "Hide")],
         }
@@ -229,16 +249,17 @@ impl LinkStrip {
     fn load(&mut self) {
         let mut allowed = self.allowed.clone();
         allowed.extend(self.servers.iter().cloned());
+        self.state = State::Note;
         match (self.reopen)(&allowed) {
-            Ok(Some((doc, still))) => {
+            Ok(Reopened::Loaded(doc, still)) => {
                 self.inner = doc;
                 self.allowed = allowed;
                 self.servers = still;
             }
-            Ok(None) => {}
+            Ok(Reopened::Refused) => {}
+            Ok(Reopened::Asking(ask)) => self.state = State::Waiting(ask),
             Err(why) => self.failed = Some(why),
         }
-        self.state = State::Note;
     }
 
     fn button_at(&self, x: i32, y: i32) -> Option<Button> {
@@ -346,6 +367,19 @@ impl Document for LinkStrip {
     fn repaint_after(&self) -> Option<u32> {
         self.inner.repaint_after()
     }
+
+    fn servers_answered(&mut self, ask: u32, yes: bool) -> bool {
+        if self.state != State::Waiting(ask) {
+            return self.inner.servers_answered(ask, yes);
+        }
+        if yes {
+            // Asked again: the Helper kept the yes, so this answer comes at once.
+            self.load();
+        } else {
+            self.state = State::Note;
+        }
+        true
+    }
 }
 
 #[cfg(test)]
@@ -380,7 +414,7 @@ mod tests {
         let seen = asked.clone();
         let reopen: Reopen = Box::new(move |allowed| {
             seen.borrow_mut().push(allowed.to_vec());
-            Ok(Some((Box::new(Plain(Rc::new(RefCell::new(0)), "loaded")) as Box<dyn Document>, Vec::new())))
+            Ok(Reopened::Loaded(Box::new(Plain(Rc::new(RefCell::new(0)), "loaded")), Vec::new()))
         });
         let doc = wrap(Box::new(Plain(clicks.clone(), "first")), vec![r"\\fs09".into()], from_internet, reopen);
         (doc, asked, clicks)
@@ -496,5 +530,45 @@ mod tests {
         let (mut doc, _, _) = strip(false);
         let vp = Viewport { text_only: true, ..Viewport::new(900, 600) };
         assert_eq!(doc.view(&vp, &FixedMeasure).texts(), vec!["first"]);
+    }
+
+    /// A strip whose reopen answers as a Viewer in an AppContainer does: the Helper is asking
+    /// (question 5), then, asked again after a yes, it loads.
+    fn waiting_strip() -> (Box<dyn Document>, Rc<RefCell<u32>>) {
+        let calls = Rc::new(RefCell::new(0u32));
+        let seen = calls.clone();
+        let reopen: Reopen = Box::new(move |_| {
+            *seen.borrow_mut() += 1;
+            Ok(if *seen.borrow() == 1 { Reopened::Asking(5) } else { Reopened::Loaded(Box::new(Plain(Rc::new(RefCell::new(0)), "loaded")), Vec::new()) })
+        });
+        (wrap(Box::new(Plain(Rc::new(RefCell::new(0)), "first")), vec![r"\\fs09".into()], false, reopen), calls)
+    }
+
+    #[test]
+    fn waits_for_the_helper_without_blocking_then_loads_on_yes() {
+        let (mut doc, calls) = waiting_strip();
+        let vp = Viewport::new(900, 600);
+        click_label(&mut doc, &vp, "Load pictures");
+        click_label(&mut doc, &vp, "Load anyway");
+        let texts = doc.view(&vp, &FixedMeasure).texts().join(" | ");
+        assert!(texts.contains("Answer qlite's question"), "{texts}");
+        assert!(!doc.servers_answered(4, true), "another question's answer is not this strip's");
+        assert_eq!(*calls.borrow(), 1);
+        assert!(doc.servers_answered(5, true));
+        assert_eq!(*calls.borrow(), 2, "a yes asks again, and the Helper's kept yes loads it");
+        assert_eq!(doc.view(&vp, &FixedMeasure).texts(), vec!["loaded"]);
+        assert!(!doc.servers_answered(5, true), "answered once only");
+    }
+
+    #[test]
+    fn a_no_from_the_helper_puts_the_note_back() {
+        let (mut doc, calls) = waiting_strip();
+        let vp = Viewport::new(900, 600);
+        click_label(&mut doc, &vp, "Load pictures");
+        click_label(&mut doc, &vp, "Load anyway");
+        assert!(doc.servers_answered(5, false));
+        assert_eq!(*calls.borrow(), 1, "a no doesn't ask again");
+        let texts = doc.view(&vp, &FixedMeasure).texts().join(" | ");
+        assert!(texts.contains("weren't loaded") && texts.contains("Load pictures"), "{texts}");
     }
 }
