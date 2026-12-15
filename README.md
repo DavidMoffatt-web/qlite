@@ -25,8 +25,8 @@ Built with AI assistance, reviewed and tested by me.
 
 ## Highlights
 
-- **Fast.** A median of 38 ms from key press to finished preview in [our benchmark](BENCHMARKS.md).
-- **Light.** A few MB in the background and 9 MB median while previewing. No GPU needed.
+- **Fast.** A median of 39 ms from key press to finished preview in [our benchmark](BENCHMARKS.md).
+- **Light.** A few MB in the background and 10 MB median while previewing. No GPU needed.
 - **No Office required.** Word, Excel, PowerPoint, Outlook and PDF files are drawn by qlite itself.
 - **Careful with files.** Previews run in a sandbox, never go online and never change or delete
   your files. See [Security and privacy](docs/security-and-privacy.md).
@@ -37,25 +37,30 @@ Built with AI assistance, reviewed and tested by me.
 
 ## Benchmark
 
-The 127 test files of the main set plus 27 newer types (code, notebooks, SQLite, epub, disc images,
-torrents), opened from File Explorer on one Windows 11 PC:
+All three previewers, one after the other on the same Windows 11 PC on 2026-12-15, each opening the
+174 files of our benchmark set (Office, PDF, mail, pictures, text, archives, plus newer types such as
+code, notebooks, SQLite, epub, disc images and torrents) from File Explorer:
 
-| | qlite 0.1.8 | QuickLook 4.5 | PowerToys Peek |
+| | qlite 0.3.0 | QuickLook 4.5 | PowerToys Peek 0.102 |
 |---|---:|---:|---:|
-| Key press to finished preview (median) | **38 ms** | 349 ms | 229 ms |
-| Peak RAM while previewing (median) | **8 MB** | 352 MB | 1.24 GB |
-| CPU per preview (median) | **16 ms** | 898 ms | 617 ms |
-| Resident after all the previews | **2.9 MB** | 313 MB | 2.07 GB |
+| Files with a real preview (of 174) | **160** | 154 | 136 |
+| Key press to finished preview (median) | **39 ms** | 336 ms | 221 ms |
+| Peak RAM while previewing (median) | **10 MB** | 537 MB | 1.74 GB |
+| Resident after all the previews | **3.5 MB** | 283 MB | 2.82 GB |
 
-Medians are over the files each app really previewed: 128 for qlite, 132 for QuickLook and 118 for
-Peek. Eight audio and video files are left out, because a clip that plays only finishes when it ends.
-qlite was measured on 2026-12-09 (117 of the 127 main files could be rebuilt). QuickLook 4.5.0 and
-Peek 0.102 ran the main set on 2026-12-06 and the newer types on 2026-12-09, the same versions both
-days. qlite was faster than both on every file both previewed.
+Each median is over the files that app really previewed, less 8 audio and video files (a clip that
+plays only settles when it ends). File cards, error messages and files shown as source text don't
+count; every preview was checked by screenshot. "Resident" is after the 117-file main set. qlite 0.3.0
+runs every preview in a locked-down Windows AppContainer; that cost no time and about 1 MB against the
+same test of an older qlite. CPU time is left out this time: for QuickLook and Peek the script counted
+their resident process's CPU since it started rather than per preview (qlite's median was 16 ms, as
+before). On the 126 files all three really previewed, qlite was the fastest on all
+but two (a 12-megapixel HEIC photo and a 10-bit AVIF, where Peek was quicker) and used the least memory on all
+but one.
 
-qlite showed the content of 20 of the 27 newer files, QuickLook 18 and Peek 12. Most of qlite's misses
-are audio and video formats that Windows can't play without extra codecs, which QuickLook plays.
-Large HEIC photos are qlite's other weak spot, for memory. [BENCHMARKS.md](BENCHMARKS.md) has the
+That one is qlite's weak spot: a 45-megapixel HEIC photo takes 1.46 GB while it decodes. Without extra
+codecs from the Microsoft Store, Windows can't play ogg, opus, flv, ogv or aiff in a desktop program,
+and HTML files and very large Markdown files are shown as source. [BENCHMARKS.md](BENCHMARKS.md) has the
 method, every file, and [where qlite is weaker](BENCHMARKS.md#where-qlite-is-weaker).
 
 ## What it previews

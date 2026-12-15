@@ -1,0 +1,175 @@
+Set,File,Ext,SizeKB,SHA256,Source,Added
+A,archive-medium.zip,zip,5132,0b91162e1d05cd794aa389791ff32906074b91d95fbde1e7e36344a93ca3e44b,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,archive-small.zip,zip,242,81933ceb27e4f8beb69d61dfd8496e6eca09144952bc0bccf6155b620789ee25,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,calendar-large.ics,ics,711,2ae64f85fc9ed0be2330caaab3f79f1f4fc425fd4b0b78edfae9c03266b1327e,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,calendar-medium.ics,ics,18,5bd2eb07e292c84bebd7a5e89f45bae97924c34d84931dbb25a792b7b6b6c3a5,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,calendar-small.ics,ics,0,9f9048cc3951137f97744afb081d86820fc4595ef95c038da4d34d85d750757e,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,config-large.yaml,yaml,2803,6f484c9eb54526a546f2910a5ad6333aca046a191ae4e47d182b42f34594b390,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,config-medium.yaml,yaml,182,344ee89cb2ad4216e88f1c935a5099e3476513d50b728f0f77dba87e66d8c8d1,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,config-small.yaml,yaml,1,df2e50bd9b3571220212d1dea9fb10fa971a4b697aed7bed1eb4bf4086927cae,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,contacts-large.vcf,vcf,681,e0f375b2e3775c8147343586d006006c39d4b6a52bc3ab0ec26e34f20c5bf072,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,contacts-medium.vcf,vcf,22,6c6c2c28464d9ef63de0626e184c150522e26fd73c9aaf411bb25195d4272c68,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,contacts-small.vcf,vcf,0,6b973a455e2c06476931f3fcd6d97045e20ef69c90431bf9ed5a20e279dc2d56,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,data-large.json,json,8204,24e67a47af0df03638df5672e37c306c7bdf8c9a911ddb1852d533d24b6151ba,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,data-large.xml,xml,7648,d249633ff9caa5a7d4a2e6bef0ba0f268e5eb9d5c48b3088c3667ab93f2e1305,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,data-medium.json,json,673,76e1b069221462924eb2a402b9e42ef91ee9abde7c67ac79fa8657ff077ee76b,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,data-medium.xml,xml,627,7550cafaf02c6cc254cc62006d941c9611b73a42697a730aaaa00f9f68c24444,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,data-small.json,json,1,0881111e209673b79676e817a5241b21648a5a4fcccfc12294116dd4fab31fb6,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,data-small.xml,xml,1,88aa2cc21c08d42727e10d3db78a7fb8b533d867bcb07145de7442eeebd3fa16,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,deck-medium.ppt,ppt,2392,1ae6f1de86cf9bec3ddcf71989fc66023607257decddc8c60cf5bfceae4351ff,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,deck-medium.pptx,pptx,2151,c39a173b6db30815bcf3cc1040010a91271639f389a1cd097971a610619362c6,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,deck-small.ppt,ppt,476,bdbc2cf9c295b1a80ed6fdefb7161cfb90b247ed0537bd2034cf2511618913f9,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,deck-small.pptx,pptx,243,bea2b3874ea54a47798f11a07bec177c96e71d80c436eff643621491c22af5d5,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,deck.ppt,ppt,453,02ddeccbee577dc10b5fea22745d953c28dc0e2c5fb731f51b4b39534eb65002,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,dl-1.webp,webp,30,4a5afeaff8483923da964bc7896f02d0283e8bff99b5b8f82a31ae3214dab1d0,https://www.gstatic.com/webp/gallery/1.webp,2026-12-09
+A,dl-2.webp,webp,59,1ac427ad555ba5898015e8b60396e1852bfc1e9cd7ae5da6dd42c85ea3e169f7,https://www.gstatic.com/webp/gallery/2.webp,2026-12-09
+A,dl-3.webp,webp,198,82747f0d9a39830fb3b6a21b0b08a04a80e7c539446ee5ccfc4b50b304a8b7ee,https://www.gstatic.com/webp/gallery/3.webp,2026-12-09
+A,dl-3B_HEIC_SDR.heic,heic,4374,0e366a983db397b1c1fbcb638e51ecbb6f2163f03f1e652f62ec8e192d96ce6e,https://github.com/aaron-rust/hdr-sample-images/raw/main/different_file_formats_in_sdr_and_hdr/3B_HEIC_SDR.heic,2026-12-09
+A,dl-4.webp,webp,173,0858d0afcb2921ded36b05586204f2459d965feb7db54cb083e3cfa059589dd9,https://www.gstatic.com/webp/gallery/4.webp,2026-12-09
+A,dl-5.webp,webp,81,eb4f6043f17a868cb6618a97fb5ba9a130c7f10b13b1db83fcf2df10ecbe1f23,https://www.gstatic.com/webp/gallery/5.webp,2026-12-09
+A,dl-Basic_Expense_Template_2011.xls,xls,2577,045d3dd646819787b84e6a078226fe6571b009210506958d31d2feb96404f387,https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/Basic_Expense_Template_2011.xls,2026-12-09
+A,dl-ConditionalFormattingSamples.xls,xls,1370,d1942d857ffbd4d10ebca1745cd5d70c14af9d9f1388c91ed0a0800e31ad5ce7,https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/ConditionalFormattingSamples.xls,2026-12-09
+A,dl-ConditionalFormattingSamples.xlsx,xlsx,639,8dfa997a642c00a1da8c0750c371f204553a98c537ca046028b052f9b424a074,https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/ConditionalFormattingSamples.xlsx,2026-12-09
+A,dl-GaiaTest.doc,doc,132,7f7085aa8442b765f8287d9876553c0aeb13338951ead59b59327132381d9456,https://raw.githubusercontent.com/apache/poi/trunk/test-data/document/GaiaTest.doc,2026-12-09
+A,dl-KEY02.pptx,pptx,2229,426b532f79586c354750ba41f7ce6b0a3e153263b2a6db15c885a0c20e0fa6c4,https://raw.githubusercontent.com/apache/poi/trunk/test-data/slideshow/KEY02.pptx,2026-12-09
+A,dl-VariousPictures.docx,docx,101,c1eecbca7de9f99e21c677e1d5b045eaa1d5a442eff4c82f0cbe9af93726a070,https://raw.githubusercontent.com/apache/poi/trunk/test-data/document/VariousPictures.docx,2026-12-09
+A,dl-alterman_security.ppt,ppt,814,26be58b83e727dc80820095e161ab01e88dbc0829aa94111a8d8fef89de20302,https://raw.githubusercontent.com/apache/poi/trunk/test-data/slideshow/alterman_security.ppt,2026-12-09
+A,dl-alterman_security.pptx,pptx,933,71000335a83a16ded97f6d43c1e49ccfee71becf3338cb9b87296466be9ebbd4,https://raw.githubusercontent.com/apache/poi/trunk/test-data/slideshow/alterman_security.pptx,2026-12-09
+A,dl-aptia.pptx,pptx,389,c212ee4e7f66b2aaf42eef65babfafea62d9022e7fdc9739c8ea9593f20f0b70,https://raw.githubusercontent.com/apache/poi/trunk/test-data/slideshow/aptia.pptx,2026-12-09
+A,dl-attachment_msg_pdf.msg,msg,70,439a1fb117edd4c84b780fcf44bf1d5167166694130ced5743a70132a83c6970,https://raw.githubusercontent.com/apache/poi/trunk/test-data/hsmf/attachment_msg_pdf.msg,2026-12-09
+A,dl-bricks.heif,heif,660,f95beda46f085ce368f622b2d5a39ea51059e016f1a4f1c818f53bb8b34c714e,https://raw.githubusercontent.com/nokiatech/heif/gh-pages/content/unsplash/bricks.heif,2026-12-09
+A,dl-deep-data.xlsx,xlsx,942,382a42a0febe5e79a3053059c81bd8b15486e28e1ed9632b5675cb53980d0c96,https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/deep-data.xlsx,2026-12-09
+A,dl-drawing.docx,docx,93,5e83462dd7ac3cf0a333fe09cf0837602dbd41775cdcec813a6e288b5d55dff8,https://raw.githubusercontent.com/apache/poi/trunk/test-data/document/drawing.docx,2026-12-09
+A,dl-example_received_unicode.msg,msg,56,d1aa06234247d23f1ebe0338488c02c20b98cb2e164c38c2aeef28820bfe95da,https://raw.githubusercontent.com/apache/poi/trunk/test-data/hsmf/example_received_unicode.msg,2026-12-09
+A,dl-gallery3-1_webp_a.webp,webp,18,31090d2cdaa455d4153829074f2c91228964a83f86503600360b86d5d57160c3,https://www.gstatic.com/webp/gallery3/1_webp_a.webp,2026-12-09
+A,dl-gallery3-1_webp_ll.webp,webp,80,49a902b9c35bd2031bf26234c59ff369dd3ae18a3b58247285104a23346ba2d4,https://www.gstatic.com/webp/gallery3/1_webp_ll.webp,2026-12-09
+A,dl-iisd_report.ppt,ppt,2156,4cd7952ba5638f3863328c51f9606630563999993325f9db68fc48be7279eebf,https://raw.githubusercontent.com/apache/poi/trunk/test-data/slideshow/iisd_report.ppt,2026-12-09
+A,dl-lots-of-recipients.msg,msg,2056,c61024922279357818481b141e8f1155f8eb33344217a9a12428b4a48e63b319,https://raw.githubusercontent.com/apache/poi/trunk/test-data/hsmf/lots-of-recipients.msg,2026-12-09
+A,dl-o_kurs.doc,doc,198,fd87d25008e5daad8ede2e17976250b1f2dd519102f32135af0a29cbf0789685,https://raw.githubusercontent.com/apache/poi/trunk/test-data/document/o_kurs.doc,2026-12-09
+A,dl-picture.doc,doc,1414,b5a6b5edc2f4324b668cfea44fc71ac5488f13431405cf4fd90737fafed1d153,https://raw.githubusercontent.com/apache/poi/trunk/test-data/document/picture.doc,2026-12-09
+A,dl-picture.xlsx,xlsx,419,fea2f13189e87d06297d7b5313abca4d0b6cd8747d5ca450e4db11273b265279,https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/picture.xlsx,2026-12-09
+A,dl-saut_page.docx,docx,2890,748f34f3dc285f4d48474930758b2c37382d17965545a1729cb7400cada793da,https://raw.githubusercontent.com/apache/poi/trunk/test-data/document/saut_page.docx,2026-12-09
+A,lib-large.rs,rs,4025,601fa5f9c9aeeb89ae5911d4629926e6bf9c55d97ce477e29529a2cd9ed673eb,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,lib-medium.rs,rs,267,a9ade5e9e5d42f519e33d003027531328724923db764e5e628fd4f992b0153ad,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,lib-small.rs,rs,2,8088c63aafc9c28ee26f0693430f809ee7f81d00d3fd90001664e69337e2f0e3,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,mail-large.eml,eml,1583,7b918cf72888bf17263846f010df0459195ae242df50527269a3f868042b3f88,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,mail-medium.eml,eml,139,2ddd3b223093cd97bb441dc8925d8666141f79e9db542b65773aa41e8490d996,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,mail-small.eml,eml,1,f282e577446b7f944d6b19c582d6afab89ccb6f5be0a361e5fbd342aabeda961,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,notes-large.txt,txt,30720,c9a99c717e89a5d6f01f8a4c972fe62731e70844123830b758bf76d5fc62e4a2,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,notes-medium.txt,txt,1024,a08755e950e466f8d994e71a4d523e12963b56a7d25861a25444cc931eabe031,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,notes-small.txt,txt,4,7d6822cdf848d8cdbc22d8d564b6ceda86ac6a9c1a2ae68dab154ae097571495,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,orders-large.csv,csv,102400,45a821a072ca2db8b5989e95d7edc6b330e7d1b5098de01662f6fde249440f2f,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,orders-large.tsv,tsv,102400,70488cbc2dc1e22c0b046aef68742ee1afa553eca2a448637ce41e3a10e64a49,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,orders-medium.csv,csv,5120,dc2a0a4db9c261cc828182b3d14ea613d68fbeed76bca8ef2f62c82868c75826,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,orders-medium.tsv,tsv,5120,3e3ef557d83a43d2fdc5e95f2d91a282ae795df28f084a6bd0090102812501c0,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,orders-small.csv,csv,20,19a8f17845e2473054f7d2a5e17c7684460602cbd04e9817231310715b56d6c5,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,orders-small.tsv,tsv,20,bedaac6c62fc3b640519a52190529b28b99f8ce29f7a863cf40b83af35b85034,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,page-large.html,html,2357,2f712f5508735ad038baa0c26c3431ed5986e58877f518a0ce98bca4e5816d1f,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,page-medium.html,html,187,5f92c46f9ec692581c4296ac546e545375fa757522da75f2f4d433220474e18f,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,page-small.html,html,2,c30d8c4bd4e17f13b6482cc75a3f3f8fee63e1780fe83900b4e1fc6479cd5abf,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,pdf.pdf,pdf,1462,3a1ee33c7eeed29e33f58c5cb572c82ae149486f57b9ba650c0bbf2a9fc666bc,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,photo-large.bmp,bmp,187500,d691de53b7b1b71344eae3767180ba9cb35e1627acf3701d71c387f26c1194f7,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,photo-large.gif,gif,21717,6396fa6b56e18dc747c3cb42d43852e252403a9e46eceadb4572e30d9adce1a2,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,photo-large.jpg,jpg,1704,bfe20bac49c8f85957591cb04ab3cbb8afaa895b4dc0f1ae2ca9d40c7d6cdbff,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,photo-large.png,png,3856,a30d0d8a620a50020419d3cc15a8778710a5981f10039443cf27c7b3fc8d5819,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,photo-medium.bmp,bmp,23438,85684e78d774ee5df4abd318b20b3f7155960cfdd1b29dfe4be0fa7c2eb0cdf8,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,photo-medium.gif,gif,2801,85035ea4b22c0631fafe40d7c5c56aea7e859155104b750a0fd7c096de717a72,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,photo-medium.jpg,jpg,408,2ab0db5f370de5450c0264bbd615be4d298ffa062bfe50a7e0171f0db2cf29f3,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,photo-medium.png,png,1096,a8742535af0a5f1a86736d8e6d6b0d4ac48ebb6b06cbe7effafa13f7b3d4721d,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,photo-small.bmp,bmp,1875,a0c155562ebe222944507f65fe78406af6ecdcb657d3e20f39304c2200125529,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,photo-small.gif,gif,234,3e6114e98477efbd3741648db94ba947a94a27030069aa24c9fae235d8e53cf8,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,photo-small.jpg,jpg,78,6fcbba7d70bb85c108fbe03e16532e1c4f936834c0661700a98725e03ae76c35,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,photo-small.png,png,244,7510c69a41de478d5a3be5c960d82ad583bec254e1e582bf7c54f4612277144d,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,photo.heic,heic,57,3c3c4ff776b3a22ab2eebd3fce628e1eaad9f6cd5c1ea975d12b0f9b263f0bdf,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,readme-large.md,md,661,dfae820b5cd9caacc9e3e8dbca39f0328383d1eef1ba6866c4469c0848f9a6d1,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,readme-medium.md,md,53,8f5c141240e72861cfae128bf92fb858d71cc7ac29159313cb7a0152ea3437ef,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,readme-small.md,md,2,7eb3cfe222da668bf2b3669c11298221df59be7bea0ac873bcc5094a105f2e96,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,report-medium.doc,doc,1070,2b9bc0bf011ae4bc077b705bfd275abd26d7acfaf33d41f3c6d282e9415b4655,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,report-medium.docx,docx,999,8ee9be684006c31832241507da7e3a0622b58b0b3df69de0dc4152761955bb8f,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,report-medium.odt,odt,990,26fbf57f7df489358e15e447a55851ed4d71f289849147a11584a5d8ac6ec99a,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,report-medium.pdf,pdf,284,be1516a409311ee7acc940b3e95b768a5070c29862a27b3e505fad615d4382c0,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,report-medium.rtf,rtf,10716,a84413af4a40398dffacae70e091a26c3e82cb6f24e58e9794df463286546ffd,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,report-small.doc,doc,32,6cb3f8ba227b4296c92a1518c8c548f48b256bafe1351b9080cfad0260202a8f,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,report-small.docx,docx,14,7a4ff34efce969842171457c8ee86ef162873b89db8ac8d3f2015ddef4a3e8ad,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,report-small.odt,odt,7,c99a5a24b36d73756a6abb8ccf8fcd5fa5d099743dd1e83af0768c1b88befe83,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,report-small.pdf,pdf,34,5e151464e5f8c228880dbb0a45ffd8d7fe8cddabc81d7850009b5c1f784e36a8,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,report-small.rtf,rtf,58,f7f071fd28e8bccd9192077a417fb9bc806e35a3f283848d3f2ab3ed1a677703,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,report.doc,doc,16,0054e8c0dbfc54f0d6e1c3108e76e5ec67d466307276f6004770eb4a251c28e7,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,report.rtf,rtf,11,7dfad0aaa893000f97f7105b82e67bfa7be2b5669327afdea91c543474df9dd9,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,sales-medium.ods,ods,446,66b35d6d843718712de9655e09252de63542bc1b5400c52dc82dbe1cf9df00b4,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,sales-medium.xls,xls,1000,2b3f503302bc65100e1ccb1621c3cf1869612ed6770108be550dcfb1959cccc7,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,sales-medium.xlsb,xlsb,295,a8dec78099f5432002071da30be8eb7e71b28d6b47c0473caed620924b8976b6,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,sales-medium.xlsx,xlsx,413,e843ad85eaeaf34d87b110b2441bdb38bf00a3c3458b1af579773bbc0f5ce374,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,sales-small.ods,ods,8,5871001d04048dd67bc60856c121ade263d4dab1835a8609ec40dc1930fc9423,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,sales-small.xls,xls,37,a7e6b78c4267e4cbd80bb14ca6bc758bdb4dc5fad9c9108344f4496c9b178fa8,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,sales-small.xlsb,xlsb,13,ecab4fb82cd449d2f1e9e77da00ae729f60e7e088b41568eb97629ce0a7f4061,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,sales-small.xlsx,xlsx,14,d36c6e6de0280ce5d01abf3bf4324ed58f6ce4820d06d5f23c0b161721d65c44,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,scan-large.tif,tif,224869,8153f56bf3689c0597c30a7d82ad220a064113cbaeaaf2adc380bb0ec23c58fa,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,scan-medium.tif,tif,44882,6f5d3098968e72b5e21aac062556117c2d4b143c96b9838a534535c07effe4f1,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,scan-small.tif,tif,3748,ed91d0654fb62b0665a3ac31955ce34ab2f1193092e55c6a5d4955e647590b8c,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,script-large.py,py,3086,4dd80071bf8ab9dbceb7d2aec1b1548b0f0fc51a3cc70a2e0b34aa259b9cea21,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,script-medium.py,py,205,52938e76e92dc5458d836921736cb3f0661351b8f9d8671ded80684e7779a639,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,script-small.py,py,1,0b8a1e0f6959405ede5d9f96d7cc79bc0623451ccb686db556e7de2fec89364d,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,server-large.log,log,307200,46c08dedb64cfde916452e2373c734e466592a891fd40693ef48f3c40e610797,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,server-medium.log,log,20480,9cad047581473654478f4cd7f07e846c25bf080743bb34ac557d11660d8da906,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,server-small.log,log,64,0d6613d92e1b586f706673f7783c11a2d6084198c9b9d47642f8fd6010146810,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,settings-large.ini,ini,187,8de863008490478e819b86db0e5f5fe44c0d0315746c7819212cc457f004d499,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,settings-medium.ini,ini,12,d80ca93cb031546ac1f799c9fdc0d73741bde50862407ce40f4beb59b4ad6ee5,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+A,settings-small.ini,ini,0,4ac6c5b70fc47f65f8223b67cffb32aa1f3a7972e3f00f60eaab7a8fef04fa9c,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,MaterialIcons-Regular.otf,otf,1607,d9865b671a09d683d13a863089d8825e0f61a37696ce5d7d448bc8023aa62453,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,NVIDIASans-Regular.woff2,woff2,28,0aef4914785160f74a122c6168793f8726da725cc6f80947418bacd064f33b98,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,README,,0,f61da93d8dc1fd774c5e3434ce54e77161010ee2d1bde256b50a9c0279761a29,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,arial.ttf,ttf,1021,b3658eadae55e682b5f69eb64c439c1ecc8f196c0bb8d4756d145d13bc86476a,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,blob.unknownext,unknownext,4,7cb4c0c94a124bd6eb681b72821774b9eadf0c0912ea443708c17288c75d4413,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,cambria.ttc,ttc,1751,84e70ccc1664482f4a960442c7a166c91a1b2cf98ff88c33cb73f79403f66d7b,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,citrix-font.woff,woff,39,2e9d07a35c634046e74745df6da9d72c8fa58dd568e3af875feb91919ceed0a6,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,demo.apk,apk,0,9ce511141a2cf8aa8f52b2eadea3771dd4ce2d5fa068f222c3dca16c868d0da6,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,diagram.svg,svg,1,6a3703f1bdf1e61b54bca93bc2204f61226d3c39a4930400d5b96b0e38983c19,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,drawing.emf,emf,2,1fa9cbb9fdb83b1fab2d148b17e575785d9bc99b3455500749ed9bcaddc61482,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,flux.psd,psd,253,54f5f2b622c0c1ce6b0041c332d8d49afa4a965550ce400bcb47a0b0497131bc,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,git-for-windows.ico,ico,88,a9dcba5aebc93ae7aacdee03275780fc6c0f15e88fda30c93041e75851e75090,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,installer.msi,msi,140,e88d0915814e622cd1deca849efa23a0d58d5d756be44ebbb4d460d3dac9e816,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,many.rar,rar,2698,cb05e769cefa8dd22a007169a70397e244a4d91c241721d7735062c95230e470,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,photo.jxr,jxr,493,2e4d73a2aef04910e53e6a567f97ba662d1b2b6f13f83c8882faf74be72498eb,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,plugin.jar,jar,0,a64698fa44835a90917df7e25194d1a12154fcb1d7d1d421f1bbf05aee42163e,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,pwsh.exe,exe,294,d654a4b483453f5dde56c8529100387e3996023dce1c4b414156fdc0cc44b734,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,server.log.gz,gz,1460,8258070e9b0ee4abc78f173a14b40778f7833e87974a331b75150fdec5558bdd,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,shell32.dll,dll,7912,c55a5f3b6ef059871fe2a0c8d82f086e0998d1154023e3ecf49698b97f9341f6,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,skia-example_3_10bit.avif,avif,66,c8170bb2231c2b7469b44fa81748de3360f25e30f7afa9a0c1feaa6e1fa1bcb3,https://raw.githubusercontent.com/google/skia/main/resources/images/example_3_10bit.avif,2026-12-09
+B,skia-sample_1mp.dng,dng,85,271aa1db6369f271e160acaf3029c8e86b8a86d2e9a44d1cc731f50575767ac0,https://raw.githubusercontent.com/google/skia/main/resources/images/sample_1mp.dng,2026-12-09
+B,src.7z,7z,221,7ed49659066cdf5947056f5b3c573d99114e654c4705bc3585a10cfe44f90a38,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,src.tar,tar,36586,eb30da23880c29cd7a67fd1d1ea4e247b2cc4c120e6319f7b9d33a804a72c6d2,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,src.tar.bz2,bz2,182,0c251998356968c7415204e4652906c5a6a18e1664b648503c2dea85ad55f2e8,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,src.tar.gz,gz,624,6e3a268c6e4e15b09fa355fd1a2eed4fe9c17153d5210e4e3e1b4497d035f0af,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,src.tar.xz,xz,173,3c1caecd94b2a482dd9890bc6da7e7c180fdb5086617f4258b67f3eed0a94138,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,test.cer,cer,1,786f9498160fdd5d8a23909094c303eabaa7660e73a905926a22c2c2ac7ef98d,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,test.p7b,p7b,1,fb6fccd2b8f1d1741241f7366a872d8fa6544ecd6618feb7abc87d390a0f8adb,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,test.pem,pem,1,733dab56dc50cd7fba689f50bf991fa19c4898079efc4583d39a2d91ab76148a,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+B,test.pfx,pfx,2,32f3cb132fbe6e2c39838bf58461a0183c106a34a48013ff65503dc6430fdd3e,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,Customers.sqlite,sqlite,76,7f3af27bff170d9402966179c36ce0c3587b6ca54404caa118fd018aa8b962ab,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,Quarterly review.pptx,pptx,29,1ab2ecd6de2bcdc80b2452a1553ac6c4b455fb523009a8530ebd1e907ad8cb2e,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,Thumbs.db,db,4,4a425703f08766b58728d05fa71a5f9a699b740bb6dff629798f7834526147f7,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,analysis.ipynb,ipynb,17,6ed48a5f341a38d54190fb41cf590b3aed858bbf70169b6bdc9372d91c457410,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,book.epub,epub,24,fcd2571edae2a000f37b1f0c1e37776f37af120e330cad5d3db663037e6d59a9,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,clip.flv,flv,2594,a0372061221f8c99bd24b76dc5293a398ce111f5f93d4b463502596bc4395462,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,clip.m2ts,m2ts,2760,6a9c03c64fd3ceaabc8439583760b89f602427b10e89f48b4a2c1b44d121817d,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,clip.mpg,mpg,4392,f71201aff0009f5d7f3be3ec35f77db765eb724ce33e5f68ccb2f98cc43ef119,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,clip.ogv,ogv,1295,5cfd1d6b61a79d96dfaaea7e4f9ce88d6b5d11dea7b9f4bc0a2d6ab82bbb465a,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,clip.ts,ts,2698,cc534060f13ba42aed149ac1a7822285661968ae27bc31e94d63b06b1e503fdb,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,deck.odp,odp,26,f53f3eceecf187121d6710742fcc999e1b78c8368cbf7603f32a2d24043a1a05,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,people.db,db,863,a6c5d9a49f5b4c688246612c3132b43cb6c02d72735d0b0f025769d358f340d2,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,random-disk.img,img,64,15f90a065d7f543775a04fe778c0f33789cb081af6e051912fb448e40e5b3e42,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,sample.cs,cs,0,a5e2cdc83f232c3a6c3ada88e275b9dc201c61b03c55a4dbf6b000a51d8c9cef,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,sample.diff,diff,32,26054fd1c2fe12e07985b90e3a2a07959e095b689233102216488429692bb476,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,sample.ps1,ps1,0,c02f422d052605041ee0e5f5a10c376b1e89bc490c22033faa0654afcd1b0fde,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,sample.py,py,0,7249eb2753bbe620a0b1dcc7ddda141cb847e73c68cd34840833a79a29b435d9,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,sample.rs,rs,18,a74356ba1bc0b731fd70f4ff7422711498fc66ef0f9d19cad521d4689e625e3e,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,sample.sql,sql,0,52551425c5fcfab0aeb35022063229ec240a3a6df5f14fef7eb86005c32d1211,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,sample.toml,toml,3,39af02e7dbb1dda9f88cd62b4996fe8a2fe42b23824f1ff1976785a24d778644,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,sample.ts,ts,0,ba5da768e01894e3e9a02829b2102ba4a1d55913268cfc74e64df74a21da71fe,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,sample.yaml,yaml,0,18569001e5e2bad9d47aaf5f287189bdec80d97940a75e19b58dfd393d9b6617,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,silent.aiff,aiff,1378,376301e84d26631d311a06292f99aee2d5edba46e7a19b23efb29f1b6db9be59,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,silent.ogg,ogg,5,0509dfbd9ed0027df18efd0d449a0690202c94a752d4c2f5d7b45ad3da252e05,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,silent.opus,opus,2,a9e18904f368d69d06edffad1572e80e4c976e0b10ddfae04ba287fae1999504,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,ubuntu-24.04.3-live-server-amd64.iso.torrent,torrent,246,4bb33cef30409cf219f23e0b1ba7da4ae41504922c7e2ae9fe912b9e6975f94f,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09
+C,udf-small.iso,iso,562,8fd42f9186e7ac63c8733ef04a8a9c60a8b170a7823142a825a6b6db1f6d0a49,generated (see bench/2026-12-09 and round7 make scripts),2026-12-09

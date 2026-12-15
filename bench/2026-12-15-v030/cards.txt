@@ -1,0 +1,48 @@
+Bench 2026-12-15, qlite 0.3.0 vs QuickLook 4.5.0 vs PowerToys Peek 0.102
+What each app showed, read from the last screenshot of each file (taken when the preview settled).
+"card" = the app showed only the file's name, type, size and/or date, or a message, and no content.
+
+(a) Peek, set C: name/size cards (10 files)
+book.epub                                     Peek   card (name, type, size, date)
+clip.flv                                      Peek   card (Clipchamp icon)
+clip.mpg                                      Peek   card (with a video thumbnail, no player)
+clip.ogv                                      Peek   card (with a video thumbnail, no player)
+random-disk.img                               Peek   card
+silent.aiff                                   Peek   card
+silent.opus                                   Peek   card
+Thumbs.db                                     Peek   card
+ubuntu-24.04.3-live-server-amd64.iso.torrent  Peek   card
+udf-small.iso                                 Peek   card
+(deck.odp in Peek: blank white page, counted as "no preview" in the tables.)
+
+(b) qlite, the files asked about
+random-disk.img     qlite  card: "No preview for .img files"
+Thumbs.db           qlite  card: "No preview for .db files"
+silent.ogg          qlite  card: "Windows can't play this kind of file. Windows plays Ogg and Opus only in Store apps, not in desktop programs like qlite."
+silent.opus         qlite  card: same message as silent.ogg
+page-small.html     qlite  source text (HTML shown as code)
+page-medium.html    qlite  source text (HTML shown as code)
+page-large.html     qlite  source text (HTML shown as code)
+readme-large.md     qlite  source text (Markdown shown as code)
+readme-medium.md    qlite  real preview (rendered Markdown)
+udf-small.iso       qlite  real preview (list of files in the disc image)
+
+(c) QuickLook, every shot checked: info cards, errors and blanks
+dl-bricks.heif                                QuickLook  blank (dark window, no picture)
+deck.odp                                      QuickLook  blank white page
+dl-deep-data.xlsx                             QuickLook  error: System.Runtime.InteropServices.COMException stack trace
+dl-drawing.docx                               QuickLook  error: COMException (creating the COM component failed) stack trace
+dl-o_kurs.doc                                 QuickLook  error: COMException (creating the COM component failed) stack trace
+server.log.gz                                 QuickLook  error: "Preview failed. See log for more details."
+src.tar.bz2                                   QuickLook  still "Loading archive ..." when the preview settled
+book.epub                                     QuickLook  card (name, date, size)
+Customers.sqlite                              QuickLook  card (name, date, size)
+people.db                                     QuickLook  card (name, date, size)
+random-disk.img                               QuickLook  card (name, date, size)
+udf-small.iso                                 QuickLook  card (name, date, size)
+demo.apk                                      QuickLook  info card (APK fields, nearly all empty)
+installer.msi                                 QuickLook  info card (product name, version, maker)
+pwsh.exe                                      QuickLook  info card (size, file and product version)
+shell32.dll                                   QuickLook  info card (size, file and product version)
+QuickLook showed raw bytes as text (not a card, but no real preview) for:
+blob.unknownext, test.p7b, Thumbs.db, ubuntu-24.04.3-live-server-amd64.iso.torrent
