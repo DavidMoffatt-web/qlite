@@ -3,8 +3,8 @@
 //! A sandboxed Viewer runs at low integrity, which still lets it read the user's files, use the
 //! network and end the user's programs. One started in an AppContainer with no capabilities
 //! can't: it opens nothing of the user's by name. So whoever hands it a file opens the file
-//! and copies the handle in: the Helper when it starts one (an inherited handle), and before
-//! each path message to a running one ([`give_file`], `handover::GIVE_FILE`). Documents read
+//! and copies the handle in: the Helper when it starts one (an inherited handle), and with
+//! each path message to a running one ([`deliver`], `handover::GIVEN_PATH`). Documents read
 //! through `documents::file_access`, whose broker here ([`Contained`], installed by
 //! [`viewer_init`]) looks the path up among the handles given.
 //!
@@ -34,7 +34,8 @@ use qlite::{
         file_access::{self, open_shared, Allow, Broker, Entries, FolderEntry, Want},
         linked::{Check, Target, Trusted},
     },
-    handover::{self, FileKind, FileRequest},
+    handover::{self, FileKind, FileRequest, How},
+    helper::grant::{self, Anchor, Grant},
 };
 use windows::{
     core::{w, HRESULT, PCWSTR, PWSTR},
@@ -71,7 +72,7 @@ use windows::{
 
 use qlite::launch::{Handle, Launch, Reason};
 
-use super::low_spawn::Started;
+use super::{instance::Answer, low_spawn::Started};
 
 /// The AppContainer's name: one per user, made the first time it is needed.
 const PROFILE: PCWSTR = w!("qlite.preview");
@@ -346,53 +347,81 @@ unsafe fn token_is_container(process: HANDLE) -> bool {
     r.is_ok() && v != 0
 }
 
-/// Before a path message to the Viewer behind `hwnd`: if it runs in an AppContainer, opens
-/// `path` (or, in such a Viewer, takes it from the handles given) and copies the handle into
-/// it. False only when it is in a container and the file couldn't be given; the path message
-/// then fails there the way a missing file does.
-pub fn give_file(hwnd: HWND, path: &Path) -> bool {
+/// What became of a path handed to a Preview window with [`deliver`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivered {
+    /// The window's answer to the path message (or its silence).
+    Answered(Answer),
+    /// The window runs in the AppContainer and couldn't be given the file (it can't be opened
+    /// here, or the window refused the handle): the path wasn't taken.
+    NotGiven,
+}
+
+/// Hands `path` to the Preview behind `hwnd` as path message `how`. A Viewer in the
+/// AppContainer gets the file opened here with it, in one message (`handover::GIVEN_PATH`);
+/// any other gets the plain path message.
+pub fn deliver(hwnd: HWND, how: How, path: &Path) -> Delivered {
+    let plain = || Delivered::Answered(super::instance::send_answer(hwnd, how.tag(), Some(path)));
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     if pid == 0 || pid == std::process::id() {
-        return true;
+        return plain();
     }
     unsafe {
         let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_DUP_HANDLE, false, pid) else {
-            return true;
+            // Copying a handle in takes more than a look, which from inside the container is
+            // likely refused (or the Viewer can't be opened at all, and can't be told apart):
+            // such a Viewer is given nothing, and the sender shows the file itself.
+            let contained = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                Ok(process) => {
+                    let contained = token_is_container(process);
+                    let _ = CloseHandle(process);
+                    contained
+                }
+                Err(_) => active(),
+            };
+            return if contained { Delivered::NotGiven } else { plain() };
         };
-        let given = if token_is_container(process) { give_to(process, hwnd, path) } else { true };
+        let delivered = match token_is_container(process) {
+            true => give(process, hwnd, how, path),
+            false => plain(),
+        };
         let _ = CloseHandle(process);
-        given
+        delivered
     }
 }
 
-/// [`give_file`] for a Viewer `pid` already known to run in the container (the Helper records
-/// the kind of each Viewer it starts). False when the file couldn't be given.
-pub fn give_file_to(pid: u32, hwnd: HWND, path: &Path) -> bool {
+/// [`deliver`] to a Viewer `pid` already known to run in the container (the Helper records
+/// the kind of each Viewer it starts).
+pub fn deliver_to(pid: u32, hwnd: HWND, how: How, path: &Path) -> Delivered {
     unsafe {
-        let Ok(process) = OpenProcess(PROCESS_DUP_HANDLE, false, pid) else { return false };
-        let given = give_to(process, hwnd, path);
+        let Ok(process) = OpenProcess(PROCESS_DUP_HANDLE, false, pid) else { return Delivered::NotGiven };
+        let delivered = give(process, hwnd, how, path);
         let _ = CloseHandle(process);
-        given
+        delivered
     }
 }
 
-unsafe fn give_to(process: HANDLE, hwnd: HWND, path: &Path) -> bool {
-    let file = file_access::open_to_pass(path);
-    let Ok(file) = file else { return false };
+unsafe fn give(process: HANDLE, hwnd: HWND, how: How, path: &Path) -> Delivered {
+    let Ok(file) = file_access::open_to_pass(path) else { return Delivered::NotGiven };
     note_given(path);
     let mut theirs = HANDLE::default();
     if DuplicateHandle(GetCurrentProcess(), HANDLE(file.as_raw_handle()), process, &mut theirs, 0, false, DUPLICATE_SAME_ACCESS).is_err() {
-        return false;
+        return Delivered::NotGiven;
     }
-    let data = qlite::handover::give_file_message(theirs.0 as isize, path);
-    if super::instance::send(hwnd, qlite::handover::GIVE_FILE, Some(Path::new(&data))) {
-        return true;
-    }
-    // Not taken: close the copy in the Viewer rather than leave it open there.
+    let data = handover::given_path_message(how, theirs.0 as isize, path);
+    let answer = super::instance::send_value(hwnd, handover::GIVEN_PATH, Some(Path::new(&data)));
+    // The Viewer took a copy if it wanted the file, and never closes this one: closed here,
+    // taken or not. A Viewer that answers late finds it gone (or another handle in its place,
+    // which the names then don't match) and refuses the file.
     let mut none = HANDLE::default();
     let _ = DuplicateHandle(process, theirs, HANDLE::default(), &mut none, 0, false, DUPLICATE_CLOSE_SOURCE);
-    false
+    match answer {
+        Ok(handover::FILE_REFUSED) => Delivered::NotGiven,
+        Ok(0) => Delivered::Answered(Answer::No),
+        Ok(_) => Delivered::Answered(Answer::Yes),
+        Err(silence) => Delivered::Answered(silence),
+    }
 }
 
 /// Whether a Viewer in the container holds `name` (a `Local\` mutex): such a Viewer makes its
@@ -434,22 +463,14 @@ pub fn note_started() {
 /// Paths given to a Viewer in the container from this process, lower case, newest last: a
 /// pinned window's file may be asked for again by name after an editor replaced it (its old
 /// handle then points at the old file).
-static GIVEN_BY_US: Mutex<Vec<String>> = Mutex::new(Vec::new());
-const MAX_GIVEN_BY_US: usize = 32;
+static GIVEN_BY_US: Mutex<grant::Given> = Mutex::new(grant::Given::new());
 
 fn note_given(path: &Path) {
-    let key = path.to_string_lossy().to_lowercase();
-    let mut given = GIVEN_BY_US.lock().unwrap_or_else(|p| p.into_inner());
-    given.retain(|p| *p != key);
-    if given.len() >= MAX_GIVEN_BY_US {
-        given.remove(0);
-    }
-    given.push(key);
+    GIVEN_BY_US.lock().unwrap_or_else(|p| p.into_inner()).note(&path.to_string_lossy());
 }
 
-fn given_by_us(path: &Path) -> bool {
-    let key = path.to_string_lossy().to_lowercase();
-    GIVEN_BY_US.lock().unwrap_or_else(|p| p.into_inner()).contains(&key)
+fn given_by_us(path: &str) -> bool {
+    GIVEN_BY_US.lock().unwrap_or_else(|p| p.into_inner()).contains(path)
 }
 
 /// `[security] trusted_servers`, as the Helper last read it, for pictures on servers.
@@ -472,12 +493,20 @@ pub fn serve(r: &FileRequest) -> Option<isize> {
                 return None;
             }
             let anchor = if r.anchor != 0 { take_anchor(viewer, r.anchor) } else { None };
-            if r.kind == FileKind::AllowServers {
-                let (_, from) = anchor?;
-                let (ask, servers) = handover::parse_allow_servers(&r.text)?;
-                return ask_user(r.pid, ask, from, servers);
-            }
-            let file = pick(r.kind, anchor.as_ref(), Path::new(&r.text))?;
+            let file = match decide(r.kind, r, anchor.as_ref()) {
+                Grant::AskUser { from } => {
+                    let (ask, servers) = handover::parse_allow_servers(&r.text)?;
+                    return ask_user(r.pid, ask, from, servers);
+                }
+                Grant::Refuse(why) => return refused(r, why.reason()),
+                // Either kind: what the file rule grants, and if that can't be opened, the folder.
+                granted if r.kind == FileKind::Any => carry_out(granted).or_else(|| match decide(FileKind::Folder, r, anchor.as_ref()) {
+                    Grant::Open(folder) => open_shared(&folder).ok(),
+                    _ => None,
+                }),
+                granted => carry_out(granted),
+            };
+            let Some(file) = file else { return refused(r, "not there, or not opened") };
             let mut theirs = HANDLE::default();
             DuplicateHandle(GetCurrentProcess(), HANDLE(file.as_raw_handle()), viewer, &mut theirs, 0, false, DUPLICATE_SAME_ACCESS).ok()?;
             Some(theirs.0 as isize)
@@ -528,53 +557,43 @@ fn plain(path: &str) -> String {
     }
 }
 
-/// The file the Viewer may have for request `kind` of `path`, opened; None if it may not.
-fn pick(kind: FileKind, anchor: Option<&(File, PathBuf)>, path: &Path) -> Option<File> {
-    match kind {
-        FileKind::File => {
-            if given_by_us(path) {
-                return open_shared(path).ok();
-            }
-            let (_, real) = anchor?;
-            let (dir, own) = (real.parent()?, real.file_name()?.to_str()?);
-            // Only the name is taken from the request: the folder is always the anchor's.
-            let name = path.file_name()?.to_str()?;
-            let zone = format!("{own}{}", qlite::copy_out::ZONE_STREAM);
-            let beside = name.eq_ignore_ascii_case(own) || name.eq_ignore_ascii_case(&zone) || qlite::documents::program::hash::is_sums_file(own, name);
-            if !beside {
-                return None;
-            }
-            open_beside(&dir.join(name))
-        }
-        FileKind::Folder => {
-            if given_by_us(path) {
-                return open_shared(path).ok();
-            }
-            let (file, real) = anchor?;
-            let folder = if file.metadata().ok()?.is_dir() { real.as_path() } else { real.parent()? };
-            // Only ever that folder, and only when it is the one asked for (by its name: the
-            // Viewer may reach it by another path, a mapped drive say).
-            let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
-            if name(folder).is_none() || name(folder) != name(path) {
-                return None;
-            }
-            open_shared(folder).ok()
-        }
-        // One question where a file and then a folder would be two waits.
-        FileKind::Any => pick(FileKind::File, anchor, path).or_else(|| pick(FileKind::Folder, anchor, path)),
-        FileKind::Picture => {
-            let (_, from) = anchor?;
-            if !links_pictures(from) || !is_picture(path) {
-                return None;
-            }
-            let trusted = Trusted { servers: TRUSTED.lock().unwrap_or_else(|p| p.into_inner()).clone(), this_file: allowed_for(from) };
-            match Check::for_file(from, trusted).resolve(&path.to_string_lossy()) {
-                Target::Open(real) if is_picture(&real) => File::open(real).ok(),
-                _ => None,
-            }
-        }
-        FileKind::AllowServers => None,
+/// What the grant rule allows for request `r`, judged as `kind`, from `anchor` (the Viewer's
+/// handle, and where it really is).
+fn decide(kind: FileKind, r: &FileRequest, anchor: Option<&(File, PathBuf)>) -> Grant {
+    let real = anchor.map(|(file, path)| {
+        // Whether it is a folder matters only to a folder request: one call saved otherwise.
+        let is_dir = matches!(kind, FileKind::Folder | FileKind::Any) && file.metadata().is_ok_and(|m| m.is_dir());
+        (path.to_string_lossy(), is_dir)
+    });
+    let anchor = real.as_ref().map(|(real, is_dir)| Anchor { real, is_dir: *is_dir });
+    let given = matches!(kind, FileKind::File | FileKind::Folder | FileKind::Any) && given_by_us(&r.text);
+    grant::grant(kind, &r.text, anchor, given)
+}
+
+/// Opens what a grant allows (never asks the user).
+fn carry_out(granted: Grant) -> Option<File> {
+    match granted {
+        Grant::Open(path) => open_shared(&path).ok(),
+        Grant::OpenBeside(path) => open_beside(&path),
+        Grant::Picture { from, link } => open_picture(&from, &link),
+        Grant::AskUser { .. } | Grant::Refuse(_) => None,
     }
+}
+
+/// The picture `link` in document `from` points to, by the link rules, if it still is one.
+fn open_picture(from: &Path, link: &Path) -> Option<File> {
+    let trusted = Trusted { servers: TRUSTED.lock().unwrap_or_else(|p| p.into_inner()).clone(), this_file: allowed_for(from) };
+    match Check::for_file(from, trusted).resolve(&link.to_string_lossy()) {
+        Target::Open(real) if grant::is_picture(&real) => File::open(real).ok(),
+        _ => None,
+    }
+}
+
+/// A request the broker answers with nothing: logged with `why`.
+fn refused(r: &FileRequest, why: &str) -> Option<isize> {
+    let error = format!("{why}: {:?} {}", r.kind, r.text);
+    super::debug::emit(|| qlite::debug::Event::ContainerError { step: "file_request", error: &error });
+    None
 }
 
 /// Opens a file beside an anchor, refusing a symbolic link or junction (it could lead to
@@ -591,18 +610,6 @@ fn open_beside(path: &Path) -> Option<File> {
     }
     drop(probe);
     File::open(path).ok()
-}
-
-/// Whether the file at `path` is a document that links pictures by path.
-fn links_pictures(path: &Path) -> bool {
-    let ext = qlite::documents::extension(path);
-    qlite::documents::markdown::EXTENSIONS.contains(&ext.as_str()) || matches!(ext.as_str(), "svg" | "ipynb")
-}
-
-/// Whether `path` names a picture, by its extension.
-fn is_picture(path: &Path) -> bool {
-    let ext = qlite::documents::extension(path);
-    qlite::documents::image::EXTENSIONS.contains(&ext.as_str()) || ext == "svg"
 }
 
 fn allowed_for(from: &Path) -> Vec<String> {
@@ -625,7 +632,8 @@ static OPEN_ASKS: Mutex<Vec<OpenAsk>> = Mutex::new(Vec::new());
 /// question `ask`: 1 if the user said yes before, None for never (a file from the Internet,
 /// or one that links no pictures), or [`handover::ASKING`]: the user is asked in the Helper's
 /// own message box, on a thread of its own, and the answer goes to the Viewer's windows as
-/// [`handover::SERVERS_ANSWERED`]. The Viewer doesn't wait: it keeps answering, so a hand-over
+/// [`handover::SERVERS_ANSWERED`]. Only one box at a time: an ask while one is open is no.
+/// The Viewer doesn't wait: it keeps answering, so a hand-over
 /// while the box is up shows the next file instead of ending it as stuck.
 fn ask_user(pid: u32, ask: u32, from: PathBuf, servers: Vec<String>) -> Option<isize> {
     let servers: Vec<String> = servers.iter().map(|s| s.to_ascii_lowercase()).collect();
@@ -633,7 +641,11 @@ fn ask_user(pid: u32, ask: u32, from: PathBuf, servers: Vec<String>) -> Option<i
     if servers.iter().all(|s| have.contains(s)) {
         return Some(1);
     }
-    if !links_pictures(&from) || qlite::documents::linked::from_internet(&from) {
+    if !grant::links_pictures(&from) || qlite::documents::linked::from_internet(&from) {
+        return None;
+    }
+    // One box at a time: an ask while one is open (another click, another Viewer) is no.
+    if !OPEN_ASKS.lock().unwrap_or_else(|p| p.into_inner()).is_empty() {
         return None;
     }
     let (thread, dismissed) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
@@ -763,40 +775,41 @@ fn keep(path: PathBuf, file: File) {
 }
 
 fn same(a: &Path, b: &Path) -> bool {
-    a == b || a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
+    a == b || grant::same(&a.to_string_lossy(), &b.to_string_lossy())
 }
 
-/// A `GIVE_FILE` message reached this Viewer: keep the handle for the path message that follows.
-/// Only in a container Viewer, and only a handle that is new here (one this Viewer already
-/// keeps would then be closed twice), to a file on a disk with the name `path` gives.
-pub fn take(data: &str) -> bool {
-    let Some((value, path)) = qlite::handover::parse_give_file(data) else { return false };
-    if !active() {
-        return false;
-    }
-    let handle = HANDLE(value as *mut c_void);
+/// A `GIVEN_PATH` message reached this Viewer naming handle `value` for `path`: keeps a copy
+/// of that handle for the path message it carries. Only in a container Viewer, and only a
+/// handle to a file on a disk with the name `path` gives. The handle named is copied, never
+/// taken: the sender closes it, so a message naming one of this Viewer's own handles can't
+/// make it close that one twice.
+pub fn take(value: isize, path: &Path) -> bool {
     let refused = |why: &str| {
         let error = format!("{why}: {}", path.display());
         super::debug::emit(|| qlite::debug::Event::ContainerError { step: "take", error: &error });
         false
     };
-    let mine = GIVEN.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|(_, f)| f.as_raw_handle() == handle.0);
-    if mine {
-        return refused("handle already kept");
+    if !active() {
+        return refused("not in the container");
     }
-    if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
+    let mut mine = HANDLE::default();
+    let me = unsafe { GetCurrentProcess() };
+    if unsafe { DuplicateHandle(me, HANDLE(value as *mut c_void), me, &mut mine, 0, false, DUPLICATE_SAME_ACCESS) }.is_err() {
+        return refused("no such handle");
+    }
+    // Ours, closed on drop if it isn't the file named.
+    let file = unsafe { File::from_raw_handle(mine.0) };
+    if unsafe { GetFileType(mine) } != FILE_TYPE_DISK {
         return refused("not a disk file");
     }
-    // Ours from here: closed on drop if it isn't the file named. The path may reach the file
-    // another way (a mapped drive, a link), which can't be looked up from in here, so the names
-    // must agree.
-    let file = unsafe { File::from_raw_handle(handle.0) };
+    // The path may reach the file another way (a mapped drive, a link), which can't be looked
+    // up from in here, so the names must agree.
     let Some(real) = final_path(&file).or_else(|| path_on_volume(&file)) else { return refused("no name for the handle") };
     let named = real.file_name().zip(path.file_name()).is_some_and(|(a, b)| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()));
-    if !same(&real, &path) && !named {
+    if !same(&real, path) && !named {
         return refused("names differ");
     }
-    keep(path, file);
+    keep(path.to_path_buf(), file);
     true
 }
 
@@ -806,15 +819,13 @@ fn given(path: &Path) -> Option<File> {
     given.iter().rev().find(|(p, _)| same(p, path)).and_then(|(_, f)| f.try_clone().ok())
 }
 
-/// A copy of the given handle best placed to vouch for `path`: the file (or folder) itself,
-/// else one directly inside `path` (a folder to watch), else one beside it; else the newest.
-fn anchor_near(path: &Path) -> Option<File> {
+/// A copy of the given handle the Helper judges request `kind` of `path` from
+/// (`grant::anchor_for`).
+fn anchor_near(kind: FileKind, path: &Path) -> Option<File> {
     let given = GIVEN.lock().unwrap_or_else(|p| p.into_inner());
-    let parent = path.parent();
-    let itself = given.iter().rev().find(|(p, _)| same(p, path));
-    let inside = || given.iter().rev().find(|(p, _)| p.parent().is_some_and(|d| same(d, path)));
-    let beside = || given.iter().rev().find(|(p, _)| p.parent().zip(parent).is_some_and(|(a, b)| same(a, b)));
-    itself.or_else(inside).or_else(beside).or(given.last()).and_then(|(_, f)| f.try_clone().ok())
+    let paths: Vec<&Path> = given.iter().map(|(p, _)| p.as_path()).collect();
+    let at = grant::anchor_for(&paths, kind, path)?;
+    given[at].1.try_clone().ok()
 }
 
 /// File access in a container Viewer: the handles it was given, and the Helper, which opens
@@ -859,21 +870,21 @@ fn open_given(path: &Path, want: Want<'_>) -> io::Result<File> {
     match want {
         Want::File => match given(path).or_else(by_name) {
             Some(f) => Ok(f),
-            None => ask_file(FileKind::File, anchor_near(path), path),
+            None => ask_file(FileKind::File, anchor_near(FileKind::File, path), path),
         },
         Want::OwnFile => match by_name() {
             Some(f) => Ok(f),
-            None => ask_file(FileKind::File, anchor_near(path), path),
+            None => ask_file(FileKind::File, anchor_near(FileKind::File, path), path),
         },
         // A folder the container may open itself (its temporary folder) is opened by name; it
         // may also be a file there (an archive's file copied out), which is no folder.
         Want::Folder => match given(path).or_else(|| by_name_dir(path)) {
             Some(f) => Ok(f),
-            None => ask_file(FileKind::Folder, anchor_near(path), path),
+            None => ask_file(FileKind::Folder, anchor_near(FileKind::Folder, path), path),
         },
         Want::Any => match given(path).or_else(|| by_name_dir(path)) {
             Some(f) => Ok(f),
-            None => ask_file(FileKind::Any, anchor_near(path), path),
+            None => ask_file(FileKind::Any, anchor_near(FileKind::Any, path), path),
         },
         Want::Picture(from) => match by_name() {
             Some(f) => Ok(f),

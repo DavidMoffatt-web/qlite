@@ -262,13 +262,14 @@ pub fn run(args: ViewerArgs, settings: Settings) {
             if let Some(spec) = &args.host {
                 win_instance::send(hwnd, handover::HOST, Some(Path::new(spec)));
             }
-            let tag = if args.toggle { handover::TOGGLE_PATH } else { SHOW_PATH };
-            super::container::give_file(hwnd, &args.file);
-            if win_instance::send(hwnd, tag, Some(&args.file)) {
+            let how = if args.toggle { handover::How::Toggle } else { handover::How::Show };
+            let delivered = super::container::deliver(hwnd, how, &args.file);
+            if delivered == super::container::Delivered::Answered(win_instance::Answer::Yes) {
                 return;
             }
         }
-        // The other Viewer is still starting or is going away: show our own window.
+        // The other Viewer is still starting or is going away, or (from inside the
+        // AppContainer) couldn't be given the file: show our own window.
     }
 
     // The Preview takes no text input. Without this, creating the first window loads the
@@ -382,6 +383,43 @@ unsafe fn set_title(hwnd: HWND) {
     let Some(title) = STATE.with(|s| s.borrow().as_ref().map(|v| v.shown.window_title())) else { return };
     let wide: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
     let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
+}
+
+/// A path handed to this Preview: [`SHOW_PATH`] shows it; [`handover::TOGGLE_PATH`] closes the
+/// Preview if it shows that path already; [`handover::SWITCH_PATH`] shows it only if the
+/// Preview is open. Nonzero if taken.
+unsafe fn path_message(hwnd: HWND, tag: usize, path: &Path) -> LRESULT {
+    match tag {
+        handover::TOGGLE_PATH => {
+            let same = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| !v.hidden && same_path(v.shown.path(), path)));
+            if same {
+                // Closing: the frame stays as it was, and the host hears `closed`.
+                PENDING_HOST.with(|p| p.borrow_mut().take());
+                close_on_preview_key(hwnd);
+                LRESULT(1)
+            } else {
+                host_for_next_show(hwnd);
+                LRESULT(swap_to(hwnd, path) as isize)
+            }
+        }
+        handover::SWITCH_PATH => {
+            let open = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| !v.hidden));
+            if open {
+                // Switching keeps the frame unless the switch brings a new spec.
+                if PENDING_HOST.with(|p| p.borrow().is_some()) {
+                    host_for_next_show(hwnd);
+                }
+                LRESULT(swap_to(hwnd, path) as isize)
+            } else {
+                PENDING_HOST.with(|p| p.borrow_mut().take());
+                LRESULT(1)
+            }
+        }
+        _ => {
+            host_for_next_show(hwnd);
+            LRESULT(swap_to(hwnd, path) as isize)
+        }
+    }
 }
 
 /// Shows another file in this Preview (handed over by the Helper or a second Viewer). A pinned
@@ -1168,25 +1206,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_COPYDATA => {
                 match win_instance::received(lparam) {
                     // A pinned window keeps its file: it never takes a hand-over.
-                    Some((SHOW_PATH, Some(path))) => {
-                        host_for_next_show(hwnd);
-                        LRESULT(swap_to(hwnd, &path) as isize)
-                    }
-                    Some((handover::TOGGLE_PATH, Some(path))) => {
-                        let same = STATE
-                            .with(|s| s.borrow().as_ref().is_some_and(|v| !v.hidden && same_path(v.shown.path(), &path)));
-                        if same {
-                            // Closing: the frame stays as it was, and the host hears `closed`.
-                            PENDING_HOST.with(|p| p.borrow_mut().take());
-                            close_on_preview_key(hwnd);
-                            LRESULT(1)
-                        } else {
-                            host_for_next_show(hwnd);
-                            LRESULT(swap_to(hwnd, &path) as isize)
-                        }
-                    }
-                    // The file of the path message that follows, for a Viewer in an AppContainer.
-                    Some((handover::GIVE_FILE, Some(data))) => LRESULT(super::container::take(&data.to_string_lossy()) as isize),
+                    Some((tag @ (SHOW_PATH | handover::TOGGLE_PATH | handover::SWITCH_PATH), Some(path))) => path_message(hwnd, tag, &path),
+                    // A path message with its file, for a Viewer in an AppContainer.
+                    Some((handover::GIVEN_PATH, Some(data))) => match handover::parse_given_path(&data.to_string_lossy()) {
+                        Some((how, value, path)) if super::container::take(value, &path) => path_message(hwnd, how.tag(), &path),
+                        _ => LRESULT(handover::FILE_REFUSED as isize),
+                    },
                     // The Helper finished a "Copy to...".
                     Some((handover::COPY_DONE, Some(data))) => LRESULT(super::copy_out::finished(&data.to_string_lossy()) as isize),
                     // The user answered the Helper's "Load the pictures?" box for this Preview.
@@ -1207,19 +1232,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         let parsed = (spec.len() <= qlite::host_frame::MAX_SPEC).then(|| HostSpec::parse(&spec));
                         PENDING_HOST.with(|p| *p.borrow_mut() = parsed);
                         LRESULT(1)
-                    }
-                    Some((handover::SWITCH_PATH, Some(path))) => {
-                        let open = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| !v.hidden));
-                        if open {
-                            // Switching keeps the frame unless the switch brings a new spec.
-                            if PENDING_HOST.with(|p| p.borrow().is_some()) {
-                                host_for_next_show(hwnd);
-                            }
-                            LRESULT(swap_to(hwnd, &path) as isize)
-                        } else {
-                            PENDING_HOST.with(|p| p.borrow_mut().take());
-                            LRESULT(1)
-                        }
                     }
                     Some((RAISE_IF_SHOWING, Some(path))) => {
                         let mine = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.shows_pinned(&path)));

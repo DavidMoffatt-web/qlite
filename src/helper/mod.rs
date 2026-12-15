@@ -18,6 +18,7 @@ use crate::hotkey::Hotkey;
 use crate::quicklook_pipe::Message as PipeMessage;
 use crate::settings::{Change, HookKeys, Loaded, Settings, VIEWS};
 
+pub mod grant;
 pub mod intake;
 pub mod runtime;
 

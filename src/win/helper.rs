@@ -26,7 +26,8 @@ use std::{
 use qlite::file_dialog::{address, item_in_any, Address};
 use qlite::debug::{Event as DebugEvent, KeyFocus};
 use qlite::documents::theme::Choice;
-use qlite::handover::SHOW_PATH;
+use qlite::handover::{How, SHOW_PATH};
+use super::container::Delivered;
 use qlite::launch::{self, Kind, Launch, Plan, Reason, Security};
 use qlite::handover::{ViewerExit, HELPER_WINDOW_CLASS, PREVIEW_KEY_CHANGED, RAISE_IF_SHOWING, THEME, VIEW, VIEWER_MUTEX};
 use qlite::helper::intake::{self, Request};
@@ -728,18 +729,24 @@ impl ViewerProcess for Win32 {
                     super::container::dismiss_asks(pid);
                     return Delivery::NoViewer;
                 }
-                // One in the AppContainer can't open the file by name: it is given a handle first.
-                if running == Kind::Contained {
-                    if !super::container::give_file_to(pid, hwnd, path) {
+                // One in the AppContainer can't open the file by name: the handle goes with the path.
+                let delivered = match running {
+                    Kind::Contained => super::container::deliver_to(pid, hwnd, How::Show, path),
+                    _ => Delivered::Answered(win_instance::send_answer(hwnd, SHOW_PATH, Some(path))),
+                };
+                let answer = match delivered {
+                    Delivered::Answered(answer) => answer,
+                    Delivered::NotGiven => {
                         let shown = path.display();
-                        debug::emit(|| DebugEvent::ContainerError { step: "give_file", error: &shown });
-                        // The file can't be opened here either: a fresh Viewer says why.
+                        debug::emit(|| DebugEvent::ContainerError { step: "deliver", error: &shown });
+                        // The file can't be opened here either, or the Viewer refused it: a fresh
+                        // Viewer says why.
                         win_instance::close(hwnd);
                         super::container::dismiss_asks(pid);
                         return Delivery::NoViewer;
                     }
-                }
-                match win_instance::send_answer(hwnd, SHOW_PATH, Some(path)) {
+                };
+                match answer {
                     win_instance::Answer::Yes => {}
                     // Going away, or pinned a moment ago: a fresh Viewer takes the file.
                     win_instance::Answer::No => {

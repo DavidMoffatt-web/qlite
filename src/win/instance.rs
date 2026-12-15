@@ -217,6 +217,15 @@ pub fn send(hwnd: HWND, tag: usize, path: Option<&Path>) -> bool {
 
 /// [`send`], telling a window that said no from one that said nothing.
 pub fn send_answer(hwnd: HWND, tag: usize, path: Option<&Path>) -> Answer {
+    match send_value(hwnd, tag, path) {
+        Ok(0) => Answer::No,
+        Ok(_) => Answer::Yes,
+        Err(answer) => answer,
+    }
+}
+
+/// [`send`], with the window's whole answer; Err (No or Silent) if it gave none.
+pub fn send_value(hwnd: HWND, tag: usize, path: Option<&Path>) -> Result<usize, Answer> {
     let data: Vec<u16> = path.map(|p| p.as_os_str().encode_wide().collect()).unwrap_or_default();
     let cds = COPYDATASTRUCT {
         dwData: tag,
@@ -235,12 +244,12 @@ pub fn send_answer(hwnd: HWND, tag: usize, path: Option<&Path>) -> Answer {
             Some(&mut result),
         );
         if ok.0 != 0 {
-            if result != 0 { Answer::Yes } else { Answer::No }
+            Ok(result)
         } else if GetLastError() == ERROR_TIMEOUT {
             // Also what a window already marked as hung gives, without waiting.
-            Answer::Silent
+            Err(Answer::Silent)
         } else {
-            Answer::No
+            Err(Answer::No)
         }
     }
 }
@@ -282,8 +291,7 @@ pub fn remote(remote: &qlite::cli::Remote) {
             if let Some(spec) = host {
                 let _ = send(hwnd, qlite::handover::HOST, Some(Path::new(spec)));
             }
-            super::container::give_file(hwnd, path);
-            let _ = send(hwnd, qlite::handover::SWITCH_PATH, Some(path));
+            let _ = super::container::deliver(hwnd, qlite::handover::How::Switch, path);
         }
         Remote::Close => close(hwnd),
         Remote::Nothing => {}
