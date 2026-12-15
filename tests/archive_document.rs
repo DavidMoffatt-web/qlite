@@ -108,22 +108,52 @@ fn a_tar_inside_gzip_xz_and_bzip2_is_listed() {
     }
 }
 
-#[test]
-fn a_compressed_tar_with_many_files_shows_500_and_counts_the_rest() {
-    let dir = TempDir::new("tgz-big");
+/// A tar of `n` one-byte files, f0000.txt on.
+fn many(n: usize) -> Vec<u8> {
     let mut tar = Vec::new();
-    for i in 0..1203 {
+    for i in 0..n {
         tar_entry(&mut tar, &format!("f{i:04}.txt"), b"x", b'0');
     }
     tar.extend_from_slice(&[0u8; 1024]);
-    let p = dir.join("big.tgz");
-    let mut e = flate2::write::GzEncoder::new(std::fs::File::create(&p).unwrap(), flate2::Compression::fast());
+    tar
+}
+
+/// Clicks "Show all" at the end of a listing; false if it has none.
+fn show_all(doc: &mut Box<dyn Document>) -> bool {
+    let vp = Viewport::new(600, 100_000);
+    let f = doc.view(&vp, &FixedMeasure);
+    let link = f.items.iter().find_map(|i| match i {
+        documents::Item::Text { rect, text, .. } if text == "Show all" => Some(*rect),
+        _ => None,
+    });
+    link.is_some_and(|r| doc.click(&vp, &FixedMeasure, r.x + 2, r.y + 2).is_some())
+}
+
+#[test]
+fn a_tar_with_many_files_shows_500_and_the_rest_on_show_all() {
+    // Plain and compressed: the rest isn't read (a whole .tar.bz2 can be a second of CPU)
+    // until "Show all" asks for it.
+    let dir = TempDir::new("tgz-big");
+    let tar = many(1203);
+    let plain = dir.join("big.tar");
+    std::fs::write(&plain, &tar).unwrap();
+    let gz = dir.join("big.tgz");
+    let mut e = flate2::write::GzEncoder::new(std::fs::File::create(&gz).unwrap(), flate2::Compression::fast());
     e.write_all(&tar).unwrap();
     e.finish().unwrap();
-    let mut doc = open(&p);
-    let t = texts(&mut doc);
-    assert_eq!(t.iter().filter(|s| s.ends_with(".txt")).count(), 500);
-    assert_eq!(t.last().map(String::as_str), Some("and 703 more"), "{t:?}");
+    for p in [plain, gz] {
+        let mut doc = open(&p);
+        let t = texts(&mut doc);
+        assert_eq!(t.iter().filter(|s| s.ends_with(".txt")).count(), 500, "{p:?}");
+        assert_eq!(t.last().map(String::as_str), Some("Show all"), "{p:?}");
+        assert!(has(&t, "and more"), "{p:?}");
+        assert!(t[0].starts_with("500+ files"), "{p:?}: {}", t[0]);
+        assert!(show_all(&mut doc), "{p:?}");
+        let t = texts(&mut doc);
+        assert_eq!(t.iter().filter(|s| s.ends_with(".txt")).count(), 1203, "{p:?}");
+        assert!(t[0].starts_with("1203 files"), "{p:?}: {}", t[0]);
+        assert!(!has(&t, "Show all"), "{p:?}");
+    }
 }
 
 /// Bytes that don't read as text.

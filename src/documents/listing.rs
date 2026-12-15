@@ -9,7 +9,14 @@
 //!   RAR's headers) are read by the first view, there and then. Slow ones (a tar inside gzip,
 //!   which has to be decompressed to reach each header) are read on a thread, and each view
 //!   shows what has been read so far, so a big file at the front never holds up the window.
-//! - **Counting** what is left, on a thread, as "and N+ more".
+//! - **Counting** what is left, on a thread, as "and N+ more". Not for a slow source: counting
+//!   it would mean decompressing all of it (a second of CPU for a 36 MB tar.bz2) only to
+//!   say how many more there are, so it ends at "and more" once one entry past [`CAP`] is found.
+//!   Nor for a plain tar ([`Cost::Headers`]), whose headers are spread through the whole file.
+//!
+//! A listing that stopped at [`CAP`] offers "Show all", which reads the source again from the
+//! start, on a thread, up to [`ALL_CAP`] entries, and counts the rest. It lasts for that
+//! preview only, so the next file opens as fast as ever.
 //! - **Done**: "and N more", and a note if the source ended early because it is damaged or
 //!   encrypted.
 //!
@@ -46,6 +53,9 @@ use crate::host_frame::mix;
 
 /// Most entries shown; the rest are counted.
 pub const CAP: usize = 500;
+
+/// Most entries shown after "Show all" (about 10 to 15 MB); the rest are counted.
+pub const ALL_CAP: usize = 50_000;
 
 /// A listing with up to this many rows opens with every folder open.
 pub const OPEN_ALL_UP_TO: usize = 60;
@@ -93,12 +103,26 @@ impl<I: Iterator<Item = Entry>> Iterator for Whole<I> {
 
 impl<I: Iterator<Item = Entry> + Send> Entries for Whole<I> {}
 
+impl Entries for Box<dyn Entries> {
+    fn end(&self) -> End {
+        (**self).end()
+    }
+}
+
+/// Reads a listing's source again from the start, for "Show all".
+pub type Again = Arc<dyn Fn() -> Result<Box<dyn Entries>, String> + Send + Sync>;
+
 /// What it costs to reach each entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cost {
-    /// Headers read straight from the disk or a map: the first view reads the first [`CAP`].
+    /// Headers read straight from the disk or a map: the first view reads the first [`CAP`],
+    /// and a thread counts the rest.
     Cheap,
-    /// Each entry has to be decompressed to: read on a thread from the start.
+    /// Headers read from a map but spread through the whole file (a plain tar): the first
+    /// view reads the first [`CAP`], and the rest isn't counted.
+    Headers,
+    /// Each entry has to be decompressed to: read on a thread from the start, and only as far
+    /// as one entry past [`CAP`] (what is left isn't counted).
     Slow,
 }
 
@@ -112,11 +136,12 @@ pub type SizeJob = Box<dyn FnOnce(&AtomicBool) -> Result<u64, ()> + Send>;
 /// A listing of `entries`. `kind` names the document, and `empty` is the note shown when there
 /// are none. Nothing is read until the first view (or, for [`Cost::Slow`], the thread).
 pub fn new(entries: impl Entries + 'static, cost: Cost, kind: &'static str, empty: &'static str, ctx: &OpenContext) -> Box<dyn Document> {
-    new_with(entries, cost, kind, empty, ctx, None)
+    new_with(entries, cost, kind, empty, ctx, None, None)
 }
 
 /// [`new`] for an archive whose files can be copied out: a click on a file previews it in
-/// the same window (see [`Extract`]).
+/// the same window (see [`Extract`]). With `again`, a listing that stops at [`CAP`] offers
+/// "Show all".
 pub fn new_with(
     entries: impl Entries + 'static,
     cost: Cost,
@@ -124,13 +149,17 @@ pub fn new_with(
     empty: &'static str,
     ctx: &OpenContext,
     extract: Option<Extract>,
+    again: Option<Again>,
 ) -> Box<dyn Document> {
     let bg = host(ctx);
     let mut doc = Listing::blank(kind, empty, bg, ctx, extract);
+    // Inside an email nothing would repaint the listing as it filled in.
+    doc.again = again.filter(|_| ctx.embedded_rows.is_none());
+    doc.counts_rest = cost == Cost::Cheap;
     let shared = Arc::clone(&doc.shared);
     match cost {
-        Cost::Cheap => doc.source = Some(Box::new(entries)),
-        Cost::Slow => start(bg, move || read(entries, &shared, &mut News::new(bg.wake))),
+        Cost::Cheap | Cost::Headers => doc.source = Some(Box::new(entries)),
+        Cost::Slow => start(bg, move || read(entries, &shared, &mut News::new(bg.wake), CAP, false)),
     }
     Box::new(doc)
 }
@@ -292,6 +321,8 @@ struct Shared {
     size: AtomicU64,
     /// Set when the document goes away, so the thread stops early.
     stop: AtomicBool,
+    /// A [`Cost::Slow`] source had more than [`CAP`] entries, and the rest weren't counted.
+    uncounted: AtomicBool,
 }
 
 impl Default for Shared {
@@ -305,6 +336,7 @@ impl Default for Shared {
             end: AtomicU8::new(End::Complete as u8),
             size: AtomicU64::new(u64::MAX),
             stop: AtomicBool::new(false),
+            uncounted: AtomicBool::new(false),
         }
     }
 }
@@ -334,9 +366,10 @@ impl Shared {
     }
 }
 
-/// The thread of a [`Cost::Slow`] listing: reads the first [`CAP`] entries into `shared`,
-/// then counts the rest.
-fn read(mut entries: impl Entries, shared: &Shared, news: &mut News) {
+/// The thread of a [`Cost::Slow`] listing, and of "Show all": reads the first `cap` entries
+/// into `shared`, then counts the rest, or (without `count_rest`) finds only whether there
+/// are more.
+fn read(mut entries: impl Entries, shared: &Shared, news: &mut News, cap: usize, count_rest: bool) {
     loop {
         if shared.stop.load(Relaxed) {
             return;
@@ -348,15 +381,26 @@ fn read(mut entries: impl Entries, shared: &Shared, news: &mut News) {
         };
         let mut first = shared.first.lock().unwrap_or_else(|p| p.into_inner());
         first.push(e);
-        if first.len() == CAP {
+        if first.len() == cap {
             break;
         }
         drop(first);
         news.tell();
     }
-    shared.phase.store(COUNTING, Relaxed);
+    if count_rest {
+        shared.phase.store(COUNTING, Relaxed);
+        news.now();
+        count(&mut entries, shared, news);
+        return;
+    }
+    match entries.next() {
+        Some(_) => {
+            shared.uncounted.store(true, Relaxed);
+            shared.finish(End::Complete);
+        }
+        None => shared.finish(entries.end()),
+    }
     news.now();
-    count(&mut entries, shared, news);
 }
 
 /// Counts what is left of `entries` into `shared`, stopping early if the document goes away.
@@ -447,6 +491,18 @@ struct Listing {
     anchor: Option<(bool, String)>,
     /// The "Copy to..." under way or last done.
     copy: Option<Arc<CopyJob>>,
+    /// Reads the source again for "Show all"; `None` where there is no such link.
+    again: Option<Again>,
+    /// "Show all" was clicked: the source is being (or was) read again, up to [`ALL_CAP`].
+    all: bool,
+    /// While "Show all" reads, the rows already shown stay until it has read as many.
+    floor: usize,
+    /// The "Show all" link, as last drawn.
+    show_all: Option<Rect>,
+    /// A cheap source's rest is counted (not for [`Cost::Headers`]).
+    counts_rest: bool,
+    /// The rows were made from every entry the thread read, and those entries let go.
+    settled: bool,
     /// The bar's buttons as last drawn: Copy to..., Clear, and the whole bar.
     bar: Option<(Rect, Rect, Rect)>,
 }
@@ -571,6 +627,12 @@ impl Listing {
             anchor: None,
             copy: None,
             bar: None,
+            again: None,
+            all: false,
+            floor: 0,
+            show_all: None,
+            counts_rest: true,
+            settled: false,
         }
     }
 
@@ -943,6 +1005,10 @@ impl Listing {
             let shared = &self.shared;
             match next {
                 None => shared.finish(source.end()),
+                Some(_) if !self.counts_rest => {
+                    shared.uncounted.store(true, Relaxed);
+                    shared.finish(End::Complete);
+                }
                 Some(e) => {
                     shared.tally(&e);
                     shared.phase.store(COUNTING, Relaxed);
@@ -957,16 +1023,28 @@ impl Listing {
             return;
         }
         let shared = Arc::clone(&self.shared);
-        let first = shared.first.lock().unwrap_or_else(|p| p.into_inner());
-        let complete = shared.phase.load(Relaxed) == DONE && shared.more.load(Relaxed) == 0 && shared.end() == End::Complete;
-        // Rebuilt when entries came in, and once more at the end, for the folders' sizes.
-        if first.len() != self.read || complete != self.whole {
-            self.read = first.len();
-            self.whole = complete;
-            let first = first.clone();
-            (self.rows, self.tally) = rows(&first, complete);
-            self.shown();
+        let mut first = shared.first.lock().unwrap_or_else(|p| p.into_inner());
+        // The rows were made from every entry read, after the thread was done with them.
+        if self.settled {
+            drop(first);
         } else {
+            let done = shared.phase.load(Relaxed) == DONE;
+            let complete = done && shared.more.load(Relaxed) == 0 && !shared.uncounted.load(Relaxed) && shared.end() == End::Complete;
+            // Rebuilt when entries came in, and once more at the end, for the folders' sizes.
+            // While "Show all" reads again, the rows shown stay until it has read past them.
+            let behind = first.len() < self.floor && shared.phase.load(Relaxed) == READING;
+            if !behind && (first.len() != self.read || complete != self.whole) {
+                self.read = first.len();
+                self.whole = complete;
+                (self.rows, self.tally) = rows(&first, complete);
+                self.shown();
+            }
+            // Once read (and counted) for good, the entries are only kept as rows. (Not for a
+            // single file, whose row gets its size below.)
+            if done && !self.late_size {
+                self.settled = true;
+                *first = Vec::new();
+            }
             drop(first);
         }
         if self.late_size && self.shared.phase.load(Relaxed) == DONE {
@@ -976,6 +1054,38 @@ impl Listing {
                 self.tally.bytes = if n == u64::MAX { 0 } else { n };
             }
         }
+    }
+
+    /// True if the listing stopped short of the source's end and can read it all.
+    fn can_show_all(&self) -> bool {
+        let shared = &self.shared;
+        self.again.is_some() && !self.all && (shared.uncounted.load(Relaxed) || shared.more.load(Relaxed) > 0)
+    }
+
+    /// "Show all": reads the source again from the start, on a thread, up to [`ALL_CAP`]
+    /// entries, and counts the rest. The rows shown stay until it has read past them.
+    fn show_all(&mut self) {
+        let Some(again) = self.again.clone() else { return };
+        self.shared.stop.store(true, Relaxed);
+        let shared = Arc::new(Shared::default());
+        self.shared = Arc::clone(&shared);
+        self.all = true;
+        self.cheap = false;
+        self.source = None;
+        // The rows shown came from the first CAP entries (a listing that can show all has more).
+        self.floor = CAP;
+        self.read = 0;
+        self.whole = false;
+        self.show_all = None;
+        self.settled = false;
+        let wake = self.bg.wake;
+        start(self.bg, move || match again() {
+            Ok(entries) => read(entries, &shared, &mut News::new(wake), ALL_CAP, true),
+            Err(_) => {
+                shared.finish(End::Damaged);
+                wake();
+            }
+        });
     }
 
     /// Whether a folder starts open: every folder of a listing that fits on a screen or two;
@@ -1014,7 +1124,8 @@ impl Listing {
         let more = self.shared.more.load(Relaxed);
         let more_dirs = self.shared.more_dirs.load(Relaxed).min(more);
         let counting = self.shared.phase.load(Relaxed) != DONE;
-        let plus = if counting && more > 0 { "+" } else { "" };
+        let uncounted = self.shared.uncounted.load(Relaxed);
+        let plus = if (counting && more > 0) || uncounted { "+" } else { "" };
         let files = self.tally.files + more - more_dirs;
         let dirs = self.tally.dirs + more_dirs;
         let count = |n: usize, one: &str, many: &str| format!("{n}{plus} {}", if n == 1 { one } else { many });
@@ -1043,6 +1154,7 @@ impl Listing {
                 End::Damaged => Some("This archive is damaged".to_string()),
                 End::Encrypted if some => Some(format!("{}The rest of this archive's file names are encrypted", and_more(more))),
                 End::Encrypted => Some("This archive's file names are encrypted, so they can't be listed".to_string()),
+                End::Complete if self.shared.uncounted.load(Relaxed) => Some("and more".to_string()),
                 End::Complete if more > 0 => Some(format!("and {more} more")),
                 End::Complete if !some => Some(self.empty.to_string()),
                 End::Complete => None,
@@ -1050,6 +1162,9 @@ impl Listing {
         }
     }
 }
+
+/// The link at the end of a listing that stopped at [`CAP`].
+const SHOW_ALL: &str = "Show all";
 
 /// "and N more. " ahead of a note, when there are more.
 fn and_more(more: usize) -> String {
@@ -1099,6 +1214,8 @@ impl Document for Listing {
         }
         self.catch_up();
         let footer = self.footer();
+        let show_all = self.can_show_all();
+        self.show_all = None;
         let colors = theme::surround();
         let style = TextStyle::sized(vp.px(12)).colored(colors.text);
         let dir_style = TextStyle { bold: true, ..style };
@@ -1192,6 +1309,13 @@ impl Document for Listing {
                 None => {
                     if let Some(text) = &footer {
                         f.text(Rect::new(pad, y + vp.px(3), (vp.width - 2 * pad).max(0), row_h), text.clone(), dim);
+                        if show_all && !vp.text_only {
+                            let link = TextStyle { underline: true, ..style.colored(theme::palette().link) };
+                            let x = pad + m.text_width(text, &dim) + vp.px(12);
+                            let w = m.text_width(SHOW_ALL, &link);
+                            f.text(Rect::new(x, y + vp.px(3), w, row_h), SHOW_ALL, link);
+                            self.show_all = Some(Rect::new(x - vp.px(4), y, w + vp.px(8), row_h));
+                        }
                     }
                 }
             }
@@ -1242,6 +1366,10 @@ impl Document for Listing {
         if self.bar.is_some_and(|(_, _, bar)| inside(bar, x, y)) {
             return None;
         }
+        if self.show_all.is_some_and(|r| inside(r, x, y)) {
+            self.show_all();
+            return Some(*vp);
+        }
         let at = self.row_at(vp, m, y)?;
         let row = &self.rows[at];
         if !row.is_dir {
@@ -1291,6 +1419,9 @@ impl Document for Listing {
             return (x >= b.x && x < b.right() && y >= b.y && y < b.bottom()) || inside.doc.clickable_at(vp, m, x, y);
         }
         if self.bar.is_some_and(|(_, _, bar)| inside(bar, x, y)) {
+            return true;
+        }
+        if self.show_all.is_some_and(|r| inside(r, x, y)) {
             return true;
         }
         self.row_at(vp, m, y).is_some_and(|at| self.rows[at].is_dir || self.opens_files())

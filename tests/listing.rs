@@ -21,7 +21,12 @@ fn inline() -> OpenContext {
 
 /// The texts below the summary line and the column names.
 fn texts(doc: &mut Box<dyn Document>) -> Vec<String> {
-    let t: Vec<String> = doc.view(&Viewport::new(600, 1_000_000), &FixedMeasure).texts().into_iter().map(str::to_string).collect();
+    texts_in(doc, 1_000_000)
+}
+
+/// [`texts`] in a window `height` tall.
+fn texts_in(doc: &mut Box<dyn Document>, height: i32) -> Vec<String> {
+    let t: Vec<String> = doc.view(&Viewport::new(600, height), &FixedMeasure).texts().into_iter().map(str::to_string).collect();
     match t.iter().position(|s| s == "Modified") {
         Some(at) => t[at + 1..].to_vec(),
         None => t,
@@ -57,13 +62,54 @@ fn ending(n: usize, end: End, cost: Cost) -> Box<dyn Document> {
 
 #[test]
 fn every_phase_runs_inline_for_both_costs() {
-    for cost in [Cost::Cheap, Cost::Slow] {
+    for (cost, footer) in [(Cost::Cheap, "and 703 more"), (Cost::Slow, "and more")] {
         let mut doc = ending(1203, End::Complete, cost);
         let t = texts(&mut doc);
         assert_eq!(t.len(), 501, "{cost:?}");
-        assert_eq!(t.last().map(String::as_str), Some("and 703 more"), "{cost:?}");
+        assert_eq!(t.last().map(String::as_str), Some(footer), "{cost:?}");
         assert_eq!(doc.repaint_after(), None, "{cost:?}");
     }
+}
+
+/// The summary line above the column names.
+fn summary(doc: &mut Box<dyn Document>) -> String {
+    doc.view(&Viewport::new(600, 1_000_000), &FixedMeasure).texts()[0].to_string()
+}
+
+/// Entries that count how many were asked for.
+struct Asked<'a> {
+    n: usize,
+    asked: &'a AtomicUsize,
+}
+
+impl Iterator for Asked<'_> {
+    type Item = Entry;
+    fn next(&mut self) -> Option<Entry> {
+        let i = self.asked.fetch_add(1, Ordering::SeqCst);
+        (i < self.n).then(|| entry(i))
+    }
+}
+
+impl listing::Entries for Asked<'static> {}
+
+#[test]
+fn a_slow_source_is_read_only_one_entry_past_the_cap() {
+    // A big .tar.bz2: decompressing all of it only to count what isn't shown costs up to a
+    // second of CPU, and the summary would tick until it ended.
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let mut doc = listing::new(Asked { n: 5000, asked: &ASKED }, Cost::Slow, "tar", "", &inline());
+    let t = texts(&mut doc);
+    assert_eq!(ASKED.load(Ordering::SeqCst), listing::CAP + 1);
+    assert_eq!(t.last().map(String::as_str), Some("and more"), "{t:?}");
+    assert_eq!(summary(&mut doc), "500+ files");
+}
+
+#[test]
+fn a_slow_source_of_exactly_the_cap_is_whole() {
+    let mut doc = ending(listing::CAP, End::Complete, Cost::Slow);
+    let t = texts(&mut doc);
+    assert_eq!(t.len(), listing::CAP, "no footer: {:?}", t.last());
+    assert_eq!(summary(&mut doc), "500 files");
 }
 
 #[test]
@@ -72,7 +118,9 @@ fn a_source_that_breaks_off_says_the_rest_is_damaged() {
         let t = texts(&mut ending(3, End::Damaged, cost));
         assert_eq!(t, vec!["f0000", "f0001", "f0002", "The rest of this archive is damaged"], "{cost:?}");
         let t = texts(&mut ending(600, End::Damaged, cost));
-        assert_eq!(t.last().map(String::as_str), Some("and 100 more. The rest of this archive is damaged"), "{cost:?}");
+        // A slow source isn't read far enough past the cap to find the damage.
+        let footer = if cost == Cost::Cheap { "and 100 more. The rest of this archive is damaged" } else { "and more" };
+        assert_eq!(t.last().map(String::as_str), Some(footer), "{cost:?}");
         let t = texts(&mut ending(0, End::Damaged, cost));
         assert_eq!(t, vec!["This archive is damaged"], "{cost:?}");
     }
@@ -224,4 +272,61 @@ fn counted() -> OpenContext {
         WAKES.fetch_add(1, Ordering::SeqCst);
     };
     OpenContext { host: Host { spawn: later::on_a_thread, wake, ..Host::INLINE }, ..OpenContext::default() }
+}
+
+/// Clicks the "Show all" link, viewed in a window `height` tall; false if there is none.
+fn click_show_all(doc: &mut Box<dyn Document>, height: i32) -> bool {
+    let vp = Viewport::new(600, height);
+    let f = doc.view(&vp, &FixedMeasure);
+    let Some(r) = f.items.iter().find_map(|i| match i {
+        Item::Text { rect, text, .. } if text == "Show all" => Some(*rect),
+        _ => None,
+    }) else {
+        return false;
+    };
+    doc.click(&vp, &FixedMeasure, r.x + 2, r.y + 2).is_some()
+}
+
+fn again(n: usize) -> listing::Again {
+    std::sync::Arc::new(move || Ok(Box::new(Whole((0..n).map(entry))) as Box<dyn listing::Entries>))
+}
+
+#[test]
+fn show_all_lists_every_entry_up_to_the_ceiling_then_counts() {
+    for cost in [Cost::Cheap, Cost::Headers, Cost::Slow] {
+        let n = listing::ALL_CAP + 7;
+        let mut doc = listing::new_with(Whole((0..n).map(entry)), cost, "tar", "", &inline(), None, Some(again(n)));
+        assert!(click_show_all(&mut doc, 1_000_000), "{cost:?}");
+        let t = texts_in(&mut doc, 100_000_000);
+        assert_eq!(t.iter().filter(|s| s.starts_with('f')).count(), listing::ALL_CAP, "{cost:?}");
+        assert_eq!(t.last().map(String::as_str), Some("and 7 more"), "{cost:?}");
+        assert!(!click_show_all(&mut doc, 1_000_000), "no second link: {cost:?}");
+    }
+}
+
+#[test]
+fn show_all_of_a_small_rest_shows_the_whole_listing() {
+    let mut doc = listing::new_with(Whole((0..1203).map(entry)), Cost::Slow, "tar", "", &inline(), None, Some(again(1203)));
+    assert_eq!(summary(&mut doc), "500+ files");
+    assert!(click_show_all(&mut doc, 1_000_000));
+    let t = texts(&mut doc);
+    assert_eq!(t.len(), 1203, "no footer: {:?}", t.last());
+    assert_eq!(summary(&mut doc), "1203 files");
+}
+
+#[test]
+fn no_show_all_without_a_way_to_read_again_or_when_nothing_is_left() {
+    let mut doc = ending(1203, End::Complete, Cost::Slow);
+    assert!(!click_show_all(&mut doc, 1_000_000));
+    let mut doc = listing::new_with(Whole((0..20).map(entry)), Cost::Cheap, "tar", "", &inline(), None, Some(again(20)));
+    assert!(!click_show_all(&mut doc, 1_000_000));
+}
+
+#[test]
+fn a_plain_tar_is_read_only_one_entry_past_the_cap() {
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let mut doc = listing::new(Asked { n: 5000, asked: &ASKED }, Cost::Headers, "tar", "", &inline());
+    let t = texts(&mut doc);
+    assert_eq!(ASKED.load(Ordering::SeqCst), listing::CAP + 1);
+    assert_eq!(t.last().map(String::as_str), Some("and more"), "{t:?}");
 }

@@ -69,7 +69,7 @@ fn a_big_zip_shows_500_entries_and_counts_the_rest() {
     assert_eq!(all.iter().filter(|s| s.ends_with(".txt")).count(), 500);
     for _ in 0..200 {
         let t = texts(&mut doc, Viewport::new(600, 1_000_000));
-        if t.last().map(String::as_str) == Some("and 703 more") {
+        if t.iter().any(|s| s == "and 703 more") {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));

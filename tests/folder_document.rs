@@ -52,7 +52,7 @@ fn a_huge_folder_shows_500_entries_and_n_more() {
 
     let end = vp.scrolled(0, i32::MAX).clamped(frame.extent);
     let t = texts(&mut doc, end);
-    assert_eq!(t.last().map(String::as_str), Some("and 703 more"), "{t:?}");
+    assert_eq!(t[t.len() - 2..], ["and 703 more", "Show all"], "{t:?}");
 
     let all = texts(&mut doc, Viewport::new(600, 1_000_000));
     let names: Vec<&String> = all.iter().filter(|s| s.ends_with(".txt")).collect();

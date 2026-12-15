@@ -117,7 +117,9 @@ pub fn open(map: FileBytes, kind: Kind, path: &Path, ctx: &OpenContext) -> Resul
         let entries = tar::Entries::new(packed.decoder());
         let from = packed.clone();
         let extract: listing::Extract = Arc::new(move |wanted, limit, sink| tar::extract(from.decoder(), wanted, limit, sink));
-        return Ok(listing::new_with(entries, Cost::Slow, "tar", EMPTY, ctx, Some(extract)));
+        let from = packed.clone();
+        let again: listing::Again = Arc::new(move || Ok(Box::new(tar::Entries::new(from.decoder()))));
+        return Ok(listing::new_with(entries, Cost::Slow, "tar", EMPTY, ctx, Some(extract), Some(again)));
     }
     let entry = single(&map, kind, path);
     if ctx.types.is_on("text") && crate::documents::looks_like_text(&head) {

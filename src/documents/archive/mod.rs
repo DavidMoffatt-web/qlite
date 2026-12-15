@@ -119,31 +119,46 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
         Some(Kind::Zip) => {
             let p = path.to_path_buf();
             let extract: listing::Extract = Arc::new(move |wanted, limit, sink| extract_zip(&p, wanted, limit, sink));
-            Ok(listing::new_with(Entries::new(map)?, Cost::Cheap, "zip", "This zip file is empty", ctx, Some(extract)))
+            let p = path.to_path_buf();
+            let again: listing::Again = Arc::new(move || Ok(Box::new(Entries::new(reopen(&p)?)?)));
+            Ok(listing::new_with(Entries::new(map)?, Cost::Cheap, "zip", "This zip file is empty", ctx, Some(extract), Some(again)))
         }
         Some(Kind::SevenZ) => {
             let p = path.to_path_buf();
             let extract: listing::Extract = Arc::new(move |wanted, limit, sink| sevenz::extract(&p, wanted, limit, sink));
-            Ok(listing::new_with(Whole(sevenz::entries(&map)?.into_iter()), Cost::Cheap, "7z", EMPTY, ctx, Some(extract)))
+            let p = path.to_path_buf();
+            let again: listing::Again = Arc::new(move || Ok(Box::new(Whole(sevenz::entries(&reopen(&p)?)?.into_iter()))));
+            Ok(listing::new_with(Whole(sevenz::entries(&map)?.into_iter()), Cost::Cheap, "7z", EMPTY, ctx, Some(extract), Some(again)))
         }
-        Some(Kind::Rar) => Ok(listing::new(rar::Entries::new(map)?, Cost::Cheap, "rar", EMPTY, ctx)),
+        Some(Kind::Rar) => {
+            let p = path.to_path_buf();
+            let again: listing::Again = Arc::new(move || Ok(Box::new(rar::Entries::new(reopen(&p)?)?)));
+            Ok(listing::new_with(rar::Entries::new(map)?, Cost::Cheap, "rar", EMPTY, ctx, None, Some(again)))
+        }
         Some(Kind::Tar) => {
             let p = path.to_path_buf();
-            let extract: listing::Extract = Arc::new(move |wanted, limit, sink| {
-                let file = crate::documents::file_access::open(&p).map_err(|e| format!("This archive can't be read: {e}"))?;
-                let map = crate::documents::map_file(file.file(), &OpenContext::default()).map_err(|e| format!("This archive can't be read: {e}"))?;
-                tar::extract(stream::MapReader::new(map.into()), wanted, limit, sink)
-            });
-            Ok(listing::new_with(tar::Entries::new(stream::MapReader::new(map.into())), Cost::Cheap, "tar", EMPTY, ctx, Some(extract)))
+            let extract: listing::Extract = Arc::new(move |wanted, limit, sink| tar::extract(stream::MapReader::new(reopen(&p)?.into()), wanted, limit, sink));
+            let p = path.to_path_buf();
+            let again: listing::Again = Arc::new(move || Ok(Box::new(tar::Entries::new(stream::MapReader::new(reopen(&p)?.into())))));
+            // Its headers are spread through the whole file: past the first ones, only on "Show all".
+            Ok(listing::new_with(tar::Entries::new(stream::MapReader::new(map.into())), Cost::Headers, "tar", EMPTY, ctx, Some(extract), Some(again)))
         }
         Some(Kind::Iso) => {
             let p = path.to_path_buf();
             let extract: listing::Extract = Arc::new(move |wanted, limit, sink| iso::extract(&p, wanted, limit, sink));
-            Ok(listing::new_with(iso::entries(map)?, Cost::Cheap, "iso", "This disc image is empty", ctx, Some(extract)))
+            let p = path.to_path_buf();
+            let again: listing::Again = Arc::new(move || Ok(Box::new(iso::entries(reopen(&p)?)?)));
+            Ok(listing::new_with(iso::entries(map)?, Cost::Cheap, "iso", "This disc image is empty", ctx, Some(extract), Some(again)))
         }
         Some(k @ (Kind::Gzip | Kind::Xz | Kind::Bzip2)) => stream::open(map, k, path, ctx),
         None => Err("This isn't an archive qlite can list, or it is damaged".to_string()),
     }
+}
+
+/// Maps the archive at `p` again (for "Show all", or to copy a file out of a tar).
+fn reopen(p: &Path) -> Result<FileBytes, String> {
+    let file = crate::documents::file_access::open(p).map_err(|e| format!("This archive can't be read: {e}"))?;
+    crate::documents::map_file(file.file(), &OpenContext::default()).map_err(|e| format!("This archive can't be read: {e}"))
 }
 
 /// The central directory's entries, read lazily from the map. Folders are skipped: every file
