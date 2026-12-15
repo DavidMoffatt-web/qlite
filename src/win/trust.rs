@@ -29,7 +29,7 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS, HANDLE, HLOCAL},
         Security::{
-            AccessCheck, DuplicateToken,
+            AccessCheck, DuplicateToken, GetAce, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, GetSecurityInfo, SDDL_REVISION_1,
                 SE_FILE_OBJECT,
@@ -40,8 +40,8 @@ use windows::{
             TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::{
-            CreateDirectoryW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_APPEND_DATA, FILE_FLAG_BACKUP_SEMANTICS,
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA,
+            CreateDirectoryW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         },
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     },
@@ -89,6 +89,8 @@ pub enum Refused {
     Folder,
     /// The file is a link or a hard link, or (for [`Whose::Admin`]) isn't an administrator's.
     File,
+    /// An administrator's file that other users' permissions let them change.
+    Writable,
 }
 
 impl Refused {
@@ -98,6 +100,7 @@ impl Refused {
             Refused::Io(_) => "it couldn't be opened",
             Refused::Folder => "its folder isn't owned by an administrator or is a link",
             Refused::File => "it is a link, or isn't owned by an administrator",
+            Refused::Writable => "its permissions let other users change it",
         }
     }
 }
@@ -119,7 +122,7 @@ pub fn open_checked(path: &Path, how: How, whose: Whose) -> Result<File, Refused
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
                 .open(dir)
                 .map_err(|_| Refused::Folder)?;
-            if !seen_trusted(&folder, true, false) {
+            if seen_trusted(&folder, true, false) != Trust::Yes {
                 return Err(Refused::Folder);
             }
             Some(folder)
@@ -133,10 +136,12 @@ pub fn open_checked(path: &Path, how: How, whose: Whose) -> Result<File, Refused
         How::Replace => options.write(true).create(true),
     };
     let file = options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path).map_err(Refused::Io)?;
-    // An administrator's file that is read (the settings) must also be one the user's everyday
-    // rights can't write; what is only appended to (the log) is judged by its owner.
-    if !seen_trusted(&file, whose == Whose::Admin, whose == Whose::Admin && how == How::Read) {
-        return Err(Refused::File);
+    // An administrator's file that is read (the settings) must also be one other users can't
+    // change; what is only appended to (the log) is judged by its owner.
+    match seen_trusted(&file, whose == Whose::Admin, whose == Whose::Admin && how == How::Read) {
+        Trust::Yes => {}
+        Trust::No => return Err(Refused::File),
+        Trust::OthersMayChange => return Err(Refused::Writable),
     }
     if how == How::Replace {
         file.set_len(0).map_err(Refused::Io)?;
@@ -146,43 +151,81 @@ pub fn open_checked(path: &Path, how: How, whose: Whose) -> Result<File, Refused
 
 /// What [`open_checked`] asks of an open file or folder: [`settings::Seen::trusted`] for an
 /// administrator's, else [`settings::Seen::plain`]. The owner is only read when it matters.
-/// With `closed_to_user` an administrator's file must also not be writable by the user's
-/// everyday rights; the owner and that come from one security read.
-fn seen_trusted(file: &File, admin: bool, closed_to_user: bool) -> bool {
+/// With `closed_to_others` an administrator's file must also not be one other users'
+/// permissions let them change; the owner and that come from one security read.
+fn seen_trusted(file: &File, admin: bool, closed_to_others: bool) -> Trust {
     let handle = HANDLE(file.as_raw_handle());
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(handle, &mut info) }.is_err() {
-        return false;
+        return Trust::No;
     }
-    let (owner, writable) = if admin { handle_security(handle, closed_to_user.then_some(&FILE_WRITE_RIGHTS[..])) } else { (None, None) };
+    let (owner, open) = if admin { handle_security(handle, closed_to_others) } else { (None, None) };
     let seen = Seen { owner: owner.as_deref(), reparse: info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0, links: info.nNumberOfLinks };
-    if admin {
-        seen.trusted() && (!closed_to_user || writable == Some(false))
-    } else {
-        seen.plain()
+    let ok = if admin { seen.trusted() } else { seen.plain() };
+    match (ok, closed_to_others, open) {
+        (false, _, _) => Trust::No,
+        (true, false, _) | (true, true, Some(false)) => Trust::Yes,
+        (true, true, _) => Trust::OthersMayChange,
     }
 }
 
-/// What the user's everyday rights must not hold on an administrator's file: writing to it.
-const FILE_WRITE_RIGHTS: [u32; 2] = [FILE_WRITE_DATA.0, FILE_APPEND_DATA.0];
+/// What [`seen_trusted`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trust {
+    Yes,
+    No,
+    /// An administrator's, but other users' permissions let them change it.
+    OthersMayChange,
+}
 
-/// The owner of an open file as a string SID and, when `rights` are given, whether the user's
-/// everyday token holds any of them on it (None when that can't be told), from one security
-/// read.
-fn handle_security(handle: HANDLE, rights: Option<&[u32]>) -> (Option<String>, Option<bool>) {
+/// The owner of an open file or folder as a string SID and, with `others`, whether its
+/// permissions let other users change it ([`settings::others_may_change`]; None when they
+/// couldn't be read), from one security read.
+fn handle_security(handle: HANDLE, others: bool) -> (Option<String>, Option<bool>) {
     unsafe {
         let mut owner = PSID::default();
+        let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        let info = if rights.is_some() { OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION } else { OWNER_SECURITY_INFORMATION };
-        let status = GetSecurityInfo(handle, SE_FILE_OBJECT, info, Some(&mut owner), None, None, None, Some(&mut descriptor));
+        let info = if others { OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION } else { OWNER_SECURITY_INFORMATION };
+        let status = GetSecurityInfo(handle, SE_FILE_OBJECT, info, Some(&mut owner), None, others.then_some(&mut dacl), None, Some(&mut descriptor));
         if status != ERROR_SUCCESS || owner.0.is_null() {
+            if !descriptor.0.is_null() {
+                let _ = LocalFree(HLOCAL(descriptor.0));
+            }
             return (None, None);
         }
         let sid = sid_text(owner);
-        let held = rights.and_then(|rights| everyday_holds(descriptor, rights));
+        let open = others.then(|| others_may_change(dacl));
         let _ = LocalFree(HLOCAL(descriptor.0));
-        (sid, held)
+        (sid, open)
     }
+}
+
+/// Reads the entries of `dacl` (null: no list, anyone may do anything) for
+/// [`settings::others_may_change`]. An entry that can't be read counts as one that lets others
+/// change the item.
+unsafe fn others_may_change(dacl: *mut ACL) -> bool {
+    if dacl.is_null() {
+        return settings::others_may_change(None::<[settings::Ace; 0]>);
+    }
+    const ALLOWED: u8 = 0;
+    const INHERIT_ONLY: u8 = 0x08;
+    let mut texts: Vec<(bool, bool, u32, String)> = Vec::new();
+    for i in 0..u32::from((*dacl).AceCount) {
+        let mut ace: *mut c_void = std::ptr::null_mut();
+        if GetAce(dacl, i, &mut ace).is_err() || ace.is_null() {
+            return true;
+        }
+        let header = &*ace.cast::<ACE_HEADER>();
+        if header.AceType != ALLOWED {
+            continue;
+        }
+        // An allow entry: the header, the mask, then the SID.
+        let allowed = &*ace.cast::<ACCESS_ALLOWED_ACE>();
+        let Some(sid) = sid_text(PSID(std::ptr::addr_of!(allowed.SidStart).cast_mut().cast())) else { return true };
+        texts.push((true, header.AceFlags & INHERIT_ONLY != 0, allowed.Mask, sid));
+    }
+    settings::others_may_change(Some(texts.iter().map(|(allow, inherit_only, mask, sid)| settings::Ace { allow: *allow, inherit_only: *inherit_only, mask: *mask, sid })))
 }
 
 unsafe fn sid_text(sid: PSID) -> Option<String> {
@@ -343,8 +386,9 @@ pub fn shared_folder(dir: &Path) -> Option<bool> {
 }
 
 /// Whether `dir` is a folder only administrators can change: it is a real folder (not a link
-/// or junction), an administrator owns it (Administrators, SYSTEM or TrustedInstaller), and the
-/// user's everyday rights can't add files to it. Program Files is one. A test copy, and
+/// or junction), an administrator owns it (Administrators, SYSTEM or TrustedInstaller), and its
+/// permissions don't let other users (everyone, signed-in users, Users) add files to it or
+/// change it. Program Files is one. A test copy, and
 /// starting qlite for every user, are only used from such folders, since anyone who can change
 /// a folder's files would be running their own program as every user. The folder is opened
 /// once without following a link and the open folder is asked: one open, one security read.
@@ -362,9 +406,9 @@ pub fn admin_only_folder(dir: &Path) -> bool {
     if unsafe { GetFileInformationByHandle(handle, &mut info) }.is_err() {
         return false;
     }
-    let (owner, held) = handle_security(handle, Some(&[FILE_ADD_FILE.0]));
+    let (owner, open) = handle_security(handle, true);
     let seen = Seen { owner: owner.as_deref(), reparse: info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0, links: 1 };
-    qlite::test_copy::locked_down(&seen, held.map(|held| !held))
+    qlite::test_copy::locked_down(&seen, open.map(|open| !open))
 }
 
 /// Whether the user's everyday token (see [`everyday_token`]) is granted any of `rights` by a

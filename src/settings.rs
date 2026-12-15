@@ -865,6 +865,32 @@ impl Seen<'_> {
     }
 }
 
+/// One entry of a file's or folder's permission list, as [`others_may_change`] reads it.
+#[derive(Clone, Copy, Debug)]
+pub struct Ace<'a> {
+    /// An "allow" entry (deny entries only take rights away, so they never count here).
+    pub allow: bool,
+    /// The entry is only passed on to what is made inside, not applied to the item itself.
+    pub inherit_only: bool,
+    pub mask: u32,
+    pub sid: &'a str,
+}
+
+/// Whether a permission list lets everyone, all signed-in users, or the Users or Guests group
+/// change the item: write to a file or add to a folder, or change its permissions or owner.
+/// What an administrator or the item's own creator was given doesn't count: these are the
+/// entries that would let any other user of a shared computer change it. `None` (no list at
+/// all) lets anyone do anything.
+pub fn others_may_change<'a>(aces: Option<impl IntoIterator<Item = Ace<'a>>>) -> bool {
+    // Everyone, Anonymous, Interactive, Authenticated Users, Users, Guests.
+    const OTHERS: [&str; 6] = ["S-1-1-0", "S-1-5-7", "S-1-5-4", "S-1-5-11", "S-1-5-32-545", "S-1-5-32-546"];
+    // Write data / add file, append data / add folder, change permissions, take ownership,
+    // generic all, generic write.
+    const CHANGE: u32 = 0x2 | 0x4 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000;
+    let Some(aces) = aces else { return true };
+    aces.into_iter().any(|a| a.allow && !a.inherit_only && a.mask & CHANGE != 0 && OTHERS.contains(&a.sid))
+}
+
 /// Whether the administrator's settings file is honoured: its folder and the file are both
 /// an administrator's and neither is a reparse point.
 pub fn admin_file_trusted(folder: Seen, file: Seen) -> bool {
