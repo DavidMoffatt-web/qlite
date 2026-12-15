@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use super::{
-    cards::{Cards, Source},
+    cards::{Cards, Parse, Source},
     locale::{self, CivilTime},
     theme::{self, Palette},
     vtext::{Prop, Props},
@@ -22,10 +22,14 @@ pub const FORMAT: Format = Format { name: "ics", extensions: EXTENSIONS, folders
 /// Most events shown; the rest are not read.
 pub const CAP: usize = 200;
 
+/// Most events shown after "Show all".
+pub const ALL_CAP: usize = 100_000;
+
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let src = Source::open(path, "calendar file", ctx)?;
-    let cards = parse(src.bytes(), &theme::palette())?;
-    Ok(cards.plain_document("ics", src, |s, pal, _| parse(s, pal), ctx.host))
+    let cards = parse_with(src.bytes(), &theme::palette(), ctx.show_all)?;
+    let reparse: Parse = if ctx.show_all { |s, pal, _| parse_with(s, pal, true) } else { |s, pal, _| parse(s, pal) };
+    Ok(cards.plain_document("ics", src, reparse, ctx.host))
 }
 
 #[derive(Default)]
@@ -46,15 +50,25 @@ struct Event {
 
 /// Builds the cards for a calendar file.
 pub fn parse(src: &[u8], pal: &Palette) -> Result<Cards, String> {
-    let mut cards = Cards::new(pal);
+    parse_with(src, pal, false)
+}
+
+/// [`parse`], or with `show_all` up to [`ALL_CAP`] events. Cut short without it, the cards
+/// offer "Show all".
+pub fn parse_with(src: &[u8], pal: &Palette, show_all: bool) -> Result<Cards, String> {
+    let cap = if show_all { ALL_CAP } else { CAP };
+    let mut cards = Cards::for_all(pal, show_all);
     let mut method = String::new();
     let mut ev: Option<Event> = None;
     let mut depth_in_event = 0usize; // nested components (alarms) inside the event
     let mut shown = 0usize;
     let mut more = false;
     let mut seen_calendar = false;
+    // Where reading stopped short of the end, with more events to come.
+    let mut stopped = None;
     for p in Props::new(src) {
         if cards.spent() {
+            stopped = Some(p.raw.start);
             break;
         }
         match p.name.as_str() {
@@ -66,9 +80,10 @@ pub fn parse(src: &[u8], pal: &Palette) -> Result<Cards, String> {
                 if ev.is_some() {
                     depth_in_event += 1;
                 } else if what == "VEVENT" || what == "VTODO" {
-                    if shown == CAP {
+                    if shown == cap {
                         // Stop reading: the rest of a big calendar is never touched.
                         more = true;
+                        stopped = Some(p.raw.start);
                         break;
                     }
                     ev = Some(Event { task: what == "VTODO", ..Event::default() });
@@ -99,7 +114,10 @@ pub fn parse(src: &[u8], pal: &Palette) -> Result<Cards, String> {
         cards.subtitle("This calendar file has no events or tasks in it.");
     }
     if more {
-        cards.footer(&format!("Only the first {CAP} events are shown"));
+        cards.footer(&format!("Only the first {} events are shown", locale::thousands(cap as u64)));
+    }
+    if let Some(at) = stopped.filter(|_| !show_all) {
+        cards.stopped_at(at, src.len());
     }
     Ok(cards)
 }

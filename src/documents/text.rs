@@ -48,6 +48,8 @@ pub struct TextDocument {
     syntax: Syntax,
     /// How far the file has been split into rows, at one wrap width.
     index: RowIndex<Lines>,
+    /// Text cut short (decompressed out of a .gz up to a cap): what "Show all" would cost.
+    offer: Option<super::show_all::AllCost>,
 }
 
 /// Splits text into lines, and lines into rows at one wrap width.
@@ -135,7 +137,15 @@ pub fn from_bytes(mut map: Option<FileBytes>, ext: &str) -> TextDocument {
     }
     let lines = Lines { encoding, start, wrap: Wrap { width: 0, advance: 1 } };
     let len = map.as_deref().map_or(0, <[u8]>::len);
-    TextDocument { map, syntax, index: RowIndex::new(lines, start, len, MAX_ROWS) }
+    TextDocument { map, syntax, index: RowIndex::new(lines, start, len, MAX_ROWS), offer: None }
+}
+
+impl TextDocument {
+    /// The text is cut short, and "Show all" would cost `cost`.
+    pub fn offering(mut self, cost: super::show_all::AllCost) -> Self {
+        self.offer = Some(cost);
+        self
+    }
 }
 
 /// A minified JSON or XML file, small enough, reformatted into memory of its own.
@@ -343,6 +353,10 @@ impl TextDocument {
 impl Document for TextDocument {
     fn kind(&self) -> &'static str {
         "text"
+    }
+
+    fn show_all(&self) -> Option<super::show_all::AllCost> {
+        self.offer
     }
 
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {

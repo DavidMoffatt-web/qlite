@@ -599,6 +599,24 @@ fn reload(hwnd: HWND) {
     }
 }
 
+/// "Show all" on a preview that stopped at a cap: the file opens again with every part, kept
+/// where it was. A document that reads its rest on a thread (a sheet) shows its first rows
+/// straight away; one that doesn't holds the window for as long as reading it takes.
+fn show_all(hwnd: HWND) {
+    STATE.with(|s| {
+        if let Some(v) = s.borrow_mut().as_mut() {
+            trace(&format!("show all {}", v.shown.path().display()));
+            let opening = Instant::now();
+            qlite::documents::file_access::refresh(v.shown.path());
+            v.shown.show_all();
+            log_open(true, &v.shown, opening, false);
+        }
+    });
+    unsafe {
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+}
+
 /// P or the window menu's Pin: pins the live Preview, or unpins a pinned one.
 fn toggle_pin(hwnd: HWND) {
     // A hosted Preview belongs to its host's frame.
@@ -957,6 +975,10 @@ fn zoom(hwnd: HWND, notches: i32, x: i32, y: i32) {
 fn click(hwnd: HWND, x: i32, y: i32, shift: bool) {
     let switched = STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().press(x, y, shift, &v.gdi)));
     save_view_change();
+    if STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().take_show_all())) {
+        show_all(hwnd);
+        return;
+    }
     if switched {
         unsafe {
             let _ = InvalidateRect(hwnd, None, false);

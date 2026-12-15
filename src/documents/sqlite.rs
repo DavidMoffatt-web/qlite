@@ -9,6 +9,8 @@
 use std::path::Path;
 
 use super::grid::{self, GridCell, GridSource};
+use super::locale::thousands;
+use super::show_all::{self, AllCost};
 use super::{theme, Align, Document, FileBytes, Format, Frame, Measure, OpenContext, Selectable, Viewport};
 
 pub const EXTENSIONS: &[&str] = &["sqlite", "sqlite3", "db3", "db", "s3db", "sl3"];
@@ -37,7 +39,16 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     }
     let db = Db::new(map)?;
     let tables = db.tables()?;
-    let mut doc = SqliteDocument { db, tables, active: 0, max_rows: ctx.max_rows.max(1), max_cols: ctx.max_cols.max(1), grid: Grid::default() };
+    let mut doc = SqliteDocument {
+        db,
+        tables,
+        active: 0,
+        max_rows: super::sheet::row_cap(ctx).max(1),
+        max_cols: ctx.max_cols.max(1),
+        grid: Grid::default(),
+        counts: Vec::new(),
+        offers_all: !ctx.show_all && ctx.embedded_rows.is_none(),
+    };
     doc.grid = doc.summary();
     Ok(Box::new(doc))
 }
@@ -392,6 +403,18 @@ struct Grid {
     rows: Vec<Vec<(String, Align)>>,
     cols: usize,
     capped: bool,
+    /// [`measure_rows`](Self::measure_rows) for a capped table.
+    row_bytes: u64,
+}
+
+impl Grid {
+    /// Memory its rows take, on average per row.
+    fn measure_rows(&self) -> u64 {
+        let vec = std::mem::size_of::<Vec<u8>>();
+        let cell = std::mem::size_of::<(String, Align)>();
+        let all: usize = self.rows.iter().map(|r| vec + r.capacity() * cell + r.iter().map(|(t, _)| t.capacity()).sum::<usize>()).sum();
+        (all / self.rows.len().max(1)) as u64
+    }
 }
 
 pub struct SqliteDocument {
@@ -402,10 +425,15 @@ pub struct SqliteDocument {
     max_rows: usize,
     max_cols: usize,
     grid: Grid,
+    /// Each table's row count from the table list, and whether it is exact.
+    counts: Vec<(u64, bool)>,
+    /// Offers "Show all" when a table stops at the row cap.
+    offers_all: bool,
 }
 
 impl SqliteDocument {
-    fn summary(&self) -> Grid {
+    fn summary(&mut self) -> Grid {
+        self.counts.clear();
         let mut rows = vec![vec![("Table".to_string(), Align::Left), ("Rows".to_string(), Align::Right), ("Columns".to_string(), Align::Left)]];
         let mut left = COUNT_PAGES;
         for t in &self.tables {
@@ -413,11 +441,15 @@ impl SqliteDocument {
                 "view".to_string()
             } else {
                 let (n, exact) = self.db.count(t, &mut left);
+                self.counts.push((n, exact));
                 format!("{}{}", thousands(n), if exact { "" } else { "+" })
             };
+            if t.view {
+                self.counts.push((0, false));
+            }
             rows.push(vec![(t.name.clone(), Align::Left), (count, Align::Right), (t.columns.join(", "), Align::Left)]);
         }
-        Grid { rows, cols: 3, capped: false }
+        Grid { rows, cols: 3, capped: false, row_bytes: 0 }
     }
 
     fn table_grid(&self, t: &Table) -> Grid {
@@ -425,7 +457,7 @@ impl SqliteDocument {
         let mut rows = vec![t.columns.iter().take(cols).map(|c| (c.clone(), Align::Left)).collect::<Vec<_>>()];
         if t.view {
             rows.push(vec![("A view: its rows are worked out by a query, which qlite doesn't run".to_string(), Align::Left)]);
-            return Grid { rows, cols, capped: false };
+            return Grid { rows, cols, capped: false, row_bytes: 0 };
         }
         let data = self.db.rows(t, self.max_rows, cols);
         let capped = data.len() >= self.max_rows;
@@ -433,20 +465,12 @@ impl SqliteDocument {
         for r in data {
             rows.push(r.iter().map(|v| (v.shown(), if matches!(v, Value::Int(_) | Value::Real(_)) { Align::Right } else { Align::Left })).collect());
         }
-        Grid { rows, cols, capped }
-    }
-}
-
-fn thousands(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
+        let mut grid = Grid { rows, cols, capped, row_bytes: 0 };
+        if capped {
+            grid.row_bytes = grid.measure_rows();
         }
-        out.push(c);
+        grid
     }
-    out
 }
 
 impl GridSource for SqliteDocument {
@@ -496,6 +520,21 @@ impl Document for SqliteDocument {
 
     fn capped(&self) -> bool {
         self.grid.capped
+    }
+
+    fn show_all(&self) -> Option<AllCost> {
+        if !self.offers_all || !self.grid.capped || self.active == 0 {
+            return None;
+        }
+        let read = self.grid.rows.len() - 1;
+        let more = match self.counts.get(self.active - 1) {
+            // Counted, and no more rows than shown: nothing to add.
+            Some(&(n, true)) if n <= read as u64 => return None,
+            Some(&(n, true)) => Some(n - read as u64),
+            _ => None,
+        };
+        let ceiling = super::sheet::ALL_ROWS.saturating_sub(read) as u64;
+        Some(show_all::cost_of(more, self.grid.row_bytes, ceiling))
     }
 
     fn selectable(&mut self) -> Selectable<'_> {

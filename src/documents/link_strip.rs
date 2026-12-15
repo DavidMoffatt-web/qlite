@@ -88,7 +88,7 @@ pub fn open(path: &Path, ctx: &OpenContext, open: OpenChecked) -> Result<Box<dyn
     if skipped.is_empty() {
         return Ok(doc);
     }
-    let (file, host) = (path.to_path_buf(), ctx.host);
+    let (file, host, show_all) = (path.to_path_buf(), ctx.host, ctx.show_all);
     let reopen: Reopen = Box::new(move |allowed| {
         match super::file_access::allow_servers(&file, allowed) {
             Allow::Yes => {}
@@ -96,7 +96,7 @@ pub fn open(path: &Path, ctx: &OpenContext, open: OpenChecked) -> Result<Box<dyn
             Allow::Asking(ask) => return Ok(Reopened::Asking(ask)),
         }
         // Copied rather than mapped: the first document still holds the file.
-        let ctx = OpenContext { copy_files: true, trusted_servers: servers.clone(), host, ..OpenContext::default() };
+        let ctx = OpenContext { copy_files: true, trusted_servers: servers.clone(), host, show_all, ..OpenContext::default() };
         let links = Arc::new(Check::for_file(&file, Trusted { servers: servers.clone(), this_file: allowed.to_vec() }));
         let doc = open(&file, &ctx, links.clone())?;
         Ok(Reopened::Loaded(doc, links.skipped()))
@@ -333,6 +333,10 @@ impl Document for LinkStrip {
 
     fn capped(&self) -> bool {
         self.inner.capped()
+    }
+
+    fn show_all(&self) -> Option<crate::documents::show_all::AllCost> {
+        self.inner.show_all()
     }
 
     fn view_key(&self) -> Option<&'static str> {

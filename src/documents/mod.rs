@@ -81,6 +81,7 @@ pub mod rich;
 pub mod rtf;
 pub mod row_index;
 pub mod select;
+pub mod show_all;
 pub mod sheet;
 pub mod sqlite;
 pub mod svg;
@@ -190,6 +191,14 @@ pub trait Document {
         false
     }
 
+    /// For a document that stopped short of the end of its file because of a cap (a sheet's
+    /// row cap, a calendar's first events), what reading the rest would cost: the Preview
+    /// offers "Show all", which opens the file again with [`OpenContext::show_all`]. `None`
+    /// when it shows everything, or already shows all it can.
+    fn show_all(&self) -> Option<show_all::AllCost> {
+        None
+    }
+
     /// The settings key for this document's Fill/Fit choice ("pdf", "pptx", "tiff", "image"),
     /// or `None` if it has no such choice and the Preview shows no toggle. It honours
     /// [`Viewport::mode`] only when this is `Some`.
@@ -288,11 +297,14 @@ pub struct OpenContext {
     /// Windows in the Viewer; in tests [`Host::INLINE`] (every job has answered when `open`
     /// returns) with fakes for Windows where a test needs them.
     pub host: Host,
+    /// "Show all" was clicked on this file: the caps that keep a preview fast (a sheet's row
+    /// cap, a calendar's first events) give way to much higher ceilings. For that preview only.
+    pub show_all: bool,
 }
 
 impl Default for OpenContext {
     fn default() -> Self {
-        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, types: crate::settings::TypeSet::default(), copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, volume: 100, program_hash: false, virustotal: false, trusted_servers: Vec::new(), host: Host::THREADS }
+        OpenContext { max_rows: 5_000, max_cols: 60, pdfium: None, types: crate::settings::TypeSet::default(), copy_files: false, mapped: Cell::new(false), embedded_rows: None, autoplay: true, volume: 100, program_hash: false, virustotal: false, trusted_servers: Vec::new(), host: Host::THREADS, show_all: false }
     }
 }
 

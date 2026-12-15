@@ -27,6 +27,7 @@ use calamine::{
 
 use super::grid::{self, Axis, CellStyle, CondLook, GridCell, GridSource, Merge, Run, VAlign};
 use super::later::{Answer, Later};
+use super::show_all::{self, AllCost};
 use super::{theme, Align, Host, Color, Document, Format, Frame, Measure, OpenContext, Selectable, Viewport};
 use numfmt::NumFmt;
 use xlsx_formats::Xf;
@@ -47,10 +48,25 @@ pub struct SheetDocument {
     cells: Cells,
     /// Starts the read of the rest of a sheet's rows (and wakes the window when it is in).
     bg: Host,
+    /// Offers "Show all" when the row cap cuts a sheet short (not inside an email, and not
+    /// once it has been chosen).
+    offers_all: bool,
 }
 
 /// Rows read before the first paint: a few screens, so a big sheet shows straight away.
 pub const FIRST_ROWS: usize = 200;
+
+/// Most rows shown after "Show all": as many as Excel itself allows.
+pub const ALL_ROWS: usize = 1 << 20;
+
+/// The row cap for a sheet opened with `ctx`: the setting's, or after "Show all" [`ALL_ROWS`].
+pub fn row_cap(ctx: &OpenContext) -> usize {
+    if ctx.show_all {
+        ALL_ROWS.max(ctx.max_rows)
+    } else {
+        ctx.max_rows
+    }
+}
 
 /// The capped, formatted cells of the active sheet, row-major from A1.
 /// One cell's shown text and how it sits.
@@ -124,6 +140,10 @@ struct Cells {
     rest: Option<Later<Cells>>,
     /// [`plain`](Self::plain), worked out on the first paint.
     plain: std::cell::OnceCell<bool>,
+    /// The rows the sheet says it has (its `dimension`), when it says.
+    declared_rows: Option<usize>,
+    /// [`row_bytes`](Self::row_bytes), worked out once.
+    row_bytes: std::cell::OnceCell<u64>,
 }
 
 impl Cells {
@@ -141,6 +161,17 @@ impl Cells {
                 l.fill.is_none() && l.borders.iter().all(Option::is_none) && l.font.is_none_or(|f| plain_font(f.color))
             })
             && self.rich.values().flat_map(|runs| runs.iter()).all(|r| r.font.is_none_or(|f| plain_font(f.color)))
+    }
+
+    /// Memory the rows read take, on average per row: their cells, texts and styles.
+    fn row_bytes(&self) -> u64 {
+        *self.row_bytes.get_or_init(|| {
+            let vec = std::mem::size_of::<Vec<u8>>();
+            let cell = std::mem::size_of::<Option<CellText>>();
+            let cells: usize = self.rows.iter().map(|r| vec + r.capacity() * cell + r.iter().flatten().map(|c| c.text.capacity()).sum::<usize>()).sum();
+            let styles: usize = self.cell_xf.iter().map(|r| vec + r.capacity() * 2).sum();
+            ((cells + styles) / self.rows.len().max(1)) as u64
+        })
     }
 
     fn put(&mut self, row: usize, col: usize, cell: CellText) {
@@ -275,15 +306,17 @@ fn check_unpacked(path: &Path) -> Result<(), String> {
 }
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
-    let (sheets, cells) = load_first(path, None, ctx.max_rows, ctx.max_cols, ctx.host)?;
+    let max_rows = row_cap(ctx);
+    let (sheets, cells) = load_first(path, None, max_rows, ctx.max_cols, ctx.host)?;
     Ok(Box::new(SheetDocument {
         path: path.to_path_buf(),
-        max_rows: ctx.max_rows,
+        max_rows,
         max_cols: ctx.max_cols,
         sheets,
         active: 0,
         cells,
         bg: ctx.host,
+        offers_all: !ctx.show_all && ctx.embedded_rows.is_none(),
     }))
 }
 
@@ -363,6 +396,7 @@ fn load(
             let name = pick(&sheets, name)?;
             let formats = xlsx_formats::read(path, &name, max_rows, max_cols, merge_budget);
             let mut reader = wb.worksheet_cells_reader(&name).map_err(|e| e.to_string())?;
+            let declared = declared_rows(reader.dimensions());
             // Numbers in cells that colour scales and data bars cover, for working out their looks.
             let ranges: Vec<Merge> = formats.iter().flat_map(|f| f.cond.iter().flat_map(|c| c.ranges.iter().copied())).collect();
             let mut values: HashMap<(u32, u32), f64> = HashMap::new();
@@ -385,6 +419,7 @@ fn load(
                     }
                 },
             )?;
+            cells.declared_rows = declared;
             if let Some(f) = formats {
                 cells.layout = Some((f.cols, f.rows));
                 cells.merges = f.merges.unwrap_or_default();
@@ -404,13 +439,15 @@ fn load(
             let sheets = visible(wb.sheets_metadata());
             let name = pick(&sheets, name)?;
             let mut reader = wb.worksheet_cells_reader(&name).map_err(|e| e.to_string())?;
-            let cells = stream(
+            let declared = declared_rows(reader.dimensions());
+            let mut cells = stream(
                 || next_unless(stop, || reader.next_cell().map_err(|e| e.to_string())),
                 max_rows,
                 max_cols,
                 |_, _| None,
                 |_, _, _| {},
             )?;
+            cells.declared_rows = declared;
             Ok((sheets, cells))
         }
         Kind::Whole => {
@@ -427,9 +464,14 @@ fn load(
     }
 }
 
+/// The rows a sheet's `dimension` says it has, if it says (calamine gives A1:A1 when not).
+fn declared_rows(d: calamine::Dimensions) -> Option<usize> {
+    (d.end.0 > 0).then_some(d.end.0 as usize + 1)
+}
+
 /// The capped cells of a sheet read whole (xls, ods).
 fn whole_cells(range: &calamine::Range<Data>, max_rows: usize, max_cols: usize) -> Cells {
-    let mut cells = Cells::default();
+    let mut cells = Cells { declared_rows: range.end().map(|(r, _)| r as usize + 1), ..Cells::default() };
     let (r0, c0) = range.start().unwrap_or((0, 0));
     for (r, c, v) in range.used_cells() {
         let (r, c) = (r0 as usize + r, c0 as usize + c);
@@ -533,6 +575,7 @@ impl Book {
             active,
             cells,
             bg: self.bg,
+            offers_all: false,
         })
     }
 }
@@ -676,6 +719,20 @@ impl Document for SheetDocument {
 
     fn capped(&self) -> bool {
         self.cells.rows.len() >= self.max_rows
+    }
+
+    fn show_all(&self) -> Option<AllCost> {
+        // Offered once the rows up to the cap are all in, and only if they reach it.
+        if !self.offers_all || self.cells.rest.is_some() || !self.capped() {
+            return None;
+        }
+        let read = self.cells.rows.len();
+        // A sheet that says it ends right at the cap has nothing more to show.
+        let more = match self.cells.declared_rows {
+            Some(n) if n <= read => return None,
+            n => n.map(|n| (n - read) as u64),
+        };
+        Some(show_all::cost_of(more, self.cells.row_bytes(), ALL_ROWS.saturating_sub(read) as u64))
     }
 
     fn select_tab(&mut self, index: usize) -> bool {

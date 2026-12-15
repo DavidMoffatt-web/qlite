@@ -10,7 +10,7 @@
 use std::{io::Read, path::Path};
 
 use super::codec::picture;
-use super::flow::{Block, Budget, FlowDocument, Flowed, Para};
+use super::flow::{budget, Block, Budget, FlowDocument, Flowed, Para};
 use super::mail::html;
 use super::ooxml::{resolve, Package};
 use super::{Document, Format, OpenContext};
@@ -24,12 +24,18 @@ const HEAD: u64 = 64 * 1024;
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let mut pkg = Package::open(path).map_err(|_| "This isn't an e-book, or it is damaged".to_string())?;
-    let flowed = read(&mut pkg)?;
+    let flowed = read_with(&mut pkg, ctx.show_all)?;
     Ok(FlowDocument::boxed("epub", flowed, pkg, ctx.host))
 }
 
 /// The book's chapters as blocks.
 pub fn read(pkg: &mut Package) -> Result<Flowed, String> {
+    read_with(pkg, false)
+}
+
+/// [`read`], or with `show_all` up to [`budget::ALL_CHARS`] characters. A book cut short
+/// offers "Show all" unless `show_all`.
+pub fn read_with(pkg: &mut Package, show_all: bool) -> Result<Flowed, String> {
     let container = pkg.xml("META-INF/container.xml").ok_or("This isn't an e-book, or it is damaged")?;
     let opf_name = container.all("rootfile").into_iter().find_map(|r| r.attr("full-path")).ok_or("This e-book has no contents list")?.to_string();
     if protected(pkg) {
@@ -58,13 +64,17 @@ pub fn read(pkg: &mut Package) -> Result<Flowed, String> {
     if chapters.is_empty() {
         return Err("This e-book has no chapters".to_string());
     }
-    let mut budget = Budget::default();
+    let mut budget = Budget::for_all(show_all);
     let mut blocks = Vec::new();
+    // Chapter bytes read, and in the whole book: what "Show all" may cost goes by their share.
+    let total: usize = chapters.iter().map(|c| pkg.size(c).unwrap_or(0) as usize).sum();
+    let mut read = 0usize;
     for name in chapters {
         if budget.spent() {
             break;
         }
         let Some(bytes) = pkg.read(&name) else { continue };
+        read += bytes.len();
         let text = String::from_utf8_lossy(&bytes);
         let chapter_dir = name.rsplit_once('/').map_or("", |(d, _)| d).to_string();
         let mut size_of = |key: &str| head_size(pkg, key);
@@ -81,7 +91,12 @@ pub fn read(pkg: &mut Package) -> Result<Flowed, String> {
         }
         blocks.append(&mut more);
     }
-    Ok(budget.finish(blocks))
+    let used = budget.used();
+    let mut flowed = budget.finish(blocks);
+    if flowed.capped && !show_all {
+        flowed.offer = Some(budget::cost(used, budget::more_by_share(used, read, total), budget::CHAR_BYTES));
+    }
+    Ok(flowed)
 }
 
 /// True if the book's chapters are encrypted. Fonts obfuscated by the publisher (the IDPF

@@ -13,7 +13,7 @@ use crate::documents::FileBytes;
 
 use super::{
     codec::charset,
-    flow::{family_for, Block, Budget, Cell, FlowDocument, Flowed, Inline, Para, PictureSource, RunStyle, Table},
+    flow::{budget, family_for, Block, Budget, Cell, FlowDocument, Flowed, Inline, Para, PictureSource, RunStyle, Table},
     Align, Color, Document, Family, Format, OpenContext,
 };
 
@@ -29,7 +29,11 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     if !map.starts_with(b"{\\rtf") {
         return Err("This isn't an RTF file, or it is damaged".to_string());
     }
-    let parsed = parse(&map);
+    let mut parsed = parse_with(&map, ctx.show_all);
+    if parsed.flowed.capped && !ctx.show_all {
+        let more = budget::more_by_share(parsed.used, parsed.read, map.len());
+        parsed.flowed.offer = Some(budget::cost(parsed.used, more, budget::CHAR_BYTES));
+    }
     Ok(FlowDocument::boxed("rtf", parsed.flowed, HexPictures { map, pictures: parsed.pictures }, ctx.host))
 }
 
@@ -37,6 +41,9 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
 pub struct Parsed {
     pub flowed: Flowed,
     pub pictures: Vec<Range<usize>>,
+    /// Characters shown, and bytes of the source read for them.
+    pub used: usize,
+    pub read: usize,
 }
 
 /// Pictures named "pic:N", the Nth picture's hex text in the mapped file.
@@ -428,6 +435,11 @@ impl Builder {
 
 /// Parses RTF into flow blocks.
 pub fn parse(src: &[u8]) -> Parsed {
+    parse_with(src, false)
+}
+
+/// [`parse`], or with `show_all` up to [`budget::ALL_CHARS`] characters.
+pub fn parse_with(src: &[u8], show_all: bool) -> Parsed {
     let mut b = Builder {
         blocks: Vec::new(),
         pictures: Vec::new(),
@@ -446,7 +458,7 @@ pub fn parse(src: &[u8]) -> Parsed {
         grid: Vec::new(),
         label: None,
         label_from: 0,
-        budget: Budget::default(),
+        budget: Budget::for_all(show_all),
     };
     let mut stack: Vec<Group> = Vec::new();
     let mut g = Group::default();
@@ -725,5 +737,6 @@ pub fn parse(src: &[u8]) -> Parsed {
     }
     b.end_table();
     let Builder { blocks, pictures, budget, .. } = b;
-    Parsed { flowed: budget.finish(blocks), pictures }
+    let used = budget.used();
+    Parsed { flowed: budget.finish(blocks), pictures, used, read: lex.i }
 }

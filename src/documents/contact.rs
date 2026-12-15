@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use super::{
-    cards::{decode_base64, Cards, Source},
+    cards::{decode_base64, Cards, Parse, Source},
     codec::picture,
     theme::{self, Palette},
     vtext::{Prop, Props},
@@ -21,13 +21,16 @@ pub const FORMAT: Format = Format { name: "vcf", extensions: EXTENSIONS, folders
 
 /// Most contacts shown; the rest are not read.
 pub const CAP: usize = 500;
+/// Most contacts shown after "Show all".
+pub const ALL_CAP: usize = 100_000;
 /// A photo is shown at most this big, at 96 dpi.
 const PHOTO_PX: i32 = 96;
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let src = Source::open(path, "contact file", ctx)?;
-    let cards = parse(src.bytes(), &theme::palette())?;
-    Ok(cards.plain_document("vcf", src, |s, pal, _| parse(s, pal), ctx.host))
+    let cards = parse_with(src.bytes(), &theme::palette(), ctx.show_all)?;
+    let reparse: Parse = if ctx.show_all { |s, pal, _| parse_with(s, pal, true) } else { |s, pal, _| parse(s, pal) };
+    Ok(cards.plain_document("vcf", src, reparse, ctx.host))
 }
 
 #[derive(Default)]
@@ -47,21 +50,32 @@ struct Contact {
 
 /// Builds the cards for a contact file.
 pub fn parse(src: &[u8], pal: &Palette) -> Result<Cards, String> {
-    let mut cards = Cards::new(pal);
+    parse_with(src, pal, false)
+}
+
+/// [`parse`], or with `show_all` up to [`ALL_CAP`] contacts. Cut short without it, the cards
+/// offer "Show all".
+pub fn parse_with(src: &[u8], pal: &Palette, show_all: bool) -> Result<Cards, String> {
+    let cap = if show_all { ALL_CAP } else { CAP };
+    let mut cards = Cards::for_all(pal, show_all);
     let mut cur: Option<Contact> = None;
     let mut shown = 0usize;
     let mut more = false;
     let mut seen = false;
+    // Where reading stopped short of the end, with more contacts to come.
+    let mut stopped = None;
     for p in Props::new(src) {
         if cards.spent() {
+            stopped = Some(p.raw.start);
             break;
         }
         match p.name.as_str() {
             "BEGIN" if p.value(src).trim().eq_ignore_ascii_case("VCARD") => {
                 seen = true;
-                if shown == CAP {
+                if shown == cap {
                     // Stop reading: the rest of a big address book is never touched.
                     more = true;
+                    stopped = Some(p.raw.start);
                     break;
                 }
                 cur = Some(Contact::default());
@@ -83,7 +97,10 @@ pub fn parse(src: &[u8], pal: &Palette) -> Result<Cards, String> {
         return Err("This isn't a contact file, or it is damaged".to_string());
     }
     if more {
-        cards.footer(&format!("Only the first {CAP} contacts are shown"));
+        cards.footer(&format!("Only the first {} contacts are shown", super::locale::thousands(cap as u64)));
+    }
+    if let Some(at) = stopped.filter(|_| !show_all) {
+        cards.stopped_at(at, src.len());
     }
     Ok(cards)
 }

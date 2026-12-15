@@ -11,8 +11,8 @@ use std::{collections::HashMap, path::Path};
 
 use super::flow::{Block, Cell, Inline, Para, Table};
 use super::docx::bullet;
-use super::flow::{family_for, hex_color, labels, Budget, FlowDocument, RunStyle};
-use super::ooxml::{Child, Node, Package, PartError};
+use super::flow::{budget, family_for, hex_color, labels, Budget, FlowDocument, RunStyle};
+use super::ooxml::{Child, Node, Package};
 use super::{Align, Color, Document, Format, OpenContext};
 
 pub const EXTENSIONS: &[&str] = &["odt", "ott"];
@@ -29,16 +29,23 @@ const LINK: Color = Color::hex(0x0563C1);
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let mut pkg = Package::open(path).map_err(|_| "This isn't an OpenDocument file, or it is damaged".to_string())?;
-    let content = pkg.xml_part("content.xml").map_err(PartError::reason)?;
+    let content = match pkg.main_xml(path, "content.xml", ctx.show_all) {
+        Ok(content) => content,
+        Err(card) => return card,
+    };
     let mut styles = Styles::default();
     if let Some(s) = pkg.xml("styles.xml") {
         styles.add(&s);
     }
     styles.add(&content);
     let body = content.path(&["body", "text"]).ok_or("The document has no text")?;
-    let mut parser = Parser { styles: &styles, counters: HashMap::new(), budget: Budget::default() };
+    let mut parser = Parser { styles: &styles, counters: HashMap::new(), budget: Budget::for_all(ctx.show_all) };
     let blocks = parser.blocks(body);
-    let flowed = parser.budget.finish(blocks);
+    let used = parser.budget.used();
+    let mut flowed = parser.budget.finish(blocks);
+    if flowed.capped && !ctx.show_all {
+        flowed.offer = Some(budget::cost(used, Some(body.text_chars().saturating_sub(used) as u64), budget::CHAR_BYTES));
+    }
     drop(content);
     Ok(FlowDocument::boxed("odt", flowed, pkg, ctx.host))
 }

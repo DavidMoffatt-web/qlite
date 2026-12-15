@@ -19,6 +19,13 @@ pub const MAX_PART: u64 = 16 << 20;
 /// under 40 MB. A main part this big gets a File card (2 MB of document.xml is a long report).
 pub const MAX_XML_PART: u64 = 2 << 20;
 
+/// XML parts bigger than this are refused even after "Show all" (about 640 MB parsed).
+pub const ALL_XML_PART: u64 = 64 << 20;
+
+/// What opening a document costs in memory at its peak, per byte of its main XML part: the
+/// whole tree and the parsed document together (measured at 14.6 on a 7 MB document.xml).
+pub const XML_PART_COST: u64 = 15;
+
 /// Why a part could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PartError {
@@ -81,6 +88,11 @@ impl Package {
         Ok(out)
     }
 
+    /// The size part `name` says it unpacks to, without unpacking it. `None` if missing.
+    pub fn size(&mut self, name: &str) -> Option<u64> {
+        self.zip.by_name(name.trim_start_matches('/')).ok().map(|e| e.size())
+    }
+
     /// Part `name` as a stream, for parts too big to hold (a worksheet): read it with a
     /// streaming XML reader. `None` if missing.
     pub fn stream(&mut self, name: &str) -> Option<impl Read + '_> {
@@ -94,7 +106,31 @@ impl Package {
 
     /// Part `name` parsed as XML, or why it could not be.
     pub fn xml_part(&mut self, name: &str) -> Result<Node, PartError> {
-        Node::parse(&self.read_capped(name, MAX_XML_PART)?).ok_or(PartError::Unreadable)
+        self.xml_part_up_to(name, MAX_XML_PART)
+    }
+
+    /// [`xml_part`](Self::xml_part) with a cap of `cap` bytes ([`ALL_XML_PART`] after
+    /// "Show all").
+    pub fn xml_part_up_to(&mut self, name: &str, cap: u64) -> Result<Node, PartError> {
+        Node::parse(&self.read_capped(name, cap)?).ok_or(PartError::Unreadable)
+    }
+
+    /// The main part `name` of a document (Word, OpenDocument) parsed as XML, up to
+    /// [`MAX_XML_PART`] or with `show_all` [`ALL_XML_PART`]. One too large to preview quickly
+    /// is answered with a File card offering "Show all" (`Err(Ok(card))`); other failures
+    /// with the File card's reason (`Err(Err(reason))`).
+    pub fn main_xml(&mut self, path: &Path, name: &str, show_all: bool) -> Result<Node, Result<Box<dyn crate::documents::Document>, String>> {
+        let cap = if show_all { ALL_XML_PART } else { MAX_XML_PART };
+        match self.xml_part_up_to(name, cap) {
+            Ok(node) => Ok(node),
+            Err(PartError::TooLarge) if !show_all => {
+                let size = self.size(name).unwrap_or(ALL_XML_PART).min(ALL_XML_PART);
+                let card = crate::documents::file_card::open(path, Some("This document is too large to preview quickly"));
+                let cost = crate::documents::show_all::AllCost::About(size.saturating_mul(XML_PART_COST));
+                Err(Ok(crate::documents::show_all::offering(card, cost)))
+            }
+            Err(e) => Err(Err(e.reason().to_string())),
+        }
     }
 
     /// The relationships of part `name` ("" for the package itself), by id.
@@ -178,6 +214,18 @@ fn push_text(node: &mut Node, s: &str) {
 pub const MAX_DEPTH: usize = 1024;
 
 impl Node {
+    /// Characters of text in this node and every node below it, for what "Show all" would
+    /// cost a flow cut off part way through (only roughly what it shows: no tabs or labels).
+    pub fn text_chars(&self) -> usize {
+        self.children
+            .iter()
+            .map(|c| match c {
+                Child::Elem(n) => n.text_chars(),
+                Child::Text(t) => t.chars().count(),
+            })
+            .sum()
+    }
+
     /// Parses a whole document; `None` if it is not well-formed enough to read, or nested
     /// deeper than [`MAX_DEPTH`].
     pub fn parse(bytes: &[u8]) -> Option<Node> {

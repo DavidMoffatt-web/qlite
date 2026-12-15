@@ -7,6 +7,7 @@
 
 use crate::documents::select::{Kind, Selection, TextLayer};
 use crate::documents::pin_button::PinButton;
+use crate::documents::show_all::{self, ShowAllBar};
 use crate::documents::toggle::ViewToggle;
 use crate::documents::{view_with_tabs, Document, Frame, Measure, Nav, Rect, Size, Steps, TabStrip, ViewMode, Viewport};
 
@@ -16,6 +17,7 @@ enum Over {
     Nothing,
     Toggle,
     Pin,
+    ShowAll(show_all::Hit),
 }
 
 /// What the window shows the mouse as over a point of the Preview.
@@ -67,6 +69,13 @@ pub struct Preview {
     pin_button: PinButton,
     /// Whether this window is pinned, or `None` for no Pin button (tests, bench runs).
     pin: Option<bool>,
+    /// The "Show all" bar as last drawn (empty when the document shows everything).
+    show_all: ShowAllBar,
+    /// "Show all" was clicked on something costly: the bar asks before reading the rest.
+    asking_all: bool,
+    /// "Show all" was chosen: the window opens the file again with every part (see
+    /// [`take_show_all`](Preview::take_show_all)).
+    wants_all: bool,
     /// Which button the mouse is over, lit while it is.
     hover: Over,
     /// The last press was on the toggle or the Pin button: a drag from there selects nothing.
@@ -98,6 +107,9 @@ impl Preview {
             toggle: ViewToggle::default(),
             pin_button: PinButton::default(),
             pin: None,
+            show_all: ShowAllBar::default(),
+            asking_all: false,
+            wants_all: false,
             hover: Over::Nothing,
             pressed_toggle: false,
             view_change: None,
@@ -131,6 +143,8 @@ impl Preview {
         self.selection.clear();
         self.pan = None;
         self.text_lines = None;
+        self.asking_all = false;
+        self.wants_all = false;
         self.swapped = true;
         self.vp = self.vp.scrolled(0, 0).zoomed(1.0);
     }
@@ -143,6 +157,29 @@ impl Preview {
         self.selection.clear();
         self.pan = None;
         self.text_lines = None;
+        self.asking_all = false;
+        self.wants_all = false;
+    }
+
+    /// True once, after "Show all" was chosen: the window opens the file again with every
+    /// part (see [`ShownFile::show_all`](crate::shown::ShownFile::show_all)).
+    pub fn take_show_all(&mut self) -> bool {
+        std::mem::take(&mut self.wants_all)
+    }
+
+    /// A press on the "Show all" bar: the button reads the rest, or first asks when it may
+    /// use more than [`show_all::ASK_OVER`]; "Cancel" puts the button back.
+    fn press_show_all(&mut self, hit: show_all::Hit) {
+        let Some(cost) = self.doc.show_all() else { return };
+        match hit {
+            show_all::Hit::ShowAll if self.asking_all || !cost.asks() => {
+                self.asking_all = false;
+                self.wants_all = true;
+            }
+            show_all::Hit::ShowAll => self.asking_all = true,
+            show_all::Hit::Cancel => self.asking_all = false,
+            show_all::Hit::Bar => {}
+        }
     }
 
     /// Fill or Fit, from the settings, for the document just opened or swapped in. Not a
@@ -198,7 +235,7 @@ impl Preview {
 
     /// True if window point (`x`, `y`) is on a button drawn over the content.
     fn over_button(&self, x: i32, y: i32) -> bool {
-        self.over_toggle(x, y) || self.over_pin(x, y)
+        self.over_toggle(x, y) || self.over_pin(x, y) || self.show_all.hit(x, y).is_some()
     }
 
     /// The mouse moved to (`x`, `y`) with no button down (or left the window: pass -1, -1).
@@ -208,6 +245,8 @@ impl Preview {
             Over::Toggle
         } else if self.over_pin(x, y) {
             Over::Pin
+        } else if let Some(hit) = self.show_all.hit(x, y) {
+            Over::ShowAll(hit)
         } else {
             Over::Nothing
         };
@@ -289,6 +328,11 @@ impl Preview {
         if let Some(mode) = self.toggle.hit(x, y) {
             self.pressed_toggle = true;
             self.set_view(mode);
+            return true;
+        }
+        if let Some(hit) = self.show_all.hit(x, y) {
+            self.pressed_toggle = true;
+            self.press_show_all(hit);
             return true;
         }
         if self.tabs.hit(x, y).is_some() || self.tabs.below(y) {
@@ -435,8 +479,8 @@ impl Preview {
         if let Some(mode) = self.toggle.hit(x, y) {
             return self.set_view(mode);
         }
-        // The second click of a quick double-click on Pin does nothing more.
-        if self.over_pin(x, y) {
+        // The second click of a quick double-click on Pin or Show all does nothing more.
+        if self.over_pin(x, y) || self.show_all.hit(x, y).is_some() {
             return false;
         }
         self.selection.double_click(self.doc.as_mut(), &self.vp, x, y, measure)
@@ -492,6 +536,18 @@ impl Preview {
         self.pin_button = match self.pin {
             Some(_) => PinButton::place(&self.vp, self.toggle.left()),
             None => PinButton::default(),
+        };
+        self.show_all = match self.doc.show_all() {
+            Some(cost) => {
+                // Above a workbook's sheet tabs.
+                let bottom = self.tabs.tab_rect(0).map_or(self.vp.height, |r| r.y.min(self.vp.height));
+                let hover = match self.hover {
+                    Over::ShowAll(hit) => Some(hit),
+                    _ => None,
+                };
+                ShowAllBar::draw(&mut frame, &self.vp, bottom, cost, self.asking_all, hover, measure)
+            }
+            None => ShowAllBar::default(),
         };
         // Drawn last, so its hint lies over the toggle too.
         self.pin_button.draw(&mut frame, &self.vp, self.pin == Some(true), self.hover == Over::Pin, measure);

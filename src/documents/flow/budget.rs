@@ -8,15 +8,52 @@
 use std::cell::Cell;
 
 use super::{Block, Inline, Para, RunStyle};
+use crate::documents::show_all::{self, AllCost};
 use crate::documents::theme::Palette;
 
 /// Most characters a flow shows (about 400 pages), so the laid-out flow stays within the RAM
 /// budget. Each email body has its own.
 pub const MAX_CHARS: usize = 1_000_000;
 
+/// Most characters a flow shows after "Show all" (about 6,000 pages).
+pub const ALL_CHARS: usize = 16_000_000;
+
+/// Memory a shown character of running text takes at its peak while parsed and laid out,
+/// for what "Show all" may cost (measured at about 6 on a long RTF; Word's many runs cost more).
+pub const CHAR_BYTES: u64 = 8;
+
+/// The same for cards (calendars, contacts, slides), whose short lines each make a table
+/// row: measured at about 35 on a calendar and 45 on an address book.
+pub const CARD_CHAR_BYTES: u64 = 40;
+
+/// The budget for a document opened with or without "Show all".
+pub fn limit(show_all: bool) -> usize {
+    if show_all {
+        ALL_CHARS
+    } else {
+        MAX_CHARS
+    }
+}
+
+/// What "Show all" may cost a flow that showed `shown` characters, with about `more` more
+/// to come (`None`: not known), at `per_char` bytes a character.
+pub fn cost(shown: usize, more: Option<u64>, per_char: u64) -> AllCost {
+    show_all::cost_of(more.filter(|&n| n > 0), per_char, ALL_CHARS.saturating_sub(shown) as u64)
+}
+
+/// About how many more characters a source holds when `used` characters came from its first
+/// `read` bytes of `total`.
+pub fn more_by_share(used: usize, read: usize, total: usize) -> Option<u64> {
+    if read == 0 || read >= total {
+        return None;
+    }
+    Some((used as u128 * (total - read) as u128 / read as u128) as u64)
+}
+
 /// Characters still to be shown. It counts through a shared reference (`Cell`), so a parser
 /// walking a tree with `&self` can still charge it.
 pub struct Budget {
+    limit: usize,
     left: Cell<usize>,
     cut: Cell<bool>,
 }
@@ -29,7 +66,17 @@ impl Default for Budget {
 
 impl Budget {
     pub fn new(limit: usize) -> Self {
-        Budget { left: Cell::new(limit), cut: Cell::new(false) }
+        Budget { limit, left: Cell::new(limit), cut: Cell::new(false) }
+    }
+
+    /// [`MAX_CHARS`], or with `show_all` [`ALL_CHARS`].
+    pub fn for_all(show_all: bool) -> Self {
+        Budget::new(limit(show_all))
+    }
+
+    /// Characters charged so far.
+    pub fn used(&self) -> usize {
+        self.limit - self.left.get()
     }
 
     /// Charges one character. False if it doesn't fit: drop it, and stop reading.
@@ -90,7 +137,7 @@ impl Budget {
         if capped {
             blocks.push(Block::Para(capped_note(pal)));
         }
-        Flowed { blocks, capped }
+        Flowed { blocks, capped, offer: None }
     }
 }
 
@@ -98,6 +145,9 @@ impl Budget {
 pub struct Flowed {
     pub blocks: Vec<Block>,
     pub capped: bool,
+    /// For a document cut off: what "Show all" would cost (see [`cost`]). `None` when it
+    /// isn't offered (inside an email, or already chosen).
+    pub offer: Option<AllCost>,
 }
 
 /// The note under a document the budget cut off.

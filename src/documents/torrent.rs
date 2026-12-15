@@ -13,6 +13,7 @@ use super::{
     cards::{Cards, Source},
     cert::hash,
     file_card::{civil, date_text_civil, size_text},
+    locale::thousands,
     theme::{self, Palette},
     Document, Format, OpenContext,
 };
@@ -236,19 +237,6 @@ fn v2_files(tree: Value<'_>, path: &mut String, s: &mut Summary) {
         v2_files(node, path, s);
         path.truncate(keep);
     }
-}
-
-/// "1,234,567".
-fn thousands(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 fn hex(b: &[u8]) -> String {

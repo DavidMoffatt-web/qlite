@@ -9,7 +9,7 @@ use crate::documents::{platform::Platform, FileBytes, Host};
 
 use super::{
     codec::transfer::Base64,
-    flow::{Block, Budget, Cell, FlowDocument, Flowed, Inline, Para, PictureSource, RunStyle, Table},
+    flow::{budget, Block, Budget, Cell, FlowDocument, Flowed, Inline, Para, PictureSource, RunStyle, Table},
     theme::Palette,
     Document,
 };
@@ -65,6 +65,9 @@ pub struct Cards {
     rows: Vec<Vec<Cell>>,
     budget: Budget,
     pal: Palette,
+    /// The parser stopped short of the end (at a cap on cards, or the character budget), with
+    /// about this many characters more to come (`None`: not known): "Show all" is offered.
+    stopped: Option<Option<u64>>,
 }
 
 fn para(inlines: Vec<Inline>, after: i32) -> Para {
@@ -224,10 +227,34 @@ impl Cards {
         Cards { pal: *pal, ..Cards::default() }
     }
 
+    /// [`new`](Self::new), with the bigger character budget of "Show all" when `show_all`.
+    pub fn for_all(pal: &Palette, show_all: bool) -> Cards {
+        Cards { pal: *pal, budget: Budget::for_all(show_all), ..Cards::default() }
+    }
+
+    /// The parser stopped after `read` bytes of a `len`-byte source, with more cards to come:
+    /// "Show all" is offered, its cost going by the share of the source read.
+    pub fn stopped_at(&mut self, read: usize, len: usize) {
+        self.stopped = Some(budget::more_by_share(self.budget.used(), read, len));
+    }
+
+    /// The parser showed `shown` of `total` cards: "Show all" is offered, its cost going by
+    /// the characters the cards shown took.
+    pub fn stopped_after(&mut self, shown: usize, total: usize) {
+        let used = self.budget.used() as u64;
+        self.stopped = Some(Some(used * total.saturating_sub(shown) as u64 / shown.max(1) as u64));
+    }
+
     fn finish(mut self) -> (Flowed, Vec<Range<usize>>) {
         self.flush();
-        let Cards { blocks, photos, budget, pal, .. } = self;
-        (budget.finish_in(blocks, &pal), photos)
+        let Cards { blocks, photos, budget, pal, stopped, .. } = self;
+        let used = budget.used();
+        let mut flowed = budget.finish_in(blocks, &pal);
+        if let Some(more) = stopped {
+            flowed.capped = true;
+            flowed.offer = Some(budget::cost(used, more, budget::CARD_CHAR_BYTES));
+        }
+        (flowed, photos)
     }
 
     /// The document showing these cards, as an authored page (a PowerPoint outline).

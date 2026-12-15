@@ -108,6 +108,8 @@ impl ShownFile {
         if self.pinned {
             return false;
         }
+        // "Show all" lasts for one file: the next opens capped again.
+        self.ctx.show_all = false;
         let doc = Self::open_doc(path, &self.ctx);
         self.preview.swap(doc);
         self.previews += 1;
@@ -140,6 +142,19 @@ impl ShownFile {
                 doc.select_tab(at);
             }
         }
+    }
+
+    /// "Show all" on a preview that stopped at a cap: opens the file again, keeping the scroll
+    /// position and the sheet, with [`OpenContext::show_all`] set. It lasts until the Preview
+    /// moves to another file (a reload of this one keeps it).
+    pub fn show_all(&mut self) {
+        self.ctx.show_all = true;
+        self.reload();
+    }
+
+    /// True if this Preview shows all of its file ("Show all" was chosen on it).
+    pub fn shows_all(&self) -> bool {
+        self.ctx.show_all
     }
 
     /// P or Pin in the window menu, given how many other windows are pinned. From now on

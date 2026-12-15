@@ -23,6 +23,8 @@ pub const FORMAT: Format = Format { name: "ppt", extensions: EXTENSIONS, folders
 const MAX_STREAM: u64 = 64 * 1024 * 1024;
 /// Most slides shown.
 pub const CAP: usize = 1000;
+/// Most slides shown after "Show all".
+pub const ALL_CAP: usize = 100_000;
 /// Most text taken from one presentation, in stored bytes. A damaged or crafted file can
 /// name the same text many times over; past this the rest is left out.
 pub const MAX_TEXT: usize = 8 * 1024 * 1024;
@@ -56,14 +58,18 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let user = read(&mut cf, "/Current User").ok_or_else(bad)?;
     let doc = read(&mut cf, "/PowerPoint Document").ok_or_else(bad)?;
     let slides = slides(&user, &doc)?;
-    let mut cards = Cards::default();
-    for (i, s) in slides.iter().enumerate().take(CAP) {
+    let cap = if ctx.show_all { ALL_CAP } else { CAP };
+    let mut cards = Cards::for_all(&super::theme::Palette::LIGHT, ctx.show_all);
+    for (i, s) in slides.iter().enumerate().take(cap) {
         card(&mut cards, i + 1, s);
     }
     if slides.is_empty() {
         cards.start(None, "No slides");
-    } else if slides.len() > CAP {
-        cards.footer(&format!("Only the first {CAP} slides are shown"));
+    } else if slides.len() > cap {
+        if !ctx.show_all {
+            cards.stopped_after(cap, slides.len());
+        }
+        cards.footer(&format!("Only the first {} slides are shown", super::locale::thousands(cap as u64)));
     }
     Ok(cards.document("ppt", Source::Owned(Vec::new()), ctx.host))
 }

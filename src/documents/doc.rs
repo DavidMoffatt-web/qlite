@@ -29,14 +29,15 @@ pub const FORMAT: Format = Format { name: "doc", extensions: EXTENSIONS, folders
 /// Largest WordDocument or table stream read (RAM budget); the text of a 1,000-page
 /// document is a few MB.
 const MAX_STREAM: u64 = 64 * 1024 * 1024;
-/// Most characters read: the flow budget's. A .doc knows its length up front, so it reads
-/// only this many and marks the budget cut.
-const MAX_CHARS: u32 = budget::MAX_CHARS as u32;
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let file = crate::documents::file_access::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
     let mut cf = CompoundFile::open(file).map_err(|_| "This isn't a Word 97-2003 document, or it is damaged".to_string())?;
-    let parsed = parse_compound(&mut cf)?;
+    let mut parsed = parse_compound(&mut cf, ctx.show_all)?;
+    if parsed.flowed.capped && !ctx.show_all {
+        let more = parsed.total_chars.saturating_sub(budget::MAX_CHARS as u32);
+        parsed.flowed.offer = Some(budget::cost(budget::MAX_CHARS, Some(more as u64), budget::CHAR_BYTES));
+    }
     Ok(FlowDocument::boxed("doc", parsed.flowed, DataPictures { pictures: parsed.pictures, cf }, ctx.host))
 }
 
@@ -54,6 +55,8 @@ pub struct PictureRef {
 pub struct Parsed {
     pub flowed: Flowed,
     pub pictures: Vec<PictureRef>,
+    /// Characters in the main text, shown or not.
+    pub total_chars: u32,
 }
 
 /// Pictures named "pic:N", the Nth picture in the Data stream, read when first shown.
@@ -154,7 +157,9 @@ fn stream<F: Read + Seek>(cf: &mut CompoundFile<F>, name: &str) -> Option<Vec<u8
 }
 
 /// Parses an opened compound file.
-pub fn parse_compound<F: Read + Seek>(cf: &mut CompoundFile<F>) -> Result<Parsed, String> {
+/// Parses a .doc up to [`budget::MAX_CHARS`] characters, or with `show_all` up to
+/// [`budget::ALL_CHARS`].
+pub fn parse_compound<F: Read + Seek>(cf: &mut CompoundFile<F>, show_all: bool) -> Result<Parsed, String> {
     let word = stream(cf, "/WordDocument").ok_or("This isn't a Word 97-2003 document, or it is damaged")?;
     let fib = Fib::read(&word)?;
     let table = stream(cf, if fib.table1 { "/1Table" } else { "/0Table" }).ok_or("The document's table stream is missing")?;
@@ -163,7 +168,7 @@ pub fn parse_compound<F: Read + Seek>(cf: &mut CompoundFile<F>) -> Result<Parsed
         let s = data.as_mut()?;
         picture_at(s, offset as u64)
     };
-    parse(&word, &table, &fib, &mut find_picture)
+    parse(&word, &table, &fib, &mut find_picture, budget::limit(show_all) as u32)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -776,6 +781,7 @@ pub fn parse(
     table: &[u8],
     fib: &Fib,
     picture: &mut dyn FnMut(u32) -> Option<(PictureRef, i32, i32)>,
+    max_chars: u32,
 ) -> Result<Parsed, String> {
     let pieces = pieces(table, fib)?;
     let styles = Styles::read(table, fib);
@@ -800,7 +806,7 @@ pub fn parse(
     let (mut pap_hint, mut chp_hint) = (0usize, 0usize);
     // Field nesting: true while in a field's instructions (hidden), false in its result.
     let mut fields: Vec<bool> = Vec::new();
-    let end = fib.ccp_text.min(MAX_CHARS);
+    let end = fib.ccp_text.min(max_chars);
     for piece in &pieces {
         if piece.cp >= end {
             break;
@@ -895,11 +901,11 @@ pub fn parse(
         b.end_para(&Pap::default(), mark, false);
     }
     b.end_table();
-    let budget = Budget::default();
-    if fib.ccp_text > MAX_CHARS {
+    let budget = Budget::new(max_chars as usize);
+    if fib.ccp_text > max_chars {
         budget.cut();
     }
-    Ok(Parsed { flowed: budget.finish(b.blocks), pictures })
+    Ok(Parsed { flowed: budget.finish(b.blocks), pictures, total_chars: fib.ccp_text })
 }
 
 

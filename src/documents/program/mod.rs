@@ -222,6 +222,10 @@ impl Document for ProgramDocument {
     fn capped(&self) -> bool {
         self.inner.capped()
     }
+
+    fn show_all(&self) -> Option<crate::documents::show_all::AllCost> {
+        self.inner.show_all()
+    }
 }
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {

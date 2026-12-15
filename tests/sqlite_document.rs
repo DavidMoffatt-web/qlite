@@ -133,3 +133,23 @@ fn damaged_and_foreign_files_get_a_card() {
     doc.select_tab(1);
     texts(&mut doc);
 }
+
+#[test]
+fn a_table_past_the_row_cap_offers_show_all_and_then_shows_every_row() {
+    let dir = TempDir::new("sqlite-all");
+    let p = dir.join("app.db");
+    std::fs::write(&p, database()).unwrap();
+    let capped = OpenContext { max_rows: 1, ..OpenContext::default() };
+    let mut doc = documents::open(&p, &capped);
+    assert!(doc.show_all().is_none(), "the table list shows everything");
+    assert!(doc.select_tab(1));
+    assert!(doc.capped());
+    let cost = doc.show_all().expect("a capped table offers Show all");
+    assert!(matches!(cost, documents::show_all::AllCost::About(n) if n > 0), "its row count is known: {cost:?}");
+
+    let mut doc = documents::open(&p, &OpenContext { show_all: true, ..capped });
+    assert!(doc.select_tab(1));
+    assert!(!doc.capped() && doc.show_all().is_none());
+    let t = texts(&mut doc);
+    assert!(t.iter().any(|x| x == "Linus"), "{t:?}");
+}

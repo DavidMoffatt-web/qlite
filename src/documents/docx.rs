@@ -12,8 +12,8 @@
 use std::{collections::HashMap, path::Path};
 
 use super::flow::{Block, Cell, Inline, Para, Table};
-use super::flow::{family_for, hex_color, labels, Budget, FlowDocument, RunStyle};
-use super::ooxml::{emu_px, on_off, Node, Package, PartError, Rel};
+use super::flow::{budget, family_for, hex_color, labels, Budget, FlowDocument, RunStyle};
+use super::ooxml::{emu_px, on_off, Node, Package, Rel};
 use super::{Align, Color, Document, Format, OpenContext};
 
 pub const EXTENSIONS: &[&str] = &["docx", "docm", "dotx", "dotm"];
@@ -28,15 +28,22 @@ const DEFAULT_BOX: (i32, i32) = (240, 140);
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let mut pkg = Package::open(path)?;
     let main = pkg.main_part().unwrap_or_else(|| "word/document.xml".to_string());
-    let root = pkg.xml_part(&main).map_err(PartError::reason)?;
+    let root = match pkg.main_xml(path, &main, ctx.show_all) {
+        Ok(root) => root,
+        Err(card) => return card,
+    };
     let body = root.child("body").ok_or("The document has no body")?;
     let rels = pkg.rels(&main);
     let by_kind = |k: &str| rels.values().find(|r| r.kind == k && !r.external).map(|r| r.target.clone());
     let styles = by_kind("styles").and_then(|p| pkg.xml(&p)).map(|n| Styles::parse(&n)).unwrap_or_default();
     let numbering = by_kind("numbering").and_then(|p| pkg.xml(&p)).map(|n| Numbering::parse(&n)).unwrap_or_default();
-    let mut parser = Parser { styles: &styles, numbering, rels: &rels, budget: Budget::default() };
+    let mut parser = Parser { styles: &styles, numbering, rels: &rels, budget: Budget::for_all(ctx.show_all) };
     let blocks = parser.blocks(body);
-    let flowed = parser.budget.finish(blocks);
+    let used = parser.budget.used();
+    let mut flowed = parser.budget.finish(blocks);
+    if flowed.capped && !ctx.show_all {
+        flowed.offer = Some(budget::cost(used, Some(body.text_chars().saturating_sub(used) as u64), budget::CHAR_BYTES));
+    }
     drop(root);
     Ok(FlowDocument::boxed("docx", flowed, pkg, ctx.host))
 }

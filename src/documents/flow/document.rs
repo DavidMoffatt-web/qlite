@@ -43,6 +43,8 @@ pub struct FlowDocument<P> {
     kind: &'static str,
     flow: FlowView,
     capped: bool,
+    /// What "Show all" would cost, when it is offered.
+    offer: Option<crate::documents::show_all::AllCost>,
     pictures: P,
     /// Plain content only: how to parse the file again when the theme changes.
     reparse: Option<Reparse<P>>,
@@ -53,7 +55,7 @@ impl<P: PictureSource> FlowDocument<P> {
     /// wakes the window as pictures finish decoding.
     pub fn new(kind: &'static str, flowed: Flowed, pictures: P, bg: Host) -> Self {
         let flow = FlowView::new(flowed.blocks, Palette::LIGHT, MARGIN_X, MARGIN_Y, bg);
-        FlowDocument { kind, flow, capped: flowed.capped, pictures, reparse: None }
+        FlowDocument { kind, flow, capped: flowed.capped, offer: flowed.offer, pictures, reparse: None }
     }
 
     /// Plain content (Markdown, cards): `flowed` was parsed in `pal`, this thread's palette.
@@ -62,7 +64,7 @@ impl<P: PictureSource> FlowDocument<P> {
     /// changes only the paper, text and rules).
     pub fn plain(kind: &'static str, flowed: Flowed, pal: Palette, pictures: P, reparse: Reparse<P>, bg: Host) -> Self {
         let flow = FlowView::new(flowed.blocks, pal, MARGIN_X, MARGIN_Y, bg);
-        FlowDocument { kind, flow, capped: flowed.capped, pictures, reparse: Some(reparse) }
+        FlowDocument { kind, flow, capped: flowed.capped, offer: flowed.offer, pictures, reparse: Some(reparse) }
     }
 
     /// Parses again if this thread's palette is not the one the blocks were made in.
@@ -109,5 +111,9 @@ impl<P: PictureSource> Document for FlowDocument<P> {
 
     fn capped(&self) -> bool {
         self.capped
+    }
+
+    fn show_all(&self) -> Option<crate::documents::show_all::AllCost> {
+        self.offer.filter(|_| self.capped)
     }
 }
