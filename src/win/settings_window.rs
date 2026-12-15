@@ -98,6 +98,8 @@ const ID_LICENCES: i32 = 274;
 const ID_FOREVERYONE: i32 = 275;
 const ID_CHANNEL: i32 = 276;
 const ID_FEEDBACK: i32 = 277;
+/// The "Get:" label beside the channel list, hidden with it.
+const ID_CHANNELLABEL: i32 = 278;
 // Notes the window rewrites. Ids of their own, apart from every range above (the key box's
 // note once shared 210 with the Pictures box, so Pictures read as unticked).
 const ID_KEYNOTE: i32 = 900;
@@ -637,7 +639,7 @@ unsafe fn build(hinst: HINSTANCE) {
         button(about, ID_UPDATENOW, "Update now", (142, 118, 120, 28));
         note(about, ID_UPDNOTE, "Open previews will close.", (22, 152, 424, 20));
         check(about, ID_UPDCHECK, "Check for updates when Settings opens", (22, 180, 420, 22));
-        label(about, "Get:", (22, 211, 40, 20));
+        add(about, STATIC, "Get:", 0, WINDOW_EX_STYLE(0), ID_CHANNELLABEL, (22, 211, 40, 20), Ink::Normal);
         let channel = add(about, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_CHANNEL, (66, 207, 280, 200), Ink::Normal);
         for (_, name) in CHANNEL_LABELS {
             let t = wide(name);
@@ -658,7 +660,7 @@ unsafe fn build(hinst: HINSTANCE) {
             let b = button(about, ID_FOREVERYONE, "Administer for everyone...", (x, 118, 190, 28));
             // The UAC shield on the button (BCM_SETSHIELD): it asks for administrator rights.
             SendMessageW(b, 0x160C, WPARAM(0), LPARAM(1));
-            note(about, ID_EVERYONENOTE, "Opens the administrator window: updates, settings and test builds for every user here. Settings closes.", (22, 152, 424, 20));
+            note(about, ID_EVERYONENOTE, "Updates, settings and test builds for every user here. Settings closes.", (22, 152, 424, 20));
         }
         note(
             about,
@@ -1308,7 +1310,7 @@ fn about_refresh() {
     let Some((latest, busy, packaged, cant, managed)) = with(|s| (s.about.latest, s.about.busy, s.about.packaged, s.about.cant_update, s.about.managed)) else { return };
     let everyone = with(|s| s.about.for_everyone).unwrap_or(false);
     if managed {
-        for id in [ID_CHECKNOW, ID_UPDATENOW, ID_UPDNOTE, ID_UPDCHECK, ID_CHANNEL] {
+        for id in [ID_CHECKNOW, ID_UPDATENOW, ID_UPDNOTE, ID_UPDCHECK, ID_CHANNEL, ID_CHANNELLABEL] {
             show(id, false);
         }
         return;
@@ -1316,7 +1318,7 @@ fn about_refresh() {
     // A user's own update can't change a shared copy: the administrator's button stands in.
     let available = latest.is_some_and(upd::is_newer) && !cant && !everyone;
     let idle = busy == Busy::Idle;
-    for id in [ID_CHECKNOW, ID_UPDCHECK, ID_CHANNEL] {
+    for id in [ID_CHECKNOW, ID_UPDCHECK, ID_CHANNEL, ID_CHANNELLABEL] {
         show(id, !packaged);
     }
     show(ID_UPDATENOW, !packaged && available);
