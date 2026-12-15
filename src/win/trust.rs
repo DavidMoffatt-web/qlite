@@ -43,7 +43,7 @@ use windows::{
             TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::{
-            CreateDirectoryW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS,
+            CreateDirectoryW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         },
         System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -248,6 +248,88 @@ unsafe fn sid_text(sid: PSID) -> Option<String> {
         let _ = LocalFree(HLOCAL(text.0.cast()));
     }
     out
+}
+
+/// What [`settings::beside_exe_usable`] asks of an open file: whether it is a link or has
+/// several names, its owner, and whether other users may change it. None if it couldn't be read.
+fn beside_exe_seen(file: &File) -> Option<(Option<String>, bool, u32, Option<bool>)> {
+    let handle = HANDLE(file.as_raw_handle());
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(handle, &mut info) }.ok()?;
+    let (owner, others) = handle_security(handle, true);
+    Some((owner, info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0, info.nNumberOfLinks, others))
+}
+
+/// qlite.exe as [`settings::beside_exe_usable`] sees it, read once per process.
+fn exe_seen() -> &'static Option<(Option<String>, bool, u32, Option<bool>)> {
+    static EXE: std::sync::OnceLock<Option<(Option<String>, bool, u32, Option<bool>)>> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?;
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(exe)
+            .ok()?;
+        beside_exe_seen(&file)
+    })
+}
+
+/// This user's SID, read once per process.
+fn user_sid_once() -> Option<&'static str> {
+    static USER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    USER.get_or_init(user_sid).as_deref()
+}
+
+/// Opens `path`, a file beside qlite.exe, without following a link, and checks the open file
+/// with [`settings::beside_exe_usable`]. With `hold` it is opened for others to read only:
+/// while the returned file is open nobody can change, rename or delete it, so what was
+/// checked is what a `LoadLibrary` by its path then loads.
+pub fn open_beside_exe(path: &Path, hold: bool) -> Result<File, BesideExeRefused> {
+    let share = if hold { FILE_SHARE_READ.0 } else { FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0 };
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(share)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+        .map_err(BesideExeRefused::Io)?;
+    let (owner, reparse, links, others) = beside_exe_seen(&file).ok_or(BesideExeRefused::NotUsed(settings::NotUsed::Unreadable))?;
+    fn seen(owner: &Option<String>, reparse: bool, links: u32, others: Option<bool>) -> settings::BesideExe<'_> {
+        settings::BesideExe { seen: Seen { owner: owner.as_deref(), reparse, links }, others_may_change: others }
+    }
+    let exe = exe_seen().as_ref().map(|(o, r, l, m)| seen(o, *r, *l, *m));
+    settings::beside_exe_usable(seen(&owner, reparse, links, others), exe, user_sid_once()).map_err(BesideExeRefused::NotUsed)?;
+    Ok(file)
+}
+
+/// Why [`open_beside_exe`] gave no file.
+#[derive(Debug)]
+pub enum BesideExeRefused {
+    Io(std::io::Error),
+    NotUsed(settings::NotUsed),
+}
+
+/// For `qlite::settings::default_path`: whether the settings file beside qlite.exe may be used.
+pub fn check_beside_exe(path: &Path) -> Result<(), settings::NotUsed> {
+    match open_beside_exe(path, false) {
+        Ok(_) => Ok(()),
+        Err(BesideExeRefused::NotUsed(why)) => Err(why),
+        Err(BesideExeRefused::Io(_)) => Err(settings::NotUsed::Unreadable),
+    }
+}
+
+/// For the document layer (`Platform::hold_beside_exe`): pdfium.dll beside qlite.exe, held
+/// until it is loaded.
+pub fn hold_beside_exe(path: &Path) -> Result<Box<dyn std::any::Any>, String> {
+    match open_beside_exe(path, true) {
+        Ok(file) => Ok(Box::new(file)),
+        Err(BesideExeRefused::Io(e)) => Err(e.to_string()),
+        Err(BesideExeRefused::NotUsed(why)) => {
+            let reason = why.reason();
+            super::debug::emit(|| DebugEvent::BesideExeIgnored { file: path, reason });
+            Err(format!("it isn't used because {reason}"))
+        }
+    }
 }
 
 /// Makes `%ProgramData%\qlite` for an elevated update, owned by Administrators and closed to

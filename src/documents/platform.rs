@@ -77,6 +77,10 @@ pub struct Platform {
     /// True if the file is on a network drive or share (a program's hash then waits to be
     /// asked for, rather than reading the whole file across the network).
     pub on_network: fn(&std::path::Path) -> bool,
+    /// Opens a library beside qlite.exe (pdfium.dll) if it may be loaded: see
+    /// [`crate::settings::beside_exe_usable`]. What it returns holds the file so nobody can change
+    /// or swap it until it is dropped; load the library by its path before that.
+    pub hold_beside_exe: fn(&Path) -> Result<Box<dyn std::any::Any>, String>,
 }
 
 const NO_DECODER: &str = "Images are decoded by Windows Imaging Component, which needs Windows";
@@ -102,6 +106,7 @@ pub const PORTABLE: Platform = Platform {
     look_up_hash: |_| {},
     copy_out: |_, _, done| done(CopyOutcome::Failed("Copying files out needs Windows".to_string())),
     on_network: |_| false,
+    hold_beside_exe: |_| Ok(Box::new(())),
 };
 
 const NO_FONTS: &str = "Fonts are loaded by Windows, which this isn't";

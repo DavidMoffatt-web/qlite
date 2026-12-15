@@ -767,15 +767,39 @@ pub fn default_path() -> Option<PathBuf> {
             return Some(p.clone());
         }
         let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
-        choose_path(exe_dir.as_deref(), std::env::var_os("APPDATA").map(PathBuf::from).as_deref())
+        let usable = |p: &Path| match BESIDE_EXE_CHECK.get() {
+            Some(check) => check(p).map_err(|why| *PORTABLE_IGNORED.lock().unwrap_or_else(|e| e.into_inner()) = Some(why)).is_ok(),
+            None => true,
+        };
+        choose_path(exe_dir.as_deref(), std::env::var_os("APPDATA").map(PathBuf::from).as_deref(), &usable)
     })
     .clone()
 }
 
-/// [`default_path`], given qlite.exe's folder and `%APPDATA%`.
-pub fn choose_path(exe_dir: Option<&Path>, appdata: Option<&Path>) -> Option<PathBuf> {
+/// [`default_path`], given qlite.exe's folder, `%APPDATA%`, and whether a settings file beside
+/// qlite.exe may be used (see [`beside_exe_usable`]).
+pub fn choose_path(exe_dir: Option<&Path>, appdata: Option<&Path>, usable: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     let beside = exe_dir.map(|d| d.join(PORTABLE_FILE));
-    beside.filter(|p| p.is_file()).or_else(|| appdata.map(|d| d.join("qlite").join("settings.toml")))
+    beside.filter(|p| p.is_file() && usable(p)).or_else(|| appdata.map(|d| d.join("qlite").join("settings.toml")))
+}
+
+/// How [`default_path`] asks whether the settings file beside qlite.exe may be used; set once
+/// at start by the Windows side (`win::trust::check_beside_exe`). Unset (tests, other
+/// systems), any such file is used.
+static BESIDE_EXE_CHECK: std::sync::OnceLock<fn(&Path) -> Result<(), NotUsed>> = std::sync::OnceLock::new();
+
+/// Why [`default_path`] passed over a settings file beside qlite.exe, if it did.
+static PORTABLE_IGNORED: std::sync::Mutex<Option<NotUsed>> = std::sync::Mutex::new(None);
+
+/// Sets how [`default_path`] checks a settings file beside qlite.exe. Call before it is first
+/// asked; a second call does nothing.
+pub fn check_beside_exe_with(check: fn(&Path) -> Result<(), NotUsed>) {
+    let _ = BESIDE_EXE_CHECK.set(check);
+}
+
+/// Why a settings file beside qlite.exe was passed over, if one was (for the debug log).
+pub fn portable_file_ignored() -> Option<NotUsed> {
+    *PORTABLE_IGNORED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The settings file's name beside qlite.exe that makes qlite portable.
@@ -859,6 +883,64 @@ impl Seen<'_> {
     pub fn trusted(&self) -> bool {
         self.plain() && admin_owner_allowed(self.owner)
     }
+}
+
+/// What was seen of qlite.exe, or of a file beside it, for [`beside_exe_usable`].
+#[derive(Clone, Copy, Debug)]
+pub struct BesideExe<'a> {
+    pub seen: Seen<'a>,
+    /// Whether other users' permissions let them change it ([`others_may_change`]); None when
+    /// they couldn't be read.
+    pub others_may_change: Option<bool>,
+}
+
+impl BesideExe<'_> {
+    /// Owned by `user` or an administrator, and other users can't change it.
+    fn closed_to_others(&self, user: Option<&str>) -> bool {
+        let own = matches!((self.seen.owner, user), (Some(o), Some(u)) if o.eq_ignore_ascii_case(u));
+        (own || admin_owner_allowed(self.seen.owner)) && self.others_may_change == Some(false)
+    }
+}
+
+/// Why a file beside qlite.exe isn't used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotUsed {
+    /// It is a link, junction or one of several names of a file.
+    Link,
+    /// Someone other than this user or an administrator owns it, or other users may change
+    /// it, while qlite.exe itself is closed to them.
+    Others,
+    /// It couldn't be opened to be checked.
+    Unreadable,
+}
+
+impl NotUsed {
+    pub fn reason(self) -> &'static str {
+        match self {
+            NotUsed::Link => "it is a link or a second name of another file",
+            NotUsed::Others => "it isn't yours or an administrator's, or other users can change it, and they can't change qlite.exe",
+            NotUsed::Unreadable => "it couldn't be opened to check who owns it",
+        }
+    }
+}
+
+/// Whether `file` beside qlite.exe (the portable `settings.toml`, `pdfium.dll`) may be used,
+/// given what was seen of qlite.exe itself (`exe`; None if it couldn't be) and this user's
+/// SID. On a Shared host the exe's folder can be one other users may add files to without
+/// being able to change qlite.exe: a file one of them put there could turn the sandbox off, or
+/// be a DLL that runs as every user. So when qlite.exe is closed to other users (this user's
+/// or an administrator's, and their permissions can't change it), a file beside it must be
+/// too. When it isn't (a USB stick, a folder everyone may change), whoever could plant the
+/// file could replace qlite.exe as well, so the file is used as before. A link is never used.
+pub fn beside_exe_usable(file: BesideExe, exe: Option<BesideExe>, user: Option<&str>) -> Result<(), NotUsed> {
+    if !file.seen.plain() {
+        return Err(NotUsed::Link);
+    }
+    let exe_closed = exe.is_some_and(|exe| exe.closed_to_others(user));
+    if exe_closed && !file.closed_to_others(user) {
+        return Err(NotUsed::Others);
+    }
+    Ok(())
 }
 
 /// One entry of a file's or folder's permission list, as [`others_may_change`] reads it.

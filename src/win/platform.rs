@@ -49,6 +49,7 @@ pub static WINDOWS: Platform = Platform {
     look_up_hash,
     copy_out: super::copy_out::start,
     on_network: |p| super::on_network(p.as_os_str()),
+    hold_beside_exe: super::trust::hold_beside_exe,
 };
 
 /// How the Viewer's documents reach outside themselves: threads, this window, Windows.

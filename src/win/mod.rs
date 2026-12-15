@@ -57,6 +57,8 @@ pub fn run(role: Role) {
     // What the Helper handed this process, read (and its variable cleared) before anything
     // here starts another process.
     qlite::launch::given();
+    // A settings file beside qlite.exe is checked before it is used (`trust::open_beside_exe`).
+    qlite::settings::check_beside_exe_with(trust::check_beside_exe);
     // DLLs loaded at run time by bare name come from System32 only, never from the exe's or
     // the current folder (DLL planting). pdfium.dll is loaded by its full path, so it is
     // unaffected.
@@ -126,6 +128,10 @@ pub fn run(role: Role) {
         },
         debug_on,
     );
+    if let Some(why) = qlite::settings::portable_file_ignored() {
+        let file = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(qlite::settings::PORTABLE_FILE))).unwrap_or_default();
+        debug::emit(|| Event::BesideExeIgnored { file: &file, reason: why.reason() });
+    }
     // Logged by `load_settings` too, but debug mode wasn't on yet for that first read.
     for name in &loaded.unknown_locks {
         debug::emit(|| Event::AdminLockUnknown { name });

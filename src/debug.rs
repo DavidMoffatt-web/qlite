@@ -122,6 +122,9 @@ pub enum Event<'a> {
     /// The Helper couldn't read the administrator's file this time and keeps following what it
     /// last honoured.
     AdminSettingsKept { reason: &'a str },
+    /// A file beside qlite.exe (the portable settings.toml, pdfium.dll) that isn't used: see
+    /// `settings::beside_exe_usable`.
+    BesideExeIgnored { file: &'a Path, reason: &'a str },
     /// A name in the administrator's `[admin] lock` that is no section qlite can lock.
     AdminLockUnknown { name: &'a str },
     /// The Helper saw the administrator's file change and read its settings again.
@@ -243,6 +246,7 @@ impl Event<'_> {
             Event::RestartGaveUp => "restart_gave_up",
             Event::AdminSettingsIgnored { .. } => "admin_settings_ignored",
             Event::AdminSettingsKept { .. } => "admin_settings_kept",
+            Event::BesideExeIgnored { .. } => "beside_exe_ignored",
             Event::AdminLockUnknown { .. } => "admin_lock_unknown",
             Event::AdminSettingsChanged => "admin_settings_changed",
             Event::AdminWatchFailed => "admin_watch_failed",
@@ -332,6 +336,10 @@ impl Event<'_> {
                 w.str("reason", reason);
             }
             Event::AdminSettingsIgnored { reason } | Event::AdminSettingsKept { reason } => {
+                w.str("reason", reason);
+            }
+            Event::BesideExeIgnored { file, reason } => {
+                w.display("file", &file.display());
                 w.str("reason", reason);
             }
             Event::AdminLockUnknown { name } => {

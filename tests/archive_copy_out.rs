@@ -133,6 +133,29 @@ fn a_picked_folder_copies_with_its_files_and_a_taken_name_gets_a_number() {
     assert!(!out.join("other.txt").exists());
 }
 
+/// Windows keeps these names for devices in every folder: a file unpacked under one would be
+/// written to the console or a port instead. On Windows this test writes real files; elsewhere
+/// it checks the names.
+#[test]
+fn device_names_in_an_archive_are_copied_as_plain_files() {
+    let dir = TempDir::new("copy-devices");
+    let p = dir.join("devices.zip");
+    let names = ["CONIN$", "conout$.log", "COM\u{b9}", "LPT\u{b3}.txt", "con.txt", "NUL", "aux", "COM1.txt"];
+    let files: Vec<(String, Vec<u8>)> = names.iter().map(|n| (format!("devnames/{n}"), n.as_bytes().to_vec())).collect();
+    let refs: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+    zip(&p, &refs);
+    let out = dest(&dir, &["devnames"]);
+    let mut doc = open(&p);
+    click(&mut doc, "devnames", true, false);
+    click(&mut doc, "Copy to\u{2026}", false, false);
+    let t = texts(&mut doc);
+    assert!(t.iter().any(|s| s.starts_with(&format!("Copied {} files", names.len()))), "{t:?}");
+    for n in names {
+        let file = out.join("devnames").join(format!("_{n}"));
+        assert_eq!(std::fs::read(&file).unwrap_or_default(), n.as_bytes(), "{} holds what the archive had", file.display());
+    }
+}
+
 #[test]
 fn shift_click_picks_a_run_and_clear_drops_them() {
     let dir = TempDir::new("copy-range");
