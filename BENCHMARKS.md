@@ -2,19 +2,88 @@
 
 All numbers come from one Windows 11 PC (Intel i7-12700, 64 GB, test files on a SATA hard disk). Each file was opened from File Explorer with the key a user would press, one previewer at a time, and every preview was checked by screenshot. Error messages, file-info cards and files shown as source text are marked and not counted. The [method](#how-it-was-measured) is further down.
 
-The latest run, on 2026-12-09, measured qlite 0.1.8 on the files of the [full run of 2026-12-06](#full-run-2026-12-06), and all three apps on 27 file types that qlite has learned since. QuickLook 4.5.0 and PowerToys Peek 0.102 were the same versions on both days, so for the older files their numbers are the ones from that run.
+The [newest run](#qlite-030-quicklook-and-peek-2026-12-15), on 2026-12-15, measured qlite 0.3.0, QuickLook 4.5.0 and PowerToys Peek 0.102 one after the other on all 174 files of the benchmark set. The sections after it are earlier runs, kept for comparison.
 
-| | qlite 0.1.8 | qlite 0.1.3 | QuickLook 4.5 | PowerToys Peek 0.102 |
-|---|---:|---:|---:|---:|
-| Measured on | 2026-12-09 | 2026-12-06 | 2026-12-06 | 2026-12-06 |
-| Files with a real preview | 111 of 117 | 114 of 127 | 122 of 127 | 108 of 127 |
-| Median time from the key press to a finished preview | **38 ms** | 42 ms | 377 ms | 233 ms |
-| Median peak RAM while previewing (private) | **9 MB** | 9 MB | 354 MB | 1.25 GB |
-| Median CPU per preview | **16 ms** | 16 ms | 922 ms | 578 ms |
-| Resident before the first preview (private) | **2.3 MB** | 2.2 MB | 85 MB | 252 MB + 85 MB PowerToys runner |
-| Resident after all the previews (private) | **2.9 MB** | 2.2 MB | 313 MB | 2.07 GB + runner |
+## qlite 0.3.0, QuickLook and Peek (2026-12-15)
 
-The 0.1.8 run has 117 of the 127 files. The other ten were one-off copies with no recorded source, so they couldn't be rebuilt. Each median is over the files that app really previewed. For qlite 0.1.8 that leaves out three HTML pages and a large Markdown file (shown as source text), a VVC-coded HEIF that Windows has no decoder for, and a damaged xlsx.
+All 174 files of the benchmark set (117 main, 30 newer formats of 2026-12-06, 27 newer types of
+2026-12-09; listed with their SHA-256 in [bench/corpus/manifest.csv](bench/corpus/manifest.csv), and
+checked against it before the run), 1 warm-up and 3 measured previews per file and app, with the
+[method below](#how-it-was-measured). qlite was the 0.3.0 release zip, which runs every preview in a
+Windows AppContainer. PowerToys was installed for the run and removed afterwards. The run took 66 minutes.
+
+| | qlite 0.3.0 | QuickLook 4.5.0 | PowerToys Peek 0.102 |
+|---|---:|---:|---:|
+| Files with a real preview (of 174) | **160** | 154 | 136 |
+| Median time from the key press to a finished preview | **39 ms** | 336 ms | 221 ms |
+| Median peak RAM while previewing (private) | **9.9 MB** | 537 MB | 1.74 GB |
+| Resident before the first preview (private) | **2.6 MB** | 85 MB | 69 MB + 84 MB PowerToys runner |
+| Resident after the main set (private) | **3.5 MB** | 283 MB | 2.82 GB + runner |
+| Same 126 files, all three real previews: median time / RAM | **39 ms / 10 MB** | 317 ms / 527 MB | 230 ms / 1.74 GB |
+
+- Medians are over the files each app really previewed, less the 8 audio and video files. A playing
+  clip only settles when it ends (8 to 9 s), so its time is playback, not loading.
+- qlite was the fastest of the three on 124 of the 126 files all three previewed. The two others:
+  `photo.heic` (Peek 144 ms, qlite 163 ms) and `skia-example_3_10bit.avif` (Peek 128 ms, qlite and
+  QuickLook 216 ms). qlite used the least memory on all of them but `dl-3B_HEIC_SDR.heic` (1.46 GB,
+  QuickLook 1.30 GB).
+- Against the 2026-12-06 run of qlite with the same script and settings (41.5 ms, 9.1 MB on 127 files),
+  the AppContainer costs no time and about 1 MB. The tar slowdown in the 0.2.1 run below is gone:
+  `src.tar.bz2` 68 ms (0.2.1: 530 ms), `src.tar.xz` 38 ms.
+- Peek's own process grew to 3.4 GB during the main set, and PowerToys stays running between sets, so
+  its memory per file partly carries what it held from earlier previews.
+- **CPU isn't reported for this run.** For QuickLook and Peek the script counted their resident
+  process's CPU since it started (3.5 to 7 s on every file, rising through the run) instead of per
+  preview. qlite's Viewer starts with each preview, so its median of 16 ms is right and matches earlier
+  runs. The raw column is in the data.
+- Not real previews ([bench/2026-12-15-v030/cards.txt](bench/2026-12-15-v030/cards.txt) has what each shot showed):
+  - **qlite (14):** file cards for `dl-bricks.heif` (VVC-coded; the message wrongly asks to install
+    the HEIF extensions), `dl-deep-data.xlsx` (the sample is truncated; qlite says so), `random-disk.img`,
+    `Thumbs.db`, `blob.unknownext` and 5 audio/video files Windows can't play in a desktop program
+    (flv, ogv, aiff, ogg, opus); source text for the 3 HTML pages and `readme-large.md`.
+  - **QuickLook (20):** blank for `dl-bricks.heif` and `deck.odp`; errors for `dl-deep-data.xlsx`,
+    `dl-drawing.docx`, `dl-o_kurs.doc` and `server.log.gz`; still loading `src.tar.bz2`; name/size or
+    info cards for epub, sqlite, db, img, iso, apk, msi, exe and dll; raw bytes for `blob.unknownext`,
+    `test.p7b`, `Thumbs.db` and the torrent.
+  - **Peek (38):** a name/size card for 37 files, among them all 3 `.msg` mails, the 100 MB+ csv/tsv
+    and the 20 MB+ logs, fonts it doesn't know, exe/dll/msi, certificates, tar.bz2/xz, epub, iso and img;
+    a blank page for `deck.odp`. Its fastest times are these cards.
+
+Every file, per app: [A](bench/2026-12-15-v030/A/summary.md) (main set),
+[B](bench/2026-12-15-v030/B/summary.md) (newer formats), [C](bench/2026-12-15-v030/C/summary.md)
+(newer types). Every run: `runs.csv` in the same folders; resident memory: `idle.csv`.
+
+## qlite 0.2.1 and the 0.2.2 beta (2026-12-15)
+
+A qlite-only run on the same PC: all 174 files of the benchmark set (117 main, 30 newer formats of
+2026-12-06, 27 newer types of 2026-12-09; listed with their SHA-256 in
+[bench/corpus/manifest.csv](bench/corpus/manifest.csv)), 1 warm-up and 3 measured previews each. The
+0.2.1 release and the 0.2.2-beta.142 build ran back to back on every file, alternating which went
+first. In the beta every preview ran in a Windows AppContainer (its debug log said so for all 174).
+
+| | qlite 0.2.1 | qlite 0.2.2-beta.142 | qlite 0.1.8 (2026-12-09) |
+|---|---:|---:|---:|
+| Median time, 165 files that aren't audio or video | **42 ms** | 44 ms | 39 ms |
+| Median peak RAM, same files (private) | **6.0 MB** | 6.2 MB | 8.6 MB |
+| Median CPU per preview | 16 ms | 16 ms | 16 ms |
+| Helper resident before → after (private) | 2.5 → 3.2 MB | 2.7 → 3.4 MB | 2.3 → 2.9 MB |
+
+- The method differs from the 0.1.8 run in two ways: each build's Helper was started afresh for every
+  file, and both builds ran with debug logging on (to confirm the container). A fresh Helper means no
+  Viewer kept from the file before, which explains most of the lower peak RAM, and the first decode in
+  a new process (HEIC, WebP) costs more time. So the 0.1.8 column is a guide, not a like-for-like result.
+- 0.2.1 and the beta, measured the same way, are level: the beta was faster on 80 of 174 files, with a
+  median per-file difference of +0.3 ms and +0.1 MB.
+- Slower on the beta in every run: `photo-large.bmp` (91 → 117 ms) and `dl-bricks.heif` (about 195 →
+  258 ms, +3 MB).
+- Slower in both 0.2.1 and the beta than in 0.1.8, by far more than the method explains: compressed tar
+  archives. `src.tar.bz2` 71 → 530 ms, `src.tar.xz` 40 → 137 ms, `src.tar.gz` and `src.tar` 41 → 66-71 ms.
+  qlite now reads the whole archive before showing the folder tree; a fix is in progress.
+- The 45-megapixel HEIC took 958 ms and 1.44 GB (0.1.8: 650 ms, same memory).
+- This run wasn't checked by screenshot for file cards, so the five audio formats Windows can't play
+  (flv, ogv, aiff, ogg, opus) and the four playing clips are left out of the medians.
+
+Data: [bench/2026-12-15-beta-vs-stable](bench/2026-12-15-beta-vs-stable/).
 
 ## What changed in 0.1.8
 
