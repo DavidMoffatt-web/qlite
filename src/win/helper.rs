@@ -27,6 +27,7 @@ use qlite::file_dialog::{address, item_in_any, Address};
 use qlite::debug::{Event as DebugEvent, KeyFocus};
 use qlite::documents::theme::Choice;
 use qlite::handover::SHOW_PATH;
+use qlite::launch::{self, Kind, Launch, Plan, Reason, Security};
 use qlite::handover::{ViewerExit, HELPER_WINDOW_CLASS, PREVIEW_KEY_CHANGED, RAISE_IF_SHOWING, THEME, VIEW, VIEWER_MUTEX};
 use qlite::helper::intake::{self, Request};
 use qlite::helper::runtime::{Apply, Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
@@ -94,25 +95,26 @@ fn reload_settings() {
 
 /// `[security] sandbox`, as last read: Viewers are then started at low integrity.
 static SANDBOX: AtomicBool = AtomicBool::new(false);
-/// `[security] container` (with the sandbox on), as last read: Viewers for the types that
-/// allow it are started in an AppContainer (`container`).
+/// `[security] container`, as last read: Viewers are then started in an AppContainer
+/// (`container`), with the sandbox on.
 static CONTAINER: AtomicBool = AtomicBool::new(false);
 
 fn set_sandbox(on: bool, container: bool) {
     SANDBOX.store(on, Ordering::Relaxed);
-    let container = on && container;
     CONTAINER.store(container, Ordering::Relaxed);
     super::container::reset();
-    if container {
+    if on && container {
         super::container::prepare();
     }
 }
 
-/// Whether `path` should be shown by a Viewer in the AppContainer.
-fn wants_container(path: &Path) -> bool {
-    CONTAINER.load(Ordering::Relaxed)
-        && super::container::usable()
-        && qlite::documents::file_access::container_ready(path)
+/// The kind of Viewer to start next, and why.
+fn launch_plan() -> Plan {
+    launch::plan(Security {
+        sandbox: SANDBOX.load(Ordering::Relaxed),
+        container: CONTAINER.load(Ordering::Relaxed),
+        container_works: super::container::usable(),
+    })
 }
 
 /// When the last "Look up on VirusTotal" was accepted, in ms of [`Instant`] time since the
@@ -252,7 +254,6 @@ pub fn run() {
             rx,
             inbox_event: HANDLE(inbox_event as *mut _),
             ready_event: win_instance::ready_event(),
-            contained: None,
             viewer: None,
         };
         let mut runtime = Runtime::new(ports);
@@ -460,18 +461,96 @@ struct Win32 {
     rx: mpsc::Receiver<Event>,
     inbox_event: HANDLE,
     ready_event: Option<HANDLE>,
-    /// The Viewer last started or handed a file: its process id and a handle to wait on.
-    viewer: Option<(u32, HANDLE)>,
-    /// The last Viewer started in the AppContainer, by process id.
-    contained: Option<u32>,
+    /// The Viewer last started or handed a file.
+    viewer: Option<Watched>,
+}
+
+/// A Viewer the Helper watches: its process id, a handle to wait on, and the kind it runs as
+/// (as started, or looked up once for one the Helper didn't start).
+#[derive(Clone, Copy)]
+struct Watched {
+    pid: u32,
+    process: HANDLE,
+    kind: Kind,
 }
 
 impl Win32 {
     /// Watches this Viewer process from now on (and stops watching the previous one).
-    fn watch(&mut self, pid: u32, handle: HANDLE) {
-        if let Some((_, old)) = self.viewer.replace((pid, handle)) {
+    fn watch(&mut self, pid: u32, process: HANDLE, kind: Kind) {
+        if let Some(old) = self.viewer.replace(Watched { pid, process, kind }) {
             unsafe {
-                let _ = CloseHandle(old);
+                let _ = CloseHandle(old.process);
+            }
+        }
+    }
+
+    /// The kind the Viewer `pid` runs as: as recorded when it is the one watched, else looked
+    /// up (a few microseconds).
+    fn kind_of(&self, pid: u32) -> Kind {
+        match self.viewer {
+            Some(w) if w.pid == pid => w.kind,
+            _ if super::container::is_contained(pid) => Kind::Contained,
+            _ => Kind::Low,
+        }
+    }
+
+    /// Starts a Viewer of `plan`'s kind for `path`: its process id and handle, or why not.
+    /// `texts` are the settings' text for a Viewer in the container ([`container_texts`]).
+    fn start_kind(
+        &self,
+        plan: Plan,
+        exe: &Path,
+        args: &[&std::ffi::OsStr],
+        base: &Launch,
+        texts: Option<&(String, Option<String>)>,
+        path: &Path,
+    ) -> Result<(u32, HANDLE), (Reason, String)> {
+        // Held from making the inheritable handles (the log's, and the container's) until the
+        // Viewer exists and they are closed.
+        let spawning = super::low_spawn::spawn_lock();
+        match plan.kind {
+            Kind::Plain => {
+                let mut cmd = Command::new(exe);
+                cmd.args(args);
+                if let Some(value) = base.encode() {
+                    cmd.env(launch::ENV, value);
+                }
+                let child = cmd.spawn().map_err(|e| (Reason::LowStartFailed, e.to_string()))?;
+                drop(spawning);
+                // Keep only the process handle (std already closed the thread handle).
+                Ok((child.id(), HANDLE(child.into_raw_handle())))
+            }
+            Kind::Low | Kind::Contained => {
+                // A sandboxed Viewer can't open the debug log itself: it is given a handle
+                // that may only append.
+                let log = debug::for_viewer();
+                let mut launch = Launch { log: log.map(|h| h.0 as usize), ..base.clone() };
+                let started = if plan.kind == Kind::Contained {
+                    // The settings' text: the Viewer can't open the files.
+                    match texts {
+                        Some((user, admin)) => {
+                            launch.settings_text = Some(user.clone());
+                            launch.admin_text = admin.clone();
+                            super::container::start(exe, args, launch, path, log, self.ready_event)
+                        }
+                        None => Err((Reason::SettingsNotPassed, "settings file unreadable".to_string())),
+                    }
+                } else {
+                    match launch.encode() {
+                        Some(value) => {
+                            super::low_spawn::start(exe, args, &[(launch::ENV, value.as_os_str())], None, log, false)
+                                .map_err(|e| (Reason::LowStartFailed, e))
+                        }
+                        None => Err((Reason::LowStartFailed, "launch value too long".to_string())),
+                    }
+                };
+                if let Some(handle) = log {
+                    unsafe {
+                        let _ = CloseHandle(handle);
+                    }
+                }
+                drop(spawning);
+                started.map(|child| (child.pid, child.process))
             }
         }
     }
@@ -482,25 +561,26 @@ impl Win32 {
     fn watch_window(&mut self, hwnd: HWND) {
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid == 0 || self.viewer.is_some_and(|(p, _)| p == pid) {
+        if pid == 0 || self.viewer.is_some_and(|w| w.pid == pid) {
             return;
         }
         let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
         if let Ok(h) = unsafe { OpenProcess(access, false, pid) } {
-            self.watch(pid, h);
+            let kind = if super::container::is_contained_process(h) { Kind::Contained } else { Kind::Low };
+            self.watch(pid, h, kind);
         }
     }
 
     /// The watched Viewer ended: its exit code, and stop watching it.
     fn viewer_exited(&mut self) -> Option<u32> {
-        let (pid, h) = self.viewer.take()?;
+        let Watched { pid, process: h, kind } = self.viewer.take()?;
         let mut code = 0u32;
         let read = unsafe { GetExitCodeProcess(h, &mut code) }.is_ok();
         unsafe {
             let _ = CloseHandle(h);
         }
         let code = read.then_some(code);
-        if let Some(c) = code.filter(|_| self.contained == Some(pid)) {
+        if let Some(c) = code.filter(|_| kind == Kind::Contained) {
             if super::container::note_exit(c) {
                 let error = format!("{c:#x}");
                 debug::emit(|| DebugEvent::ContainerError { step: "exit", error: &error });
@@ -528,8 +608,8 @@ impl Inbox for Win32 {
             // Inbox first, so keys are never starved by a Viewer signal.
             let mut handles = [self.inbox_event; 3];
             let mut n = 1;
-            let viewer_at = self.viewer.map(|(_, h)| {
-                handles[n] = h;
+            let viewer_at = self.viewer.map(|w| {
+                handles[n] = w.process;
                 n += 1;
                 n - 1
             });
@@ -563,9 +643,9 @@ impl Inbox for Win32 {
             // WAIT_FAILED: only a bad handle can cause it. Drop the Viewer's (as gone), then
             // the ready event, rather than spin; with only the inbox left, stop.
             debug::emit(|| DebugEvent::WaitFailed { result: r.0 });
-            if let Some((_, h)) = self.viewer.take() {
+            if let Some(w) = self.viewer.take() {
                 unsafe {
-                    let _ = CloseHandle(h);
+                    let _ = CloseHandle(w.process);
                 }
                 return Wake::ViewerExited(None);
             }
@@ -600,21 +680,15 @@ impl Shell for Win32 {
 }
 
 /// The text of the user's settings file and of the administrator's (if any), for a Viewer in
-/// the AppContainer. None if the user's can't be read, or either is too long for one
-/// environment variable: that Viewer then starts at low integrity and reads them itself.
-fn container_texts(user: Option<&Path>) -> Option<(std::ffi::OsString, Option<std::ffi::OsString>)> {
-    // Windows' limit for one variable is 32,767 characters.
-    const MAX: usize = 30_000;
+/// the AppContainer. None if the user's can't be read: that Viewer then starts at low
+/// integrity and reads them itself.
+fn container_texts(user: Option<&Path>) -> Option<(String, Option<String>)> {
     let user = match user {
         Some(p) => std::fs::read_to_string(p).ok()?,
         None => String::new(),
     };
-    let admin = super::trust::admin_settings();
-    let fits = |t: &str| t.encode_utf16().count() <= MAX && !t.contains('\0');
-    if !fits(&user) || admin.as_deref().is_some_and(|a| !fits(a)) {
-        return None;
-    }
-    Some((user.into(), admin.map(Into::into)))
+    // Whether both fit in the Viewer's one launch value is checked when it is made.
+    Some((user, super::trust::admin_settings()))
 }
 
 /// Ends the Viewer behind a Preview window that has stopped answering. Its exit code is not
@@ -642,18 +716,21 @@ impl ViewerProcess for Win32 {
             Some(hwnd) => {
                 let mut pid = 0u32;
                 unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-                // A Viewer in the AppContainer shows only what may go there, and every other
-                // file goes to one at low integrity: on a mismatch, a fresh Viewer of the
-                // right kind takes the file. Only with the setting on, where both kinds occur.
-                if CONTAINER.load(Ordering::Relaxed) {
-                    if super::container::is_contained_window(hwnd) != wants_container(path) {
-                        let shown = path.display();
-                        debug::emit(|| DebugEvent::ContainerError { step: "handover_kind", error: &shown });
-                        win_instance::close(hwnd);
-                        super::container::dismiss_asks(pid);
-                        return Delivery::NoViewer;
-                    }
-                    if !super::container::give_file(hwnd, path) {
+                // A Viewer takes the file only if it is of the kind the plan would start now
+                // (say the container was turned on or off since): else a fresh Viewer of the
+                // right kind takes it.
+                let running = self.kind_of(pid);
+                let wanted = launch_plan();
+                if !launch::fits(running, wanted.kind) {
+                    let why = format!("{} Viewer, {} wanted ({}): {}", running.name(), wanted.kind.name(), wanted.reason.name(), path.display());
+                    debug::emit(|| DebugEvent::ContainerError { step: "handover_kind", error: &why });
+                    win_instance::close(hwnd);
+                    super::container::dismiss_asks(pid);
+                    return Delivery::NoViewer;
+                }
+                // One in the AppContainer can't open the file by name: it is given a handle first.
+                if running == Kind::Contained {
+                    if !super::container::give_file_to(pid, hwnd, path) {
                         let shown = path.display();
                         debug::emit(|| DebugEvent::ContainerError { step: "give_file", error: &shown });
                         // The file can't be opened here either: a fresh Viewer says why.
@@ -703,96 +780,46 @@ impl ViewerProcess for Win32 {
 
     fn start(&mut self, path: &Path, failed: bool) {
         let Ok(exe) = std::env::current_exe() else { return };
-        if SANDBOX.load(Ordering::Relaxed) {
-            // Sandboxed: at low integrity from the start (`low_spawn`). Should that fail, the
-            // Viewer is started as below and lowers itself.
-            let line = qlite::cli::viewer_args(path, failed, debug::on());
-            let args: Vec<&std::ffi::OsStr> = line.iter().map(|a| a.as_os_str()).collect();
-            let settings = qlite::settings::default_path();
-            let mut env: Vec<(&str, &std::ffi::OsStr)> =
-                settings.iter().map(|s| (qlite::settings::SETTINGS_ENV, s.as_os_str())).collect();
-            let started = Instant::now();
-            // The settings' text, for a Viewer in the AppContainer, which can't open them (read
-            // before the spawn lock is taken).
-            let texts = if wants_container(path) { container_texts(settings.as_deref()) } else { None };
-            // Held from making the inheritable handles (the log's, and the container's) until
-            // the Viewer exists and they are closed.
-            let spawning = super::low_spawn::spawn_lock();
-            // It can't open the debug log itself: it is given a handle that may only append.
-            let log = debug::for_viewer();
-            if let Some((_, (name, value))) = &log {
-                env.push((name, value.as_ref()));
-            }
-            let log_handle = log.as_ref().map(|(h, _)| *h);
-            let in_container = texts.as_ref().and_then(|(user, admin)| {
-                let mut env = env.clone();
-                env.push((qlite::settings::SETTINGS_TEXT_ENV, user.as_os_str()));
-                if let Some(admin) = admin {
-                    env.push((qlite::settings::ADMIN_TEXT_ENV, admin.as_os_str()));
-                }
-                super::container::start(&exe, &args, &env, path, log_handle, self.ready_event)
-            });
-            let contained = matches!(in_container, Some(Ok(_)));
-            if let Some(Err(e)) = &in_container {
-                debug::emit(|| DebugEvent::ContainerError { step: "start", error: e });
-            }
-            let spawned = match in_container {
-                Some(Ok(child)) => Ok(child),
-                _ => super::low_spawn::start(&exe, &args, &env, None, log_handle, false),
-            };
-            if let Some((handle, _)) = log {
-                unsafe {
-                    let _ = CloseHandle(handle);
-                }
-            }
-            drop(spawning);
-            match spawned {
-                Ok(child) => {
-                    let pid = child.pid;
+        let line = qlite::cli::viewer_args(path, failed, debug::on());
+        let args: Vec<&std::ffi::OsStr> = line.iter().map(|a| a.as_os_str()).collect();
+        let base = Launch { settings_path: qlite::settings::default_path(), ..Launch::default() };
+        let started = Instant::now();
+        let mut plan = Some(launch_plan());
+        // Read before the spawn lock is taken (a roaming profile can be slow).
+        let texts = plan.filter(|p| p.kind == Kind::Contained).and_then(|_| container_texts(base.settings_path.as_deref()));
+        while let Some(p) = plan {
+            match self.start_kind(p, &exe, &args, &base, texts.as_ref(), path) {
+                Ok((pid, process)) => {
                     debug::emit(|| DebugEvent::ViewerSpawn {
                         viewer_pid: pid,
                         file: path,
                         failed,
                         spawn_ms: started.elapsed().as_secs_f64() * 1000.0,
-                        container: contained,
+                        kind: p.kind.name(),
+                        reason: p.reason.name(),
                     });
-                    super::copy_out::note_shown(pid, path);
-                    if contained {
+                    if p.kind == Kind::Contained {
                         super::container::note_started();
                     }
-                    self.contained = contained.then_some(pid);
-                    self.watch(pid, child.process);
+                    super::copy_out::note_shown(pid, path);
+                    self.watch(pid, process, p.kind);
                     return;
                 }
-                Err(e) => debug::emit(|| DebugEvent::ViewerSpawnError { error: &e }),
+                Err((why, error)) => {
+                    let error = format!("{}: {error}", why.name());
+                    match p.kind {
+                        Kind::Contained => debug::emit(|| DebugEvent::ContainerError { step: "start", error: &error }),
+                        _ => debug::emit(|| DebugEvent::ViewerSpawnError { error: &error }),
+                    }
+                    // Bug A: a container that can't start a Viewer won't start the next one
+                    // either, so later previews plan low integrity (and hand-overs fit) until
+                    // the settings are read again.
+                    if why.gives_up_container() {
+                        super::container::give_up();
+                    }
+                    plan = p.fallback(why);
+                }
             }
-        }
-        let mut cmd = Command::new(exe);
-        cmd.args(qlite::cli::viewer_args(path, failed, debug::on()));
-        if let Some(settings) = qlite::settings::default_path() {
-            cmd.env(qlite::settings::SETTINGS_ENV, settings);
-        }
-        let started = Instant::now();
-        let spawned = {
-            let _spawning = super::low_spawn::spawn_lock();
-            cmd.spawn()
-        };
-        match spawned {
-            Ok(child) => {
-                let pid = child.id();
-                debug::emit(|| DebugEvent::ViewerSpawn {
-                    viewer_pid: pid,
-                    file: path,
-                    failed,
-                    spawn_ms: started.elapsed().as_secs_f64() * 1000.0,
-                    container: false,
-                });
-                self.contained = None;
-                super::copy_out::note_shown(pid, path);
-                // Keep only the process handle (std already closed the thread handle).
-                self.watch(pid, HANDLE(child.into_raw_handle()));
-            }
-            Err(e) => debug::emit(|| DebugEvent::ViewerSpawnError { error: &e }),
         }
     }
 
@@ -814,7 +841,7 @@ impl ViewerProcess for Win32 {
     }
 
     fn forget(&mut self) {
-        if let Some((_, h)) = self.viewer.take() {
+        if let Some(Watched { process: h, .. }) = self.viewer.take() {
             unsafe {
                 let _ = CloseHandle(h);
             }
@@ -848,8 +875,9 @@ impl Tray for Win32 {
             if qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>()) {
                 cmd.arg("--debug");
             }
-            if let Some(settings) = qlite::settings::default_path() {
-                cmd.env(qlite::settings::SETTINGS_ENV, settings);
+            let given = Launch { settings_path: qlite::settings::default_path(), ..Launch::default() };
+            if let Some(value) = given.encode() {
+                cmd.env(launch::ENV, value);
             }
             // The tray menu made this process the foreground one; let the window take over.
             unsafe {

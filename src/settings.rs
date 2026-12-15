@@ -757,24 +757,20 @@ pub fn known_keys() -> Vec<(&'static str, &'static str)> {
 /// from a USB stick), else `%APPDATA%\qlite\settings.toml` (roaming, so it follows the user
 /// between Shared hosts).
 ///
-/// Worked out once per process. The Helper passes its answer to the Viewers it starts in
-/// [`SETTINGS_ENV`], so a Viewer doesn't look in the exe's folder again: on a Shared host
+/// Worked out once per process. The Helper passes its answer to the processes it starts
+/// (`launch::Launch::settings_path`), so a Viewer doesn't look in the exe's folder again: on a Shared host
 /// that folder is often a network share, and every Preview would pay the round trip.
 pub fn default_path() -> Option<PathBuf> {
     static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     PATH.get_or_init(|| {
-        if let Some(p) = std::env::var_os(SETTINGS_ENV).filter(|p| !p.is_empty()) {
-            return Some(PathBuf::from(p));
+        if let Some(p) = &crate::launch::given().settings_path {
+            return Some(p.clone());
         }
         let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
         choose_path(exe_dir.as_deref(), std::env::var_os("APPDATA").map(PathBuf::from).as_deref())
     })
     .clone()
 }
-
-/// The environment variable the Helper sets on the Viewers it starts: the settings file's
-/// path, as [`default_path`] found it.
-pub const SETTINGS_ENV: &str = "QLITE_SETTINGS";
 
 /// [`default_path`], given qlite.exe's folder and `%APPDATA%`.
 pub fn choose_path(exe_dir: Option<&Path>, appdata: Option<&Path>) -> Option<PathBuf> {
@@ -1037,15 +1033,10 @@ pub fn load(path: Option<&Path>, admin: Option<&str>) -> Loaded {
 }
 
 /// [`load`] from the files' text, read by someone else: a Viewer in an AppContainer can open
-/// neither file, so the Helper passes their text ([`SETTINGS_TEXT_ENV`], [`ADMIN_TEXT_ENV`]).
+/// neither file, so the Helper passes their text (`launch::Launch::settings_text`, `admin_text`).
 pub fn load_text(user: &str, admin: Option<&str>) -> Loaded {
     with_admin(Settings::parse(user), admin)
 }
-
-/// The settings file's text, for a Viewer that can't open it (see [`load_text`]).
-pub const SETTINGS_TEXT_ENV: &str = "QLITE_SETTINGS_TEXT";
-/// The administrator's settings file's text, when there is one (see [`load_text`]).
-pub const ADMIN_TEXT_ENV: &str = "QLITE_ADMIN_TEXT";
 
 fn with_admin(mut loaded: Loaded, admin: Option<&str>) -> Loaded {
     if let Some(text) = admin {

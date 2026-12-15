@@ -90,15 +90,11 @@ pub fn init(role: &'static str, on: bool) {
     });
 }
 
-/// The variable that tells a Viewer the Helper started at low integrity which handle it was
-/// given for the log.
-const HANDLE_ENV: &str = "QLITE_DEBUG_LOG";
-
 /// For a Viewer the Helper is about to start at low integrity, in debug mode: an inheritable
-/// copy of the log's handle that may only add to the end, and the variable that names it. The
-/// caller closes the handle once the Viewer is started. Done per start (microseconds), so the
-/// Helper holds no inheritable handle any other program it starts could pick up.
-pub fn for_viewer() -> Option<(HANDLE, (&'static str, String))> {
+/// copy of the log's handle that may only add to the end (`launch::Launch::log`). The caller
+/// closes it once the Viewer is started. Done per start (microseconds), so the Helper holds no
+/// inheritable handle any other program it starts could pick up.
+pub fn for_viewer() -> Option<HANDLE> {
     if !on() {
         return None;
     }
@@ -110,15 +106,13 @@ pub fn for_viewer() -> Option<(HANDLE, (&'static str, String))> {
         let access = FILE_APPEND_DATA.0 | SYNCHRONIZE.0;
         DuplicateHandle(me, HANDLE(file.as_raw_handle()), me, &mut copy, access, true, DUPLICATE_HANDLE_OPTIONS(0)).ok()?;
     }
-    Some((copy, (HANDLE_ENV, (copy.0 as usize).to_string())))
+    Some(copy)
 }
 
 /// The log handle the Helper gave this Viewer, if any (see [`for_viewer`]). Only a file on a
-/// disk is taken; the variable is cleared so no process this one starts sees it.
+/// disk is taken.
 fn given_handle() -> Option<File> {
-    let value = std::env::var(HANDLE_ENV).ok()?;
-    std::env::remove_var(HANDLE_ENV);
-    let raw = value.parse::<usize>().ok().filter(|&h| h != 0)?;
+    let raw = qlite::launch::take_handle(qlite::launch::Handle::Log)?;
     let handle = HANDLE(raw as *mut _);
     if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
         return None;

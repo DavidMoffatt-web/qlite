@@ -54,6 +54,9 @@ use qlite::debug::Event;
 
 pub fn run(role: Role) {
     let _ = T0.set(Instant::now());
+    // What the Helper handed this process, read (and its variable cleared) before anything
+    // here starts another process.
+    qlite::launch::given();
     // DLLs loaded at run time by bare name come from System32 only, never from the exe's or
     // the current folder (DLL planting). pdfium.dll is loaded by its full path, so it is
     // unaffected.
@@ -198,9 +201,10 @@ pub fn trace(msg: &str) {
 /// values reach Previews with nothing passed to them. Without %APPDATA% (very unusual) the
 /// defaults apply and nothing is written.
 pub fn load_settings() -> qlite::settings::Loaded {
-    let loaded = match container::active().then(|| std::env::var(qlite::settings::SETTINGS_TEXT_ENV).ok()).flatten() {
+    let given = qlite::launch::given();
+    let loaded = match given.settings_text.as_deref().filter(|_| container::active()) {
         // A Viewer in an AppContainer can open neither file: the Helper passed their text.
-        Some(text) => qlite::settings::load_text(&text, std::env::var(qlite::settings::ADMIN_TEXT_ENV).ok().as_deref()),
+        Some(text) => qlite::settings::load_text(text, given.admin_text.as_deref()),
         None => qlite::settings::load(qlite::settings::default_path().as_deref(), trust::admin_settings().as_deref()),
     };
     if let Ok(mut locked) = LOCKED.lock() {

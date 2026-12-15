@@ -9,8 +9,7 @@
 //! given ([`viewer_init`]).
 //!
 //! Anything else a reader needs (files beside it, its folder, linked pictures) it asks the
-//! Helper's broker for. Types left out by `file_access::container_ready` open in a Viewer at
-//! low integrity as before.
+//! Helper's broker for. Which kind of Viewer to start is `qlite::launch::plan`'s choice.
 //! The settings arrive as text, and the ready event as an inherited handle, since the
 //! container can't open the user's settings file or the Helper's named event either.
 
@@ -70,14 +69,12 @@ use windows::{
     },
 };
 
+use qlite::launch::{Handle, Launch, Reason};
+
 use super::low_spawn::Started;
 
 /// The AppContainer's name: one per user, made the first time it is needed.
 const PROFILE: PCWSTR = w!("qlite.preview");
-/// Environment variables a Viewer started here gets: the value of the inherited handle to
-/// its file, and to the Helper's ready event.
-const FILE_ENV: &str = "QLITE_FILE_HANDLE";
-const READY_ENV: &str = "QLITE_READY_HANDLE";
 /// Read and execute, for the exe and the DLLs beside it.
 const READ_EXECUTE: u32 = 0x0012_00A9;
 
@@ -91,6 +88,12 @@ static BROKEN: AtomicBool = AtomicBool::new(false);
 /// Whether previews should still try the container.
 pub fn usable() -> bool {
     !BROKEN.load(Ordering::Relaxed)
+}
+
+/// A Viewer couldn't be started in the container: later previews open at low integrity, until
+/// the settings are read again.
+pub fn give_up() {
+    BROKEN.store(true, Ordering::Relaxed);
 }
 
 /// The settings were read again: try the container afresh.
@@ -253,45 +256,54 @@ fn with_temp<'a>(env: &[(&'a str, &'a std::ffi::OsStr)], temp: &'a Option<PathBu
     env
 }
 
-/// Starts `exe args` in the container to show `path`, with the text of the settings (`env`
-/// already holds them), the debug log handle `log`, and the Helper's `ready` event. None when
-/// `path` can't be opened here (gone, no access) or the container can't be made: the caller
-/// starts a Viewer at low integrity instead.
+/// Starts `exe args` in the container to show `path`, with `launch` (which already holds the
+/// settings' text and the log handle; the file and ready handles are added here) and the
+/// Helper's `ready` event. On failure, why, for the caller's fallback to low integrity:
+/// [`Reason::SettingsNotPassed`], or [`Reason::ContainerStartFailed`] when the container can't
+/// be made or the process not started.
+/// A `path` that can't be opened here (gone, no access) still gets a Viewer in the container,
+/// with no file: it says why, and a file that appears meanwhile is never read by a Viewer
+/// outside it (one at low integrity could open no more than the Helper anyway).
 pub fn start(
     exe: &Path,
     args: &[&std::ffi::OsStr],
-    env: &[(&str, &std::ffi::OsStr)],
+    mut launch: Launch,
     path: &Path,
     log: Option<HANDLE>,
     ready: Option<HANDLE>,
-) -> Option<Result<Started, String>> {
-    let sid = sid()?;
-    let file = open_shared(path).ok()?;
-    note_given(path);
-    let file = HANDLE(file.into_raw_handle());
+) -> Result<Started, (Reason, String)> {
+    let sid = sid().ok_or((Reason::ContainerStartFailed, "no AppContainer profile".to_string()))?;
+    let file = open_shared(path).ok().map(|f| HANDLE(f.into_raw_handle()));
     let ready = ready.and_then(inheritable_copy);
-    unsafe {
-        let _ = SetHandleInformation(file, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT);
-    }
-    let file_value = (file.0 as usize).to_string();
-    let ready_value = ready.map(|h| (h.0 as usize).to_string());
-    let temp = temp_folder();
-    let mut env = with_temp(env, &temp);
-    env.push((FILE_ENV, std::ffi::OsStr::new(&file_value)));
-    if let Some(v) = &ready_value {
-        env.push((READY_ENV, std::ffi::OsStr::new(v)));
-    }
-    let mut inherit = vec![file];
-    inherit.extend(log);
-    inherit.extend(ready);
-    let started = super::low_spawn::start_in_container(sid, exe, args, &env, None, &inherit);
-    unsafe {
-        let _ = CloseHandle(file);
+    launch.file = file.map(|h| h.0 as usize);
+    launch.ready = ready.map(|h| h.0 as usize);
+    let close = || unsafe {
+        if let Some(f) = file {
+            let _ = CloseHandle(f);
+        }
         if let Some(r) = ready {
             let _ = CloseHandle(r);
         }
+    };
+    let Some(value) = launch.encode() else {
+        close();
+        return Err((Reason::SettingsNotPassed, format!("{} UTF-16 units at most", qlite::launch::MAX_LEN)));
+    };
+    if let Some(f) = file {
+        unsafe {
+            let _ = SetHandleInformation(f, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT);
+        }
+        note_given(path);
     }
-    Some(started)
+    let temp = temp_folder();
+    let mut env = with_temp(&[], &temp);
+    env.push((qlite::launch::ENV, value.as_os_str()));
+    let mut inherit: Vec<HANDLE> = file.into_iter().collect();
+    inherit.extend(log);
+    inherit.extend(ready);
+    let started = super::low_spawn::start_in_container(sid, exe, args, &env, None, &inherit);
+    close();
+    started.map_err(|e| (Reason::ContainerStartFailed, e))
 }
 
 /// Starts a photo decoder in the container on the pipe ends `std`, for a Viewer there. It gets
@@ -339,13 +351,6 @@ unsafe fn token_is_container(process: HANDLE) -> bool {
     r.is_ok() && v != 0
 }
 
-/// Whether the Viewer behind `hwnd` runs in an AppContainer.
-pub fn is_contained_window(hwnd: HWND) -> bool {
-    let mut pid = 0u32;
-    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-    pid != 0 && pid != std::process::id() && is_contained(pid)
-}
-
 /// Before a path message to the Viewer behind `hwnd`: if it runs in an AppContainer, opens
 /// `path` (or, in such a Viewer, takes it from the handles given) and copies the handle into
 /// it. False only when it is in a container and the file couldn't be given; the path message
@@ -361,6 +366,17 @@ pub fn give_file(hwnd: HWND, path: &Path) -> bool {
             return true;
         };
         let given = if token_is_container(process) { give_to(process, hwnd, path) } else { true };
+        let _ = CloseHandle(process);
+        given
+    }
+}
+
+/// [`give_file`] for a Viewer `pid` already known to run in the container (the Helper records
+/// the kind of each Viewer it starts). False when the file couldn't be given.
+pub fn give_file_to(pid: u32, hwnd: HWND, path: &Path) -> bool {
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_DUP_HANDLE, false, pid) else { return false };
+        let given = give_to(process, hwnd, path);
         let _ = CloseHandle(process);
         given
     }
@@ -715,16 +731,23 @@ pub fn active() -> bool {
 }
 
 /// At the start of a Viewer: if the Helper started it in an AppContainer, takes the file it
-/// was given for `file` and installs the broker. Before anything reads a file or the settings.
+/// was given for `file` (none when the Helper couldn't open it: the Viewer then says why) and
+/// installs the broker. Before anything reads a file or the settings.
 pub fn viewer_init(file: &Path) {
-    let Some(handle) = take_env_handle(FILE_ENV) else { return };
-    if !unsafe { token_is_container(GetCurrentProcess()) } {
-        // Not in a container after all: open files by name as usual.
-        drop(unsafe { File::from_raw_handle(handle.0) });
+    let handle = given_handle(Handle::File);
+    // The Helper passes the settings' text only to a Viewer it starts in the container.
+    if handle.is_none() && qlite::launch::given().settings_text.is_none() {
         return;
     }
-    if unsafe { GetFileType(handle) } == FILE_TYPE_DISK {
-        keep(file.to_path_buf(), unsafe { File::from_raw_handle(handle.0) });
+    if !unsafe { token_is_container(GetCurrentProcess()) } {
+        // Not in a container after all: open files by name as usual.
+        if let Some(h) = handle {
+            drop(unsafe { File::from_raw_handle(h.0) });
+        }
+        return;
+    }
+    if let Some(h) = handle.filter(|h| unsafe { GetFileType(*h) } == FILE_TYPE_DISK) {
+        keep(file.to_path_buf(), unsafe { File::from_raw_handle(h.0) });
     }
     ACTIVE.store(true, Ordering::Relaxed);
     file_access::set_broker(Broker { open: open_given, list: list_folder, allow_servers });
@@ -732,16 +755,12 @@ pub fn viewer_init(file: &Path) {
 
 /// The ready event's handle the Helper gave this Viewer, if any.
 pub fn ready_handle() -> Option<HANDLE> {
-    take_env_handle(READY_ENV)
+    given_handle(Handle::Ready)
 }
 
-/// The handle named by the variable `name`, which is then cleared so no process this one
-/// starts sees it.
-fn take_env_handle(name: &str) -> Option<HANDLE> {
-    let value = std::env::var(name).ok()?;
-    std::env::remove_var(name);
-    let raw = value.parse::<usize>().ok().filter(|&h| h != 0 && h % 4 == 0)?;
-    Some(HANDLE(raw as *mut c_void))
+/// The handle the Helper gave this Viewer for `which`, once.
+fn given_handle(which: Handle) -> Option<HANDLE> {
+    qlite::launch::take_handle(which).map(|raw| HANDLE(raw as *mut c_void))
 }
 
 fn keep(path: PathBuf, file: File) {

@@ -156,7 +156,8 @@ pub enum Event<'a> {
     /// open) left as they were, `us` the time it took.
     FolderRestored { restored: u32, skipped: u32, us: u64 },
     /// `container`: started in the AppContainer (`[security] container`).
-    ViewerSpawn { viewer_pid: u32, file: &'a Path, failed: bool, spawn_ms: f64, container: bool },
+    /// `kind` and `reason` are `launch::Kind::name` and `launch::Reason::name`.
+    ViewerSpawn { viewer_pid: u32, file: &'a Path, failed: bool, spawn_ms: f64, kind: &'a str, reason: &'a str },
     ViewerSpawnError { error: &'a dyn Display },
     /// A step of starting Viewers in the AppContainer failed ("profile", "grant", "start",
     /// "exit": a Viewer there couldn't load, so later ones start at low integrity).
@@ -433,12 +434,14 @@ impl Event<'_> {
             Event::FolderRestored { restored, skipped, us } => {
                 w.int("restored", restored.into()).int("skipped", skipped.into()).int("us", us as i64);
             }
-            Event::ViewerSpawn { viewer_pid, file, failed, spawn_ms, container } => {
+            Event::ViewerSpawn { viewer_pid, file, failed, spawn_ms, kind, reason } => {
                 w.int("viewer_pid", viewer_pid.into())
                     .display("file", &file.display())
                     .bool("failed", failed)
                     .num("spawn_ms", spawn_ms)
-                    .bool("container", container);
+                    .bool("container", kind == "contained")
+                    .str("kind", kind)
+                    .str("reason", reason);
             }
             Event::ContainerError { step, error } => {
                 w.str("step", step).display("error", error);
