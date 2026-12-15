@@ -205,7 +205,7 @@ pub fn load_settings() -> qlite::settings::Loaded {
     let loaded = match given.settings_text.as_deref().filter(|_| container::active()) {
         // A Viewer in an AppContainer can open neither file: the Helper passed their text.
         Some(text) => qlite::settings::load_text(text, given.admin_text.as_deref()),
-        None => qlite::settings::load(qlite::settings::default_path().as_deref(), trust::admin_settings().as_deref()),
+        None => qlite::settings::load(qlite::settings::default_path().as_deref(), trust::admin_file().text()),
     };
     if let Ok(mut locked) = LOCKED.lock() {
         *locked = loaded.locked.clone();

@@ -689,7 +689,7 @@ fn container_texts(user: Option<&Path>) -> Option<(String, Option<String>)> {
         None => String::new(),
     };
     // Whether both fit in the Viewer's one launch value is checked when it is made.
-    Some((user, super::trust::admin_settings()))
+    Some((user, super::trust::admin_file().text().map(str::to_string)))
 }
 
 /// Ends the Viewer behind a Preview window that has stopped answering. Its exit code is not

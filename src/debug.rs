@@ -116,8 +116,12 @@ pub enum Event<'a> {
     /// still taken after waiting, and exits without becoming the Helper.
     RestartGaveUp,
     /// `%ProgramData%\qlite\settings.toml` is there but wasn't made by an administrator (or it
-    /// or its folder is a link), so it is ignored. Logged once per process.
+    /// or its folder is a link), so it is ignored. Logged once per process, and by the Helper
+    /// each time the file becomes ignored.
     AdminSettingsIgnored { reason: &'a str },
+    /// The Helper couldn't read the administrator's file this time and keeps following what it
+    /// last honoured.
+    AdminSettingsKept { reason: &'a str },
     /// A name in the administrator's `[admin] lock` that is no section qlite can lock.
     AdminLockUnknown { name: &'a str },
     /// The Helper saw the administrator's file change and read its settings again.
@@ -238,6 +242,7 @@ impl Event<'_> {
             Event::SelfRestartFailed { .. } => "self_restart_failed",
             Event::RestartGaveUp => "restart_gave_up",
             Event::AdminSettingsIgnored { .. } => "admin_settings_ignored",
+            Event::AdminSettingsKept { .. } => "admin_settings_kept",
             Event::AdminLockUnknown { .. } => "admin_lock_unknown",
             Event::AdminSettingsChanged => "admin_settings_changed",
             Event::AdminWatchFailed => "admin_watch_failed",
@@ -326,7 +331,7 @@ impl Event<'_> {
             Event::CopyMoveSkipped { reason } => {
                 w.str("reason", reason);
             }
-            Event::AdminSettingsIgnored { reason } => {
+            Event::AdminSettingsIgnored { reason } | Event::AdminSettingsKept { reason } => {
                 w.str("reason", reason);
             }
             Event::AdminLockUnknown { name } => {

@@ -1562,18 +1562,13 @@ pub fn run_admin() {
         }
         // The file as every user's qlite reads it; one an administrator doesn't own can't be
         // built on, since users ignore it.
-        let text = match super::trust::open_checked(&path, super::trust::How::Read, super::trust::Whose::Admin) {
-            Ok(mut file) => {
-                let mut text = String::new();
-                let _ = std::io::Read::read_to_string(&mut file, &mut text);
-                text
-            }
-            Err(super::trust::Refused::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(refused) if super::trust::admin_folder().1 != qlite::update::FolderState::Missing => {
-                message(HWND::default(), &not_owned(&path, refused.reason()));
+        let text = match super::trust::read_admin_file() {
+            qlite::settings::AdminFileState::Missing => String::new(),
+            qlite::settings::AdminFileState::Honoured(text) => text,
+            qlite::settings::AdminFileState::Ignored(why) => {
+                message(HWND::default(), &not_honoured(&path, &why));
                 return;
             }
-            Err(_) => String::new(),
         };
         let before = AdminFile::read(&text);
 
@@ -1624,13 +1619,8 @@ pub fn run_admin() {
     }
 }
 
-fn not_owned(path: &std::path::Path, why: &str) -> String {
-    format!(
-        "qlite ignores {} because {why}, so settings saved there would reach no one.\n\n\
-         In Explorer: right-click C:\\ProgramData\\qlite > Properties > Security > Advanced, change the owner to this computer's \
-         Administrators group and tick \"Replace owner on subcontainers and objects\". Or delete that folder and qlite makes a new one.",
-        path.display()
-    )
+fn not_honoured(path: &std::path::Path, why: &qlite::settings::Ignored) -> String {
+    format!("qlite ignores {} because {}, so settings saved there would reach no one.\n\n{}", path.display(), why.reason(), why.fix())
 }
 
 /// The tab each setting's section is on, by the controls that show it.

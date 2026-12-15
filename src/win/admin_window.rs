@@ -23,6 +23,7 @@ use std::{
 };
 
 use qlite::cli::AdminUpdate;
+use qlite::settings::AdminFileState;
 use qlite::update;
 use windows::{
     core::{w, PCWSTR},
@@ -50,7 +51,7 @@ const TITLE: &str = "qlite administrator";
 
 /// The client size, in 96-DPI pixels.
 const CLIENT_W: i32 = 560;
-const CLIENT_H: i32 = 640;
+const CLIENT_H: i32 = 680;
 
 const ID_GITHUB: i32 = 101;
 const ID_ZIP: i32 = 102;
@@ -65,6 +66,7 @@ const ID_TESTUPDATE: i32 = 112;
 const ID_TESTROLLBACK: i32 = 113;
 const ID_TESTUSERS: i32 = 114;
 const ID_TESTSAVE: i32 = 115;
+const ID_ADMINSTATUS: i32 = 116;
 /// The test copy's channels, in the list's order.
 const TEST_CHANNELS: [(update::Channel, &str); 2] = [(update::Channel::Beta, "Beta builds"), (update::Channel::Test, "Test builds (newest)")];
 const ID_EVERYONE: i32 = 107;
@@ -84,6 +86,8 @@ type Placed = (HWND, (i32, i32, i32, i32));
 thread_local! {
     static PLACED: RefCell<Vec<Placed>> = const { RefCell::new(Vec::new()) };
     static FONT: Cell<HFONT> = const { Cell::new(HFONT(std::ptr::null_mut())) };
+    /// What the settings-for-everyone line last said, so a change is told once in the log.
+    static ADMIN_STATUS: RefCell<String> = const { RefCell::new(String::new()) };
 }
 /// An update or rollback is running.
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -232,26 +236,27 @@ unsafe fn build(main: HWND, _hinst: HINSTANCE) {
         (214, 224, 332, 52),
     );
 
-    heading("Test builds for some users", 280);
-    add(main, w!("STATIC"), "", 0, WINDOW_EX_STYLE(0), ID_TESTSTATUS, (14, 302, 532, 36));
-    add(main, w!("STATIC"), "Get:", 0, WINDOW_EX_STYLE(0), -1, (14, 347, 34, 20));
-    let channel = add(main, w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_TESTCHANNEL, (50, 342, 172, 200));
+    add(main, w!("STATIC"), "", 0, WINDOW_EX_STYLE(0), ID_ADMINSTATUS, (14, 280, 532, 36));
+    heading("Test builds for some users", 320);
+    add(main, w!("STATIC"), "", 0, WINDOW_EX_STYLE(0), ID_TESTSTATUS, (14, 342, 532, 36));
+    add(main, w!("STATIC"), "Get:", 0, WINDOW_EX_STYLE(0), -1, (14, 387, 34, 20));
+    let channel = add(main, w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_TESTCHANNEL, (50, 382, 172, 200));
     for (_, name) in TEST_CHANNELS {
         let t = wide(name);
         SendMessageW(channel, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
     }
-    add(main, btn, "Install or update test copy", push, WINDOW_EX_STYLE(0), ID_TESTUPDATE, (232, 340, 180, 30));
-    add(main, btn, "Roll back test copy", push, WINDOW_EX_STYLE(0), ID_TESTROLLBACK, (420, 340, 126, 30));
-    add(main, w!("STATIC"), "Test users:", 0, WINDOW_EX_STYLE(0), -1, (14, 385, 80, 20));
-    add(main, w!("EDIT"), "", ES_AUTOHSCROLL as u32 | WS_TABSTOP.0, WS_EX_CLIENTEDGE, ID_TESTUSERS, (96, 381, 352, 24));
-    add(main, btn, "Save", push, WINDOW_EX_STYLE(0), ID_TESTSAVE, (456, 379, 90, 28));
+    add(main, btn, "Install or update test copy", push, WINDOW_EX_STYLE(0), ID_TESTUPDATE, (232, 380, 180, 30));
+    add(main, btn, "Roll back test copy", push, WINDOW_EX_STYLE(0), ID_TESTROLLBACK, (420, 380, 126, 30));
+    add(main, w!("STATIC"), "Test users:", 0, WINDOW_EX_STYLE(0), -1, (14, 425, 80, 20));
+    add(main, w!("EDIT"), "", ES_AUTOHSCROLL as u32 | WS_TABSTOP.0, WS_EX_CLIENTEDGE, ID_TESTUSERS, (96, 421, 352, 24));
+    add(main, btn, "Save", push, WINDOW_EX_STYLE(0), ID_TESTSAVE, (456, 419, 90, 28));
     note(
         "Names as Windows shows them (alice, or DOMAIN\\alice), separated by commas. Listed users move to the test copy within seconds once their previews close; take a name off to move them back.",
-        (96, 410, 450, 46),
+        (96, 450, 450, 46),
     );
 
     let log = (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL.0 | WS_TABSTOP.0;
-    add(main, w!("EDIT"), "", log, WS_EX_CLIENTEDGE, ID_LOG, (14, 462, 532, 124));
+    add(main, w!("EDIT"), "", log, WS_EX_CLIENTEDGE, ID_LOG, (14, 502, 532, 124));
     add(main, btn, "Close", push, WINDOW_EX_STYLE(0), ID_CLOSE, (CLIENT_W - 104, CLIENT_H - 44, 90, 30));
 }
 
@@ -359,12 +364,30 @@ fn open_settings(main: HWND) {
     }
 }
 
+/// Says whether every user's qlite follows the administrator's file, and if it is ignored,
+/// why and how to fix it (in the log box, once per change).
+fn show_admin_status(main: HWND, file: &AdminFileState) {
+    let status = file.status();
+    if ADMIN_STATUS.with(|s| s.replace(status.clone())) == status {
+        return;
+    }
+    let text = wide(&status);
+    unsafe {
+        let _ = SetWindowTextW(item(main, ID_ADMINSTATUS), PCWSTR(text.as_ptr()));
+    }
+    if let AdminFileState::Ignored(why) = file {
+        say(main, &format!("Every user's qlite ignores the settings for everyone because {}. {}", why.reason(), why.fix()));
+    }
+}
+
 /// Fills the test section from the administrator's file: the channel and the users.
 fn fill_test(main: HWND) {
-    let admin = super::trust::admin_settings().unwrap_or_default();
-    let channel = qlite::test_copy::channel(&admin);
+    let file = super::trust::read_admin_file();
+    show_admin_status(main, &file);
+    let admin = file.text().unwrap_or_default();
+    let channel = qlite::test_copy::channel(admin);
     let sel = TEST_CHANNELS.iter().position(|(c, _)| *c == channel).unwrap_or(0);
-    let users = wide(&qlite::test_copy::users(&admin).join(", "));
+    let users = wide(&qlite::test_copy::users(admin).join(", "));
     unsafe {
         SendMessageW(item(main, ID_TESTCHANNEL), CB_SETCURSEL, WPARAM(sel), LPARAM(0));
         let _ = SetWindowTextW(item(main, ID_TESTUSERS), PCWSTR(users.as_ptr()));
@@ -434,8 +457,8 @@ pub fn save_admin_file(edits: &[qlite::settings::Edit]) -> Result<(), String> {
         }
     }
     write_admin_file(&path, edits).map_err(|e| format!("Couldn't save {}: {e}", path.display()))?;
-    if super::trust::admin_settings().is_none() {
-        return Err(format!("Saved {}, but it isn't owned by the Administrators group, so users' qlite ignores it.", path.display()));
+    if let AdminFileState::Ignored(why) = super::trust::read_admin_file() {
+        return Err(format!("Saved {}, but every user's qlite ignores it because {}. {}", path.display(), why.reason(), why.fix()));
     }
     Ok(())
 }
@@ -447,19 +470,14 @@ pub fn save_admin_file(edits: &[qlite::settings::Edit]) -> Result<(), String> {
 /// under either name is refused, never written through.
 fn write_admin_file(path: &std::path::Path, edits: &[qlite::settings::Edit]) -> Result<(), String> {
     use super::trust::{open_checked, How, Refused, Whose};
-    use std::io::{Read, Write};
+    use std::io::Write;
     if edits.is_empty() {
         return Ok(());
     }
-    let current = match open_checked(path, How::Read, Whose::Admin) {
-        Ok(mut file) => {
-            let mut text = String::new();
-            file.read_to_string(&mut text).map_err(|e| e.to_string())?;
-            Some(text)
-        }
-        Err(Refused::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(Refused::Io(e)) => return Err(e.to_string()),
-        Err(refused) => return Err(format!("not writing it: {}", refused.reason())),
+    let current = match super::trust::read_admin_file() {
+        AdminFileState::Missing => None,
+        AdminFileState::Honoured(text) => Some(text),
+        AdminFileState::Ignored(why) => return Err(format!("not writing it: {}", why.reason())),
     };
     let text = qlite::settings::admin_text(current.as_deref(), edits);
     let mut temp = path.as_os_str().to_owned();
@@ -595,6 +613,8 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             WM_TIMER if wparam.0 == USERS_TIMER => {
                 show_users(hwnd);
                 show_test(hwnd);
+                // Settings for everyone is saved by a window of its own.
+                show_admin_status(hwnd, &super::trust::read_admin_file());
                 LRESULT(0)
             }
             WM_CTLCOLORSTATIC => {

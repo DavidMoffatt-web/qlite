@@ -18,11 +18,14 @@ use std::{
         io::AsRawHandle,
     },
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
 };
 
 use qlite::debug::Event as DebugEvent;
-use qlite::settings::{self, Seen};
+use qlite::settings::{self, AdminFileState, Ignored, Seen};
 use qlite::update::FolderState;
 use windows::{
     core::{PCWSTR, PWSTR},
@@ -94,13 +97,23 @@ pub enum Refused {
 }
 
 impl Refused {
+    /// Why, as the administrator's settings file reader says it ([`read_admin_file`]).
+    pub fn ignored(self) -> Ignored {
+        match self {
+            Refused::Io(e) => Ignored::Unreadable(format!("it couldn't be opened ({e})")),
+            Refused::Folder => Ignored::Folder,
+            Refused::File => Ignored::File,
+            Refused::Writable => Ignored::Writable,
+        }
+    }
+
     /// For the debug log.
     pub fn reason(&self) -> &'static str {
         match self {
             Refused::Io(_) => "it couldn't be opened",
-            Refused::Folder => "its folder isn't owned by an administrator or is a link",
-            Refused::File => "it is a link, or isn't owned by an administrator",
-            Refused::Writable => "its permissions let other users change it",
+            Refused::Folder => Ignored::Folder.reason_static(),
+            Refused::File => Ignored::File.reason_static(),
+            Refused::Writable => Ignored::Writable.reason_static(),
         }
     }
 }
@@ -281,30 +294,56 @@ fn owner_sid(path: &Path) -> Option<String> {
     }
 }
 
-/// The text of `%ProgramData%\qlite\settings.toml` if it is there and may be honoured (read
-/// through [`open_checked`]). A file that is there but isn't an administrator's is ignored,
-/// and said so once in the debug log.
-pub fn admin_settings() -> Option<String> {
-    let path = settings::admin_path()?;
-    // Usually there is none: one look, as cheap as before, before opening anything (every
-    // Viewer reads settings on its way to the first paint).
-    std::fs::symlink_metadata(&path).ok()?;
-    let refused = match open_checked(&path, How::Read, Whose::Admin) {
+/// The administrator's settings file as the Helper last read it, once [`hold`] is called (the
+/// Helper's `admin_watch` keeps it current); None in every other process, which reads it.
+static HELD: Mutex<Option<AdminFileState>> = Mutex::new(None);
+
+/// What becomes of `%ProgramData%\qlite\settings.toml` in this process: the Helper's held
+/// result while `admin_watch` follows the file, else the file read now ([`read_admin_file`]).
+/// The Helper so skips one open and owner check per Viewer it starts.
+pub fn admin_file() -> AdminFileState {
+    if let Some(held) = HELD.lock().ok().and_then(|h| h.clone()) {
+        return held;
+    }
+    read_admin_file()
+}
+
+/// Makes [`admin_file`] answer `file` (Some) or read the file each time (None: the watch stopped).
+pub fn hold(file: Option<AdminFileState>) {
+    if let Ok(mut held) = HELD.lock() {
+        *held = file;
+    }
+}
+
+/// Reads `%ProgramData%\qlite\settings.toml` through [`open_checked`]: Missing when it isn't
+/// there, Honoured when it is an administrator's (see the module notes), else Ignored and why.
+/// The only reader of that file; a process that ignores it says so once in the debug log.
+pub fn read_admin_file() -> AdminFileState {
+    let Some(path) = settings::admin_path() else { return AdminFileState::Missing };
+    // Usually there is none: one look, as cheap as before, before opening anything (a Viewer
+    // that reads its own settings does so on its way to the first paint).
+    if std::fs::symlink_metadata(&path).is_err() {
+        return AdminFileState::Missing;
+    }
+    let ignored = match open_checked(&path, How::Read, Whose::Admin) {
         Ok(mut file) => {
             let mut text = String::new();
-            return file.read_to_string(&mut text).ok().map(|_| text);
+            match file.read_to_string(&mut text) {
+                Ok(_) => return AdminFileState::Honoured(text),
+                Err(e) => Ignored::Unreadable(format!("it couldn't be read ({e})")),
+            }
         }
-        Err(Refused::Io(_)) => return None,
-        Err(refused) => refused,
+        Err(Refused::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return AdminFileState::Missing,
+        Err(refused) => refused.ignored(),
     };
     static SAID: AtomicBool = AtomicBool::new(false);
     if !SAID.load(Ordering::Relaxed) {
         debug::emit(|| {
             SAID.store(true, Ordering::Relaxed);
-            DebugEvent::AdminSettingsIgnored { reason: refused.reason() }
+            DebugEvent::AdminSettingsIgnored { reason: ignored.reason() }
         });
     }
-    None
+    AdminFileState::Ignored(ignored)
 }
 
 /// What `%ProgramData%\qlite` is, for [`qlite::update::log_place`].

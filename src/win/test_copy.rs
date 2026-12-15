@@ -18,9 +18,10 @@ static MOVING: AtomicBool = AtomicBool::new(false);
 /// exit once the other one is up.
 pub fn check(exit: fn()) {
     // Only an administrator's file can move anyone: without one, every copy stays put.
-    let Some(admin) = trust::admin_settings() else { return };
+    let file = trust::admin_file();
+    let Some(admin) = file.text() else { return };
     let Some(here) = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) else { return };
-    let users = qlite::test_copy::users(&admin);
+    let users = qlite::test_copy::users(admin);
     let var = |name| std::env::var(name).unwrap_or_default();
     let listed = qlite::test_copy::listed(&users, &var("USERDOMAIN"), &var("USERNAME"));
     let Some(dir) = qlite::test_copy::move_to(&here, listed, qlite::test_copy::has_exe) else { return };

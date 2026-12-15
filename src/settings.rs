@@ -893,6 +893,96 @@ pub fn admin_file_trusted(folder: Seen, file: Seen) -> bool {
     folder.trusted() && file.trusted()
 }
 
+/// What became of the administrator's settings file (`win::trust::admin_file` reads it; the
+/// Helper holds the last result, see [`AdminFileState::after`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum AdminFileState {
+    /// There is none: every user's own settings apply.
+    #[default]
+    Missing,
+    /// It is the administrator's, and every user's qlite follows this text.
+    Honoured(String),
+    /// It is there, but every user's qlite ignores it.
+    Ignored(Ignored),
+}
+
+/// Why the administrator's settings file is ignored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ignored {
+    /// Its folder isn't an administrator's, or is a link.
+    Folder,
+    /// The file is a link or a hard link, or isn't an administrator's.
+    File,
+    /// An administrator's file that other users' permissions let them change.
+    Writable,
+    /// It couldn't be opened or read (the text says why).
+    Unreadable(String),
+}
+
+impl Ignored {
+    /// Why, as the end of "qlite ignores it because ...".
+    pub fn reason(&self) -> &str {
+        match self {
+            Ignored::Unreadable(why) => why,
+            other => other.reason_static(),
+        }
+    }
+
+    /// [`reason`](Self::reason) without the error's own words.
+    pub fn reason_static(&self) -> &'static str {
+        match self {
+            Ignored::Folder => "its folder isn't owned by an administrator or is a link",
+            Ignored::File => "it is a link, or isn't owned by an administrator",
+            Ignored::Writable => "its permissions let other users change it",
+            Ignored::Unreadable(_) => "it couldn't be read",
+        }
+    }
+
+    /// What an administrator does about it, for the administrator's windows.
+    pub fn fix(&self) -> &'static str {
+        match self {
+            Ignored::Folder | Ignored::File => {
+                "In Explorer: right-click C:\\ProgramData\\qlite > Properties > Security > Advanced, change the owner to this computer's \
+                 Administrators group and tick \"Replace owner on subcontainers and objects\". Or delete that folder and qlite makes a new one."
+            }
+            Ignored::Writable => {
+                "In Explorer: right-click settings.toml in C:\\ProgramData\\qlite > Properties > Security, and take Modify and Write away from \
+                 Everyone, Users, Authenticated Users and Guests (Read is fine). Or delete the file and save Settings for everyone again."
+            }
+            Ignored::Unreadable(_) => "Check that nothing holds the file open, then save Settings for everyone again.",
+        }
+    }
+}
+
+impl AdminFileState {
+    /// The text every user's qlite follows, if any.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            AdminFileState::Honoured(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// What to hold after reading the file again while `held` was held: a file that is there
+    /// but couldn't be read this time (held open for a moment, say) keeps the honoured text,
+    /// so a hiccup doesn't drop the administrator's values and locks. Anything else replaces it.
+    pub fn after(self, held: &AdminFileState) -> AdminFileState {
+        match (self, held) {
+            (AdminFileState::Ignored(Ignored::Unreadable(_)), AdminFileState::Honoured(text)) => AdminFileState::Honoured(text.clone()),
+            (now, _) => now,
+        }
+    }
+
+    /// One line for the administrator's window.
+    pub fn status(&self) -> String {
+        match self {
+            AdminFileState::Missing => "Settings for everyone: none set yet.".to_string(),
+            AdminFileState::Honoured(_) => "Settings for everyone: in use by every user's qlite.".to_string(),
+            AdminFileState::Ignored(why) => format!("Settings for everyone are IGNORED by every user's qlite: {}. How to fix it is in the box below.", why.reason()),
+        }
+    }
+}
+
 /// Puts what the administrator's file `admin` sets on top of `s`: only the keys it has, each
 /// read as the user's file reads it. A line that can't be read, or names no setting, is
 /// skipped (so a typo costs that one value, and a file that isn't settings at all changes

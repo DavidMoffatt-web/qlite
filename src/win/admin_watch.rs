@@ -5,16 +5,19 @@
 //! One thread of 64 KB, asleep in `WaitForSingleObject` on a change notification: no polling,
 //! nothing to do until something in that folder is written, renamed or has its permissions
 //! changed. Then it waits half a second for the writer to finish (the file is written beside
-//! and renamed over), reads the file the way every process does (`trust::admin_settings`, so
+//! and renamed over), reads the file the way every process does (`trust::read_admin_file`, so
 //! one an administrator doesn't own still counts for nothing), and only if what it honours
-//! differs from last time asks the Helper to read its settings again. Without the folder it
-//! watches `%ProgramData%` for folders appearing, so a file made after the Helper started is
+//! differs from last time asks the Helper to read its settings again. What it read is held
+//! (`trust::hold`) for the Helper's own reads, so starting a Viewer opens nothing; a file
+//! that couldn't be read for a moment keeps what was honoured (`AdminFileState::after`).
+//! Without the folder it watches `%ProgramData%` for folders appearing, so a file made after the Helper started is
 //! picked up too. A folder that refuses change notifications just means no following: the
 //! file is read again the next time qlite starts, as before.
 
 use std::{path::Path, time::Duration};
 
 use qlite::debug::Event as DebugEvent;
+use qlite::settings::AdminFileState;
 use windows::{
     core::PCWSTR,
     Win32::{
@@ -41,7 +44,16 @@ pub fn start(reload: fn()) {
 
 fn run(dir: &Path, reload: fn()) {
     let Some(parent) = dir.parent() else { return };
-    let mut honoured = trust::admin_settings();
+    let mut held = trust::read_admin_file();
+    trust::hold(Some(held.clone()));
+    // Any way out of here: the Helper reads the file itself again.
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            trust::hold(None);
+        }
+    }
+    let _release = Release;
     loop {
         // The folder itself when it is there; else ProgramData, for the folder to appear.
         let there = dir.is_dir();
@@ -60,11 +72,23 @@ fn run(dir: &Path, reload: fn()) {
                 return;
             }
             std::thread::sleep(SETTLE);
-            let now = trust::admin_settings();
-            if now != honoured {
-                honoured = now;
-                debug::emit(|| DebugEvent::AdminSettingsChanged);
-                reload();
+            let read = trust::read_admin_file();
+            let now = read.clone().after(&held);
+            if let AdminFileState::Ignored(why) = &read {
+                if now != held {
+                    debug::emit(|| DebugEvent::AdminSettingsIgnored { reason: why.reason() });
+                } else if now.text().is_some() {
+                    debug::emit(|| DebugEvent::AdminSettingsKept { reason: why.reason() });
+                }
+            }
+            if now != held {
+                let reload_needed = now.text() != held.text();
+                held = now;
+                trust::hold(Some(held.clone()));
+                if reload_needed {
+                    debug::emit(|| DebugEvent::AdminSettingsChanged);
+                    reload();
+                }
             }
             // The folder came or went: watch the other place.
             if dir.is_dir() != there || unsafe { FindNextChangeNotification(change) }.is_err() {

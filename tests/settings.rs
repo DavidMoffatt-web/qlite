@@ -793,3 +793,33 @@ fn only_permissions_for_other_users_make_an_admin_item_changeable() {
     // No list at all lets anyone in.
     assert!(others_may_change(None::<[Ace; 0]>));
 }
+
+#[test]
+fn admin_file_keeps_honoured_text_through_a_failed_read() {
+    use qlite::settings::{AdminFileState, Ignored};
+    let honoured = AdminFileState::Honoured("[types]\nvideo = false\n".into());
+    let hiccup = AdminFileState::Ignored(Ignored::Unreadable("it couldn't be read (sharing violation)".into()));
+    assert_eq!(hiccup.clone().after(&honoured), honoured, "a read that failed keeps what was honoured");
+    assert_eq!(hiccup.clone().after(&AdminFileState::Missing), hiccup, "nothing honoured: nothing to keep");
+    // A refusal by the rules is no hiccup: the file stops counting at once.
+    let writable = AdminFileState::Ignored(Ignored::Writable);
+    assert_eq!(writable.clone().after(&honoured), writable);
+    assert_eq!(AdminFileState::Missing.after(&honoured), AdminFileState::Missing, "a deleted file drops its settings");
+    let changed = AdminFileState::Honoured("[types]\nvideo = true\n".into());
+    assert_eq!(changed.clone().after(&honoured), changed);
+}
+
+#[test]
+fn admin_file_says_why_it_is_ignored() {
+    use qlite::settings::{AdminFileState, Ignored};
+    assert_eq!(AdminFileState::Honoured("x".into()).text(), Some("x"));
+    assert_eq!(AdminFileState::Missing.text(), None);
+    assert_eq!(AdminFileState::Ignored(Ignored::File).text(), None);
+    let status = AdminFileState::Ignored(Ignored::Writable).status();
+    assert!(status.contains("IGNORED") && status.contains("other users change it"), "{status}");
+    assert!(Ignored::Writable.fix().contains("Modify and Write"));
+    assert!(Ignored::Folder.fix().contains("change the owner"));
+    assert_eq!(Ignored::Unreadable("it couldn't be read (x)".into()).reason(), "it couldn't be read (x)");
+    assert!(AdminFileState::Missing.status().contains("none set"));
+    assert!(AdminFileState::Honoured(String::new()).status().contains("in use"));
+}

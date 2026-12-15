@@ -317,7 +317,7 @@ fn steps(out: &dyn Say, args: &AdminUpdate, exe: &std::path::Path, installed: Op
     }
     let channel = if args.test {
         // The test copy's own channel, from the administrator's file (beta unless it says test).
-        qlite::test_copy::channel(&super::trust::admin_settings().unwrap_or_default())
+        qlite::test_copy::channel(super::trust::admin_file().text().unwrap_or_default())
     } else {
         // The channel the administrator's settings file names (or the user's, where it doesn't).
         super::load_settings().settings.update_channel
