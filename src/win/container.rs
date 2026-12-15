@@ -1,4 +1,4 @@
-//! Previews in an AppContainer (`[security] container`, off by default, experimental).
+//! Previews in an AppContainer (`[security] container`, on by default).
 //!
 //! A sandboxed Viewer runs at low integrity, which still lets it read the user's files, use the
 //! network and end the user's programs. One started in an AppContainer with no capabilities

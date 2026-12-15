@@ -290,10 +290,10 @@ sandbox = true
 # the Preview says so and offers to load it for that file. Drive letters, mapped drives too,
 # are always allowed. A short name (fs01) also covers its full name (fs01.corp.local).
 trusted_servers = []
-# Experimental: also start Previews in an AppContainer, so a file that takes one over can't
-# read your other files, use the network or end your programs. Only some types use it yet;
-# the rest open as before. Needs sandbox = true. Applies to the next Preview.
-container = false
+# Also start Previews in an AppContainer, so a file that takes one over can't read your
+# other files, use the network or end your programs. If the container can't start, the
+# Preview opens as before. Needs sandbox = true. Applies to the next Preview.
+container = true
 
 [updates]
 # Look for a newer qlite when the settings window opens: one plain request to github.com,
@@ -337,7 +337,7 @@ pub struct Settings {
     /// Computers a previewed file's picture links may reach without asking (see
     /// `documents::linked`).
     pub trusted_servers: Vec<String>,
-    /// Whether the Helper starts Viewers in an AppContainer (experimental, off by default):
+    /// Whether the Helper starts Viewers in an AppContainer (on by default):
     /// they then read only the file they show, given to them as a handle.
     pub container: bool,
     /// Whether audio and video start playing as soon as they open.
@@ -373,7 +373,7 @@ impl Default for Settings {
             theme: Choice::System,
             sandbox: true,
             trusted_servers: Vec::new(),
-            container: false,
+            container: true,
             autoplay: true,
             volume: MAX_VOLUME,
             program_hash: false,

@@ -349,7 +349,7 @@ fn the_window_writes_each_changed_value_where_it_stands_and_keeps_comments() {
     s.debug = true;
     s.sandbox = false;
     s.trusted_servers = vec!["fs01".into(), "files.corp.local".into()];
-    s.container = true;
+    s.container = false;
     let out = rewrite(&mine, &s);
     let back = Settings::parse(&out);
     assert!(back.problems.is_empty(), "{:?}", back.problems);
@@ -486,7 +486,7 @@ fn every_setting_round_trips_through_its_edit() {
     s.debug = true;
     s.sandbox = false;
     s.trusted_servers = vec!["fs01".into(), "files.corp.local".into()];
-    s.container = true;
+    s.container = false;
     s.update_check = false;
     s.update_channel = qlite::update::Channel::Test;
     s.window = Some(LEFT);
