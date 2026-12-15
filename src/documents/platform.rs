@@ -33,6 +33,9 @@ pub struct Platform {
     /// An image file, opened by Windows Imaging Component for decoding at any size in this
     /// process. Only pictures `picture_decoding` gives to WIC reach it.
     pub open_image: fn(&Path) -> Result<Box<dyn Source>, String>,
+    /// The same picture file, from its bytes (mapped or copied, see `super::map_file`):
+    /// where WIC can't be handed the path (`super::file_access::by_name`).
+    pub open_image_bytes: OpenImageBytes,
     /// An encoded image in memory, decoded by WIC to fit `max` (see
     /// `picture_decoding::decode_bytes`, which picks the reader first).
     pub decode_image: fn(&[u8], Size, Color) -> Result<Bitmap, String>,
@@ -78,9 +81,13 @@ pub struct Platform {
 
 const NO_DECODER: &str = "Images are decoded by Windows Imaging Component, which needs Windows";
 
+/// [`Platform::open_image_bytes`].
+pub type OpenImageBytes = fn(&Path, super::FileBytes) -> Result<Box<dyn Source>, String>;
+
 /// The stand-ins.
 pub const PORTABLE: Platform = Platform {
     open_image: |_| Err(NO_DECODER.to_string()),
+    open_image_bytes: |_, _| Err(NO_DECODER.to_string()),
     decode_image: |_, _, _| Err(NO_DECODER.to_string()),
     open_image_part: |_, _, _, _| Err(NO_DECODER.to_string()),
     draw_metafile: |_, _, _| Err(NO_DECODER.to_string()),

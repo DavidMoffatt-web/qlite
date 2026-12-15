@@ -158,7 +158,7 @@ fn a_file_opens_with_the_reader_its_header_picks() {
     std::fs::write(&jpeg_named_heic, JPEG).unwrap();
     let file = picture_decoding::PictureFile::new(&jpeg_named_heic, &FAKE);
     assert_eq!(file.reader(), Reader::Windows);
-    assert_eq!(file.open().err().unwrap(), "windows file");
+    assert_eq!(file.open(&qlite::documents::OpenContext::default()).err().unwrap(), "windows file");
     let svg = dir.join("d.svg");
     std::fs::write(&svg, SVG).unwrap();
     assert_eq!(picture_decoding::PictureFile::new(&svg, &FAKE).reader(), Reader::Svg);

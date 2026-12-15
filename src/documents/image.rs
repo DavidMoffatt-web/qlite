@@ -39,7 +39,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     if let Some(shown) = super::switched(picture.reader().type_name(), path, ctx) {
         return shown;
     }
-    open_picture(path, picture.open()?)
+    open_picture(path, picture.open(ctx)?)
 }
 
 /// The document for picture file `path` opened as `src`: a stack of pages for a multi-page

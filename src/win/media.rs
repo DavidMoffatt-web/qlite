@@ -249,8 +249,8 @@ impl MfEngine {
         let mut kind = MF_OBJECT_INVALID;
         let mut object: Option<IUnknown> = None;
         let flags = MF_RESOLUTION_MEDIASOURCE.0 as u32 | MF_RESOLUTION_READ.0 as u32;
-        if qlite::documents::file_access::brokered() {
-            // A Viewer in an AppContainer can't let Media Foundation open the file by name:
+        if !qlite::documents::file_access::by_name() {
+            // Where Media Foundation can't open the file by name (a contained Viewer):
             // it reads a handle of its own instead. The name still tells it what kind of file.
             let file = qlite::documents::file_access::open_own(path).map_err(|e| windows::core::Error::from_hresult(HRESULT::from_win32(e.raw_os_error().unwrap_or(5) as u32)))?;
             let stream: IStream = FileStream { file, pos: Mutex::new(0) }.into();

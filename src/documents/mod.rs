@@ -329,13 +329,12 @@ impl AsRef<[u8]> for FileBytes {
 /// A read-only view of the whole file: mapped, or (with [`OpenContext::copy_files`] on, for
 /// files up to [`COPY_LIMIT`]) read into memory that holds nothing open on the file.
 pub fn map_file(file: &std::fs::File, ctx: &OpenContext) -> std::io::Result<FileBytes> {
-    use std::io::{Read, Seek};
     let len = file.metadata()?.len();
     if ctx.copy_files && len > 0 && len <= COPY_LIMIT {
         let mut copy = vec![0u8; len as usize];
-        let mut f = file;
-        f.seek(std::io::SeekFrom::Start(0))?;
-        f.read_exact(&mut copy)?;
+        // By offset: the handle may be a copy of one a contained Viewer was given, whose
+        // position every copy shares.
+        file_access::read_exact_at(file, &mut copy, 0)?;
         return Ok(FileBytes::Owned(copy.into_boxed_slice()));
     }
     ctx.mapped.set(true);
@@ -488,7 +487,7 @@ pub fn open_embedded(path: &Path, ctx: &OpenContext) -> Result<Embedded, String>
             Shown::Text => return text::open_text(path, ctx).map(|d| Embedded::Document(Box::new(d))),
             Shown::Off => return Err(switched_off(read_as)),
         }
-        let src = picture.open()?;
+        let src = picture.open(ctx)?;
         let size = src.size();
         return Ok(Embedded::Picture { doc: image::document_on_paper(src), size });
     }

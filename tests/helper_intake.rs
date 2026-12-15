@@ -113,6 +113,7 @@ fn file_requests_are_shaped_like_files_or_servers() {
     let parse = |d: &str| parse_file_request(d);
     assert!(parse(&file_request(42, FileKind::Picture, 0, r"\\fs01\share\a.png")).is_some());
     assert!(parse(&file_request(42, FileKind::Folder, 12, r"C:\Docs")).is_some());
+    assert_eq!(parse(&file_request(42, FileKind::Any, 12, r"C:\Docs\gone.txt")).map(|r| r.kind), Some(FileKind::Any));
     assert_eq!(parse(&file_request(42, FileKind::AllowServers, 4, r"7:\\fs01;\\files.corp.local")).map(|r| r.kind), Some(FileKind::AllowServers));
     for bad in [
         file_request(0, FileKind::File, 4, r"C:\a"),

@@ -167,8 +167,9 @@ impl<'a> PictureFile<'a> {
         self.reader
     }
 
-    /// Opens the picture for decoding at any size.
-    pub fn open(self) -> Result<Box<dyn Source>, String> {
+    /// Opens the picture for decoding at any size. `ctx` says whether its bytes, where they
+    /// must be read here, are copied or mapped (see [`crate::documents::map_file`]).
+    pub fn open(self, ctx: &crate::documents::OpenContext) -> Result<Box<dyn Source>, String> {
         let (path, platform) = (self.path, self.platform);
         Ok(match self.reader {
             Reader::Photo => Box::new(ChildPhoto::open(Decoder::of(platform), path)?),
@@ -178,7 +179,14 @@ impl<'a> PictureFile<'a> {
             Reader::Psd => Box::new(psd::Psd::open(path)?),
             Reader::Raw => raw::open_source(path, platform)?,
             Reader::Svg => Box::new(svg::Svg::open(path, None)?),
-            Reader::Windows => (platform.open_image)(path)?,
+            Reader::Windows if crate::documents::file_access::by_name() => (platform.open_image)(path)?,
+            // WIC can't be handed the path: it reads the bytes, copied while pinned like any
+            // other reader's.
+            Reader::Windows => {
+                let file = crate::documents::file_access::open(path).map_err(|e| e.to_string())?;
+                let bytes = crate::documents::map_file(file.file(), ctx).map_err(|e| e.to_string())?;
+                (platform.open_image_bytes)(path, bytes)?
+            }
         })
     }
 }
@@ -186,7 +194,7 @@ impl<'a> PictureFile<'a> {
 /// Opens picture file `path` for decoding at any size, with whichever reader its header (and,
 /// where the header can't tell, its name) picks.
 pub fn open(path: &Path, platform: &'static Platform) -> Result<Box<dyn Source>, String> {
-    PictureFile::new(path, platform).open()
+    PictureFile::new(path, platform).open(&crate::documents::OpenContext::default())
 }
 
 /// The first [`HEADER_BYTES`] of a file (fewer if it is shorter, none if it can't be read).

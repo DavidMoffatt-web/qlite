@@ -365,6 +365,9 @@ pub enum FileKind {
     File,
     /// The folder the anchor is in (to watch it), or the anchor itself if it is a folder.
     Folder,
+    /// Whichever of [`FileKind::File`] and [`FileKind::Folder`] the path is, in one question
+    /// (for its metadata, or whether it is there at all).
+    Any,
     /// A picture the anchor (Markdown, SVG, a notebook) links to, judged by the link rules.
     Picture,
     /// Ask the user whether the anchor may load pictures from these computers.
@@ -376,6 +379,7 @@ impl FileKind {
         match self {
             FileKind::File => 'f',
             FileKind::Folder => 'd',
+            FileKind::Any => 'e',
             FileKind::Picture => 'p',
             FileKind::AllowServers => 'a',
         }
@@ -407,6 +411,7 @@ pub fn parse_file_request(data: &str) -> Option<FileRequest> {
     let kind = match parts.next()? {
         "f" => FileKind::File,
         "d" => FileKind::Folder,
+        "e" => FileKind::Any,
         "p" => FileKind::Picture,
         "a" => FileKind::AllowServers,
         _ => return None,

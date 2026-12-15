@@ -236,9 +236,9 @@ impl LinkStrip {
 
     fn press(&mut self, button: Button) {
         match button {
-            // In an AppContainer the Helper asks instead, in a window of its own: a Viewer
-            // there could draw any answer it liked in this strip.
-            Button::Load if super::file_access::brokered() => self.load(),
+            // Where the file access asks the user itself (a contained Viewer's Helper, in a
+            // window of its own: a Viewer there could draw any answer it liked in this strip).
+            Button::Load if super::file_access::asks_user() => self.load(),
             Button::Load => self.state = State::Asking,
             Button::Cancel => self.state = State::Note,
             Button::Hide => self.state = State::Hidden,

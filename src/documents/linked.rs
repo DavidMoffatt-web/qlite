@@ -233,9 +233,9 @@ impl Check {
     /// replaced by its target, judged as a link of its own. `start` itself is not checked: it
     /// is the previewed file's own folder, or a drive or share root already judged.
     fn walk(&self, start: PathBuf, rest: PathBuf, hops: usize) -> Target {
-        // A Viewer in an AppContainer can't look at the steps: the Helper opens the picture,
-        // and judges the whole way itself. Here only whether it opens.
-        if super::file_access::brokered() {
+        // Where files can't be looked at by name (a contained Viewer), the Helper opens the
+        // picture and judges the whole way itself. Here only whether it opens.
+        if !super::file_access::by_name() {
             let path = start.join(rest);
             return if self.open_picture(&path).is_ok() { Target::Open(path) } else { Target::Never };
         }

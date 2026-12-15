@@ -5,8 +5,8 @@
 //! can't: it opens nothing of the user's by name. So whoever hands it a file opens the file
 //! and copies the handle in: the Helper when it starts one (an inherited handle), and before
 //! each path message to a running one ([`give_file`], `handover::GIVE_FILE`). Documents read
-//! through `documents::file_access`, whose opener here looks the path up among the handles
-//! given ([`viewer_init`]).
+//! through `documents::file_access`, whose broker here ([`Contained`], installed by
+//! [`viewer_init`]) looks the path up among the handles given.
 //!
 //! Anything else a reader needs (files beside it, its folder, linked pictures) it asks the
 //! Helper's broker for. Which kind of Viewer to start is `qlite::launch::plan`'s choice.
@@ -31,7 +31,7 @@ use std::{
 
 use qlite::{
     documents::{
-        file_access::{self, Allow, Broker, Entries, FolderEntry, Want},
+        file_access::{self, open_shared, Allow, Broker, Entries, FolderEntry, Want},
         linked::{Check, Target, Trusted},
     },
     handover::{self, FileKind, FileRequest},
@@ -54,7 +54,7 @@ use windows::{
         },
         Storage::FileSystem::{
             FileAttributeTagInfo, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, GetFileInformationByHandleEx, GetFileType,
-            GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+            GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_TYPE_DISK,
             GETFINALPATHNAMEBYHANDLE_FLAGS, VOLUME_NAME_DOS, VOLUME_NAME_NONE,
         },
@@ -221,11 +221,6 @@ unsafe fn grant(path: &Path, sid: PSID, mask: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens `path` to read, sharing it as `File::open` does (others may still write, rename or
-/// delete it). A folder opens too, for listing and watching.
-fn open_shared(path: &Path) -> io::Result<File> {
-    std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0).open(path)
-}
 
 /// The container's own temporary folder (`...\Packages\qlite.preview\AC\Temp`), the one place
 /// in the user's profile it may write: a Viewer there copies an archive's file or an email's
@@ -383,11 +378,7 @@ pub fn give_file_to(pid: u32, hwnd: HWND, path: &Path) -> bool {
 }
 
 unsafe fn give_to(process: HANDLE, hwnd: HWND, path: &Path) -> bool {
-    let file = match file_access::brokered() {
-        // A Viewer in the container passing a file on: one it was given.
-        true => file_access::open(path).and_then(|o| o.file().try_clone()),
-        false => open_shared(path),
-    };
+    let file = file_access::open_to_pass(path);
     let Ok(file) = file else { return false };
     note_given(path);
     let mut theirs = HANDLE::default();
@@ -569,6 +560,8 @@ fn pick(kind: FileKind, anchor: Option<&(File, PathBuf)>, path: &Path) -> Option
             }
             open_shared(folder).ok()
         }
+        // One question where a file and then a folder would be two waits.
+        FileKind::Any => pick(FileKind::File, anchor, path).or_else(|| pick(FileKind::Folder, anchor, path)),
         FileKind::Picture => {
             let (_, from) = anchor?;
             if !links_pictures(from) || !is_picture(path) {
@@ -722,12 +715,10 @@ pub fn dismiss_asks(pid: u32) {
 static GIVEN: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
 /// How many given files are kept: the one shown, a pinned window's, and a few just handed.
 const MAX_GIVEN: usize = 6;
-/// Set when this Viewer runs in an AppContainer and opens files through [`GIVEN`].
-static ACTIVE: AtomicBool = AtomicBool::new(false);
-
-/// Whether this Viewer runs in an AppContainer.
+/// Whether this Viewer runs in an AppContainer: then it reaches files only through
+/// [`Contained`], the file access [`viewer_init`] installs, which opens nothing by name.
 pub fn active() -> bool {
-    ACTIVE.load(Ordering::Relaxed)
+    !file_access::by_name()
 }
 
 /// At the start of a Viewer: if the Helper started it in an AppContainer, takes the file it
@@ -749,8 +740,7 @@ pub fn viewer_init(file: &Path) {
     if let Some(h) = handle.filter(|h| unsafe { GetFileType(*h) } == FILE_TYPE_DISK) {
         keep(file.to_path_buf(), unsafe { File::from_raw_handle(h.0) });
     }
-    ACTIVE.store(true, Ordering::Relaxed);
-    file_access::set_broker(Broker { open: open_given, list: list_folder, allow_servers });
+    file_access::set_broker(Box::new(Contained));
 }
 
 /// The ready event's handle the Helper gave this Viewer, if any.
@@ -827,9 +817,39 @@ fn anchor_near(path: &Path) -> Option<File> {
     itself.or_else(inside).or_else(beside).or(given.last()).and_then(|(_, f)| f.try_clone().ok())
 }
 
-/// The opener for `file_access` in a container Viewer: a copy of a given handle; a file the
-/// container may read by name itself (its own temporary folder, Program Files); or one the
-/// Helper opens for it, beside a given file.
+/// File access in a container Viewer: the handles it was given, and the Helper, which opens
+/// what it may for it and asks the user about other computers.
+struct Contained;
+
+impl Broker for Contained {
+    fn by_name(&self) -> bool {
+        false
+    }
+
+    fn open(&self, path: &Path, want: Want<'_>) -> io::Result<File> {
+        open_given(path, want)
+    }
+
+    fn list(&self, path: &Path) -> io::Result<Entries> {
+        list_folder(open_given(path, Want::Folder)?)
+    }
+
+    fn asks_user(&self) -> bool {
+        true
+    }
+
+    fn allow_servers(&self, from: &Path, servers: &[String]) -> Allow {
+        allow_servers(from, servers)
+    }
+
+    fn refresh(&self, path: &Path) {
+        refresh(path)
+    }
+}
+
+/// Opens `path` in a container Viewer: a copy of a given handle; a file the container may
+/// read by name itself (its own temporary folder, Program Files); or one the Helper opens
+/// for it, beside a given file.
 fn open_given(path: &Path, want: Want<'_>) -> io::Result<File> {
     // Never a server by name from in here: only the Helper reaches other computers.
     let by_name = || match path.as_os_str().to_string_lossy().starts_with(r"\\") {
@@ -851,6 +871,10 @@ fn open_given(path: &Path, want: Want<'_>) -> io::Result<File> {
             Some(f) => Ok(f),
             None => ask_file(FileKind::Folder, anchor_near(path), path),
         },
+        Want::Any => match given(path).or_else(|| by_name_dir(path)) {
+            Some(f) => Ok(f),
+            None => ask_file(FileKind::Any, anchor_near(path), path),
+        },
         Want::Picture(from) => match by_name() {
             Some(f) => Ok(f),
             None => ask_file(FileKind::Picture, given(from), path),
@@ -869,7 +893,7 @@ fn by_name_dir(path: &Path) -> Option<File> {
 /// A pinned window's file changed: asks the Helper for it afresh (an editor may have replaced
 /// it, leaving the old handle on the old file). If it can't be had, the old handle goes, so
 /// the reload says the file is gone.
-pub fn refresh(path: &Path) {
+fn refresh(path: &Path) {
     match ask_file(FileKind::File, given(path), path) {
         Ok(f) => keep(path.to_path_buf(), f),
         Err(_) => GIVEN.lock().unwrap_or_else(|p| p.into_inner()).retain(|(p, _)| !same(p, path)),
@@ -967,7 +991,7 @@ impl Iterator for Listing {
             let since_1970 = u64::try_from(info.LastWriteTime).ok().and_then(|t| t.checked_sub(116_444_736_000_000_000));
             let modified = since_1970.and_then(|t| std::time::SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_nanos(t.saturating_mul(100))));
             let size = if is_dir { 0 } else { u64::try_from(info.EndOfFile).unwrap_or(0) };
-            return Some(FolderEntry { name, is_dir, size, modified });
+            return Some(FolderEntry { name, is_dir, size: Some(size), modified });
         }
     }
 }

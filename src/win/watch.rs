@@ -45,14 +45,10 @@ impl Watch {
     pub fn start(hwnd: HWND, path: &Path) -> Option<Watch> {
         let dir = path.parent()?;
         let name: Vec<u16> = path.file_name()?.to_string_lossy().to_lowercase().encode_utf16().collect();
-        // In an AppContainer the folder can't be opened by name: the Helper opens it.
-        let handle = if super::container::active() {
-            qlite::documents::file_access::open_folder(dir)
-                .ok()
-                .map(|f| HANDLE(std::os::windows::io::IntoRawHandle::into_raw_handle(f)))?
-        } else {
-            open_dir(dir)?
-        };
+        // Through file access: a contained Viewer can't open the folder by name.
+        let handle = qlite::documents::file_access::open_folder(dir)
+            .ok()
+            .map(|f| HANDLE(std::os::windows::io::IntoRawHandle::into_raw_handle(f)))?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = stop.clone();
         let (hwnd, handle) = (hwnd.0 as isize, handle.0 as isize);

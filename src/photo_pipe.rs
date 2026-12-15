@@ -401,9 +401,9 @@ pub struct ChildPhoto {
 impl ChildPhoto {
     /// A photo file on disk.
     pub fn open(decoder: Decoder, path: &Path) -> Result<Self, String> {
-        // A Viewer in an AppContainer reads the photo and sends it: its decoder (in the
-        // container too) is given no path.
-        if crate::documents::file_access::brokered() {
+        // Where the decoder can't open the photo by name (a contained Viewer's), it is read
+        // here and sent.
+        if !crate::documents::file_access::by_name() {
             let len = crate::documents::file_access::metadata(path)
                 .map_err(|_| FAILED.to_string())?
                 .len();

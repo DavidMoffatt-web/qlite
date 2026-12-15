@@ -34,6 +34,7 @@ pub fn install() {
 /// What documents get from Windows.
 pub static WINDOWS: Platform = Platform {
     open_image,
+    open_image_bytes,
     decode_image,
     open_image_part,
     draw_metafile: super::gdiplus::draw_metafile,
@@ -97,6 +98,10 @@ fn codepage_decode(cp: u32, bytes: &[u8]) -> Option<String> {
 
 fn open_image(path: &Path) -> Result<Box<dyn Source>, String> {
     Ok(Box::new(wic::Image::from_file(path)?))
+}
+
+fn open_image_bytes(path: &Path, bytes: qlite::documents::FileBytes) -> Result<Box<dyn Source>, String> {
+    Ok(Box::new(wic::Image::from_file_bytes(path, bytes)?))
 }
 
 fn open_image_part(path: &Path, offset: u64, len: u64, orientation: Option<u16>) -> Result<Box<dyn Source>, String> {
