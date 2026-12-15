@@ -269,7 +269,9 @@ pub fn start(
     ready: Option<HANDLE>,
 ) -> Result<Started, (Reason, String)> {
     let sid = sid().ok_or((Reason::ContainerStartFailed, "no AppContainer profile".to_string()))?;
-    let file = open_shared(path).ok().map(|f| HANDLE(f.into_raw_handle()));
+    let opened = open_shared(path);
+    launch.file_error = opened.as_ref().err().map(|e| e.raw_os_error().unwrap_or(ERROR_ACCESS_DENIED_CODE));
+    let file = opened.ok().map(|f| HANDLE(f.into_raw_handle()));
     let ready = ready.and_then(inheritable_copy);
     launch.file = file.map(|h| h.0 as usize);
     launch.ready = ready.map(|h| h.0 as usize);
@@ -751,6 +753,8 @@ pub fn viewer_init(file: &Path) {
     }
     if let Some(h) = handle.filter(|h| unsafe { GetFileType(*h) } == FILE_TYPE_DISK) {
         keep(file.to_path_buf(), unsafe { File::from_raw_handle(h.0) });
+    } else if let Some(code) = qlite::launch::given().file_error {
+        *NOT_OPENED.lock().unwrap_or_else(|p| p.into_inner()) = Some((file.to_path_buf(), code));
     }
     file_access::set_broker(Box::new(Contained));
 }
@@ -766,6 +770,13 @@ fn given_handle(which: Handle) -> Option<HANDLE> {
 }
 
 fn keep(path: PathBuf, file: File) {
+    // Given after all (handed over again once it appeared): no longer missing.
+    {
+        let mut not = NOT_OPENED.lock().unwrap_or_else(|p| p.into_inner());
+        if not.as_ref().is_some_and(|(p, _)| same(p, &path)) {
+            *not = None;
+        }
+    }
     let mut given = GIVEN.lock().unwrap_or_else(|p| p.into_inner());
     given.retain(|(p, _)| !same(p, &path));
     if given.len() >= MAX_GIVEN {
@@ -814,6 +825,19 @@ pub fn take(value: isize, path: &Path) -> bool {
 }
 
 /// A copy of the handle given for `path`, if there is one.
+/// The file this Viewer was started to show, when the Helper couldn't open it, and why (a
+/// Windows error code): asked for by name, it fails the same way, so the Viewer says "can't be
+/// found" rather than "no permission" (the broker refuses a file with nothing to vouch for it).
+static NOT_OPENED: Mutex<Option<(PathBuf, i32)>> = Mutex::new(None);
+
+/// ERROR_ACCESS_DENIED, for an open that failed without a Windows error code.
+const ERROR_ACCESS_DENIED_CODE: i32 = 5;
+
+fn not_opened(path: &Path) -> Option<io::Error> {
+    let not = NOT_OPENED.lock().unwrap_or_else(|p| p.into_inner());
+    not.as_ref().filter(|(p, _)| same(p, path)).map(|(_, code)| io::Error::from_raw_os_error(*code))
+}
+
 fn given(path: &Path) -> Option<File> {
     let given = GIVEN.lock().unwrap_or_else(|p| p.into_inner());
     given.iter().rev().find(|(p, _)| same(p, path)).and_then(|(_, f)| f.try_clone().ok())
@@ -870,7 +894,10 @@ fn open_given(path: &Path, want: Want<'_>) -> io::Result<File> {
     match want {
         Want::File => match given(path).or_else(by_name) {
             Some(f) => Ok(f),
-            None => ask_file(FileKind::File, anchor_near(FileKind::File, path), path),
+            None => match not_opened(path) {
+                Some(e) => Err(e),
+                None => ask_file(FileKind::File, anchor_near(FileKind::File, path), path),
+            },
         },
         Want::OwnFile => match by_name() {
             Some(f) => Ok(f),
@@ -880,11 +907,17 @@ fn open_given(path: &Path, want: Want<'_>) -> io::Result<File> {
         // may also be a file there (an archive's file copied out), which is no folder.
         Want::Folder => match given(path).or_else(|| by_name_dir(path)) {
             Some(f) => Ok(f),
-            None => ask_file(FileKind::Folder, anchor_near(FileKind::Folder, path), path),
+            None => match not_opened(path) {
+                Some(e) => Err(e),
+                None => ask_file(FileKind::Folder, anchor_near(FileKind::Folder, path), path),
+            },
         },
         Want::Any => match given(path).or_else(|| by_name_dir(path)) {
             Some(f) => Ok(f),
-            None => ask_file(FileKind::Any, anchor_near(FileKind::Any, path), path),
+            None => match not_opened(path) {
+                Some(e) => Err(e),
+                None => ask_file(FileKind::Any, anchor_near(FileKind::Any, path), path),
+            },
         },
         Want::Picture(from) => match by_name() {
             Some(f) => Ok(f),

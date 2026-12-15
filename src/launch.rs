@@ -147,6 +147,9 @@ pub struct Launch {
     pub admin_text: Option<String>,
     /// The file to show, opened by the Helper (a Viewer in the container).
     pub file: Option<usize>,
+    /// Why the Helper couldn't open the file to show (a Windows error code), when it couldn't:
+    /// the Viewer in the container says so (say "can't be found") instead of guessing.
+    pub file_error: Option<i32>,
     /// The Helper's ready event (a Viewer in the container can't open it by name).
     pub ready: Option<usize>,
     /// The debug log, append only (a sandboxed Viewer can't open it).
@@ -186,6 +189,9 @@ impl Launch {
                 field(key, &h.to_string());
             }
         }
+        if let Some(e) = self.file_error {
+            field('e', &e.to_string());
+        }
         (out.encode_utf16().count() <= MAX_LEN && !out.contains('\0')).then(|| out.into())
     }
 
@@ -208,6 +214,7 @@ impl Launch {
                 'f' => launch.file = handle(),
                 'r' => launch.ready = handle(),
                 'l' => launch.log = handle(),
+                'e' => launch.file_error = text.parse().ok(),
                 _ => {}
             }
         }
@@ -302,6 +309,7 @@ mod tests {
             settings_text: Some("[security]\ncontainer = true\n# ünï 1:2;p3:\n".into()),
             admin_text: Some(String::new()),
             file: Some(0x1a4),
+            file_error: Some(2),
             ready: Some(8),
             log: None,
         };
