@@ -141,7 +141,10 @@ fn rect(r: Rect) -> RECT {
 /// window in one step, so the screen never shows a half-drawn frame (the background filled
 /// but page tiles or the selection not drawn yet) while a drag repaints quickly. The bitmap
 /// lives only for this paint. If it can't be made, paints straight onto `hdc`.
-pub unsafe fn paint_buffered(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT, opaque_top: i32) -> PaintStats {
+///
+/// `opaque_top` rows are the window's own title bar; its rightmost `clear_right` pixels are
+/// left see-through, so Windows' minimize, maximize and close show there.
+pub unsafe fn paint_buffered(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT, opaque_top: i32, clear_right: i32) -> PaintStats {
     let (w, h) = (client.right - client.left, client.bottom - client.top);
     if w <= 0 || h <= 0 {
         return paint_frame(hdc, gdi, frame, client);
@@ -186,8 +189,14 @@ pub unsafe fn paint_buffered(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT, o
         // SAFETY: a w x h top-down 32-bit DIB section, so `bits` holds w * h pixels of four
         // bytes; only its first `rows` rows are touched, after GDI has finished drawing.
         let px = std::slice::from_raw_parts_mut(bits as *mut u32, rows * w as usize);
-        for p in px {
-            *p |= 0xFF00_0000;
+        let solid = (w - clear_right.clamp(0, w)) as usize;
+        for row in px.chunks_exact_mut(w as usize) {
+            let (ours, windows) = row.split_at_mut(solid);
+            for p in ours {
+                *p |= 0xFF00_0000;
+            }
+            // Fully transparent: the frame Windows draws, with its caption buttons.
+            windows.fill(0);
         }
     }
     let _ = BitBlt(hdc, client.left, client.top, w, h, mem, client.left, client.top, SRCCOPY);

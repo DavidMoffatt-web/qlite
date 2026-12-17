@@ -1546,7 +1546,7 @@ unsafe fn paint(hwnd: HWND) {
         }
         trace("view done");
         let viewed = Instant::now();
-        let ps_stats = super::paint::paint_buffered(hdc, &v.gdi, &frame, rc, bar);
+        let ps_stats = super::paint::paint_buffered(hdc, &v.gdi, &frame, rc, bar, caption.map_or(0, |c| c.reserve));
         trace("draw done");
         debug::emit(|| {
             let since = match (kind, v.swapped_at.take()) {
