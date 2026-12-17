@@ -95,6 +95,9 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 /// waiting to move over.
 static SWAPPED: AtomicBool = AtomicBool::new(false);
 
+/// The run under way is the test copy's.
+static TEST_RUN: AtomicBool = AtomicBool::new(false);
+
 fn busy() -> bool {
     BUSY.load(Ordering::Relaxed)
 }
@@ -177,8 +180,11 @@ pub fn run() {
         build(main, hinst);
         layout(main, dpi);
         refresh(main);
-        let dir = folder().map_or_else(|| "?".to_string(), |d| d.display().to_string());
-        say(main, &format!("qlite {} is installed in {dir}.", update::CURRENT));
+        // The main copy's own version: this window may be the test copy's.
+        let main_dir = folder();
+        let version = main_dir.as_ref().and_then(|d| admin_update::file_version(&d.join("qlite.exe"))).map_or_else(|| "?".to_string(), |v| v.to_string());
+        let dir = main_dir.map_or_else(|| "?".to_string(), |d| d.display().to_string());
+        say(main, &format!("qlite {version} is installed in {dir}."));
         if !super::trust::elevated() {
             say(main, "This window isn't running as administrator, so it can't change that folder. Close it and open qlite.exe with Run as administrator.");
         } else if !locked() {
@@ -431,6 +437,23 @@ fn save_test_users(main: HWND) {
     fill_test(main);
 }
 
+/// After the test copy is made or changed: writes the test users list again, unchanged, so
+/// every user's qlite looks at it now. A listed user's qlite only moves when it starts or the
+/// administrator's file changes, and a list saved before the test copy existed had nowhere to
+/// move them to.
+fn nudge_test_users(main: HWND) {
+    let AdminFileState::Honoured(admin) = super::trust::read_admin_file() else { return };
+    let names = qlite::test_copy::users(&admin);
+    if names.is_empty() {
+        return;
+    }
+    let change = qlite::settings::Edit::Set { section: "admin", key: "test_users", value: qlite::test_copy::users_value(&names) };
+    match save_admin_file(&[change]) {
+        Ok(()) => say(main, &format!("Test users ({}) move to the test copy once their previews close.", names.join(", "))),
+        Err(why) => say(main, &why),
+    }
+}
+
 fn save_test_channel(main: HWND) {
     let sel = unsafe { SendMessageW(item(main, ID_TESTCHANNEL), CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 };
     let Some((channel, name)) = usize::try_from(sel).ok().and_then(|i| TEST_CHANNELS.get(i)) else { return };
@@ -528,6 +551,7 @@ fn start(main: HWND, args: AdminUpdate) {
     if BUSY.swap(true, Ordering::Relaxed) {
         return;
     }
+    TEST_RUN.store(args.test, Ordering::Relaxed);
     refresh(main);
     say(main, "");
     let hwnd = main.0 as isize;
@@ -599,7 +623,11 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             WM_DONE => {
                 BUSY.store(false, Ordering::Relaxed);
                 if (wparam.0 as i32) == update::exit::OK {
-                    SWAPPED.store(true, Ordering::Relaxed);
+                    if TEST_RUN.load(Ordering::Relaxed) {
+                        nudge_test_users(hwnd);
+                    } else {
+                        SWAPPED.store(true, Ordering::Relaxed);
+                    }
                 }
                 show_users(hwnd);
                 show_test(hwnd);

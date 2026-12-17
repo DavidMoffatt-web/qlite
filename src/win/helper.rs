@@ -198,6 +198,12 @@ fn admin_changed() {
     super::test_copy::check(exit_for_restart);
 }
 
+/// The administrator's file written again unchanged: only the test users list is looked at
+/// again (one held read; nothing starts unless this user is due to move).
+fn admin_touched() {
+    super::test_copy::check(exit_for_restart);
+}
+
 fn exit_for_restart() {
     post(Event::Tray(TrayCommand::Exit));
 }
@@ -295,7 +301,7 @@ pub fn run() {
                 // On a shared host with a test copy: move to the copy this user belongs on.
                 super::test_copy::check(exit_for_restart);
                 // And the administrator's settings file, so its changes reach this user live.
-                super::admin_watch::start(admin_changed);
+                super::admin_watch::start(admin_changed, admin_touched);
                 h
             }
             Err(e) => {

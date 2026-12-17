@@ -36,13 +36,16 @@ use super::{debug, trust};
 /// renames it over, two changes a moment apart.
 const SETTLE: Duration = Duration::from_millis(500);
 
-/// Starts following the administrator's file; `reload` is the Helper's own settings reload.
-pub fn start(reload: fn()) {
+/// Starts following the administrator's file; `reload` is the Helper's own settings reload,
+/// called when what it honours changed. `touched` is called when the file was written again
+/// with the same text: the administrator window does that to make every user's qlite look at
+/// the test users list again (after making the test copy, or on Save with the list unchanged).
+pub fn start(reload: fn(), touched: fn()) {
     let Some(dir) = qlite::settings::admin_dir() else { return };
-    let _ = std::thread::Builder::new().name("admin-watch".into()).stack_size(64 << 10).spawn(move || run(&dir, reload));
+    let _ = std::thread::Builder::new().name("admin-watch".into()).stack_size(64 << 10).spawn(move || run(&dir, reload, touched));
 }
 
-fn run(dir: &Path, reload: fn()) {
+fn run(dir: &Path, reload: fn(), touched: fn()) {
     let Some(parent) = dir.parent() else { return };
     let mut held = trust::read_admin_file();
     trust::hold(Some(held.clone()));
@@ -89,6 +92,8 @@ fn run(dir: &Path, reload: fn()) {
                     debug::emit(|| DebugEvent::AdminSettingsChanged);
                     reload();
                 }
+            } else if now.text().is_some() {
+                touched();
             }
             // The folder came or went: watch the other place.
             if dir.is_dir() != there || unsafe { FindNextChangeNotification(change) }.is_err() {
