@@ -745,7 +745,7 @@ impl Preview {
     /// Draws the thumbnail strip at the end of `frame`, the thumbnail of `current` outlined.
     /// A first paint draws blanks; later ones draw thumbnails until [`THUMB_BUDGET_MS`] is
     /// spent (one at least), then blanks. True when a blank is left, to draw next paint.
-    fn draw_strip(&mut self, frame: &mut Frame, current: Option<usize>, first: bool, costly: bool, measure: &dyn Measure) -> bool {
+    fn draw_strip(&mut self, frame: &mut Frame, current: Option<usize>, first: bool, measure: &dyn Measure) -> bool {
         let ui = self.vp.zoomed(1.0);
         let dark = theme::is_dark();
         let (bg, edge, blank) = if dark {
@@ -765,8 +765,9 @@ impl Preview {
             if Some(page) == current {
                 frame.fill(Rect::new(r.x - 2 * b, r.y - 2 * b, r.w + 4 * b, r.h + 4 * b), accent);
             }
-            // Costly ones one per paint, so input is handled between them.
-            let late = drew > 0 && (costly || started.elapsed().as_millis() >= THUMB_BUDGET_MS);
+            // A costly thumbnail (a TIFF page's decode) outlasts the budget, so those come one per
+            // paint, while ones already cached still draw for free.
+            let late = drew > 0 && started.elapsed().as_millis() >= THUMB_BUDGET_MS;
             if first || late {
                 frame.fill(r, blank);
                 pending = true;
@@ -849,7 +850,7 @@ impl Preview {
             if waiting {
                 self.thumbs_wait = Some((COSTLY_THUMB_WAIT_MS - open_ms) as u32);
             }
-            let pending = self.draw_strip(&mut frame, current, first || waiting, costly, measure);
+            let pending = self.draw_strip(&mut frame, current, first || waiting, measure);
             self.thumbs_pending = pending && !waiting;
         } else {
             self.strip.clear();
