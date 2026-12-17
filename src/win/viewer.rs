@@ -1188,6 +1188,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         if let Some(r) = super::caption::dwm_first(hwnd, msg, wparam, lparam) {
             return r;
         }
+        super::caption::hover(hwnd, msg, wparam);
         match msg {
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP if super::caption::system_button_click(hwnd, msg, wparam).is_some() => LRESULT(0),
             WM_NCCALCSIZE => super::caption::calc_size(hwnd, wparam, lparam).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
@@ -1551,7 +1552,7 @@ unsafe fn paint(hwnd: HWND) {
         }
         trace("view done");
         let viewed = Instant::now();
-        let ps_stats = super::paint::paint_buffered(hdc, &v.gdi, &frame, rc, bar, caption.map_or(0, |c| c.reserve));
+        let ps_stats = super::paint::paint_buffered(hdc, &v.gdi, &frame, rc, bar, caption.map_or(0, |c| c.reserve), caption.and_then(|c| c.hot));
         trace("draw done");
         debug::emit(|| {
             let since = match (kind, v.swapped_at.take()) {

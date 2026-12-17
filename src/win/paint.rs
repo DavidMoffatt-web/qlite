@@ -143,35 +143,15 @@ fn rect(r: Rect) -> RECT {
 /// lives only for this paint. If it can't be made, paints straight onto `hdc`.
 ///
 /// `opaque_top` rows are the window's own title bar; its rightmost `clear_right` pixels are
-/// left see-through, so Windows' minimize, maximize and close show there.
-pub unsafe fn paint_buffered(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT, opaque_top: i32, clear_right: i32) -> PaintStats {
+/// left see-through, so Windows' minimize, maximize and close show there, except the one
+/// `lit` (0 to 2), which the frame draws itself.
+pub unsafe fn paint_buffered(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT, opaque_top: i32, clear_right: i32, lit: Option<u8>) -> PaintStats {
     let (w, h) = (client.right - client.left, client.bottom - client.top);
     if w <= 0 || h <= 0 {
         return paint_frame(hdc, gdi, frame, client);
     }
     let mem = CreateCompatibleDC(hdc);
-    // The window's own title bar lies where Windows draws the frame: Windows reads its pixels'
-    // alpha there, which GDI leaves at 0 (see-through). Painted into bits of our own, so the
-    // strip's alpha can be set before it is copied to the window.
-    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    let bmp = if opaque_top > 0 {
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                // Top-down: row 0 is the window's top.
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        CreateDIBSection(hdc, &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap_or_default()
-    } else {
-        CreateCompatibleBitmap(hdc, w, h)
-    };
+    let bmp = CreateCompatibleBitmap(hdc, w, h);
     if mem.is_invalid() || bmp.is_invalid() {
         if !bmp.is_invalid() {
             let _ = DeleteObject(bmp);
@@ -183,27 +163,75 @@ pub unsafe fn paint_buffered(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT, o
     }
     let old = SelectObject(mem, bmp);
     let st = paint_frame(mem, gdi, frame, client);
-    if opaque_top > 0 && !bits.is_null() {
-        let _ = GdiFlush();
-        let rows = opaque_top.min(h) as usize;
-        // SAFETY: a w x h top-down 32-bit DIB section, so `bits` holds w * h pixels of four
-        // bytes; only its first `rows` rows are touched, after GDI has finished drawing.
-        let px = std::slice::from_raw_parts_mut(bits as *mut u32, rows * w as usize);
-        let solid = (w - clear_right.clamp(0, w)) as usize;
-        for row in px.chunks_exact_mut(w as usize) {
-            let (ours, windows) = row.split_at_mut(solid);
-            for p in ours {
-                *p |= 0xFF00_0000;
-            }
-            // Fully transparent: the frame Windows draws, with its caption buttons.
-            windows.fill(0);
-        }
-    }
     let _ = BitBlt(hdc, client.left, client.top, w, h, mem, client.left, client.top, SRCCOPY);
+    if opaque_top > 0 {
+        title_rows(hdc, mem, client, opaque_top.min(h), clear_right.clamp(0, w), lit);
+    }
     SelectObject(mem, old);
     let _ = DeleteObject(bmp);
     let _ = DeleteDC(mem);
     st
+}
+
+/// The window's own title bar lies where Windows draws the frame: Windows reads its pixels'
+/// alpha there, which GDI leaves at 0 (see-through). Its `rows` are copied again from `mem`
+/// through bits of our own, opaque but for the `clear_right` pixels of Windows' buttons (and
+/// in those, opaque again for the one `lit`). Only the bar's rows: a whole window of such bits
+/// would be counted against the Viewer's own memory (a few MB), where GDI's bitmap is not.
+unsafe fn title_rows(hdc: HDC, mem: HDC, client: RECT, rows: i32, clear_right: i32, lit: Option<u8>) {
+    let w = client.right - client.left;
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            // Top-down: row 0 is the window's top.
+            biHeight: -rows,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let Ok(dib) = CreateDIBSection(hdc, &info, DIB_RGB_COLORS, &mut bits, None, 0) else { return };
+    let bar = CreateCompatibleDC(hdc);
+    if dib.is_invalid() || bits.is_null() || bar.is_invalid() {
+        if !bar.is_invalid() {
+            let _ = DeleteDC(bar);
+        }
+        let _ = DeleteObject(dib);
+        return;
+    }
+    let old = SelectObject(bar, dib);
+    let _ = BitBlt(bar, 0, 0, w, rows, mem, client.left, client.top, SRCCOPY);
+    let _ = GdiFlush();
+    // SAFETY: a w x rows top-down 32-bit DIB section, so `bits` holds w * rows pixels of four
+    // bytes, touched after GDI has finished drawing into it.
+    let px = std::slice::from_raw_parts_mut(bits as *mut u32, rows as usize * w as usize);
+    let solid = (w - clear_right) as usize;
+    let lit = lit.map(|i| {
+        let (x, bw) = qlite::documents::title_bar::system_button_span(i, w, clear_right);
+        let x = (x.max(0) as usize).min(w as usize);
+        (x, (x + bw.max(0) as usize).min(w as usize))
+    });
+    for row in px.chunks_exact_mut(w as usize) {
+        let (ours, windows) = row.split_at_mut(solid);
+        for p in ours {
+            *p |= 0xFF00_0000;
+        }
+        // Fully transparent: the frame Windows draws, with its caption buttons.
+        windows.fill(0);
+        if let Some((a, b)) = lit {
+            for p in &mut row[a..b] {
+                *p |= 0xFF00_0000;
+            }
+        }
+    }
+    let _ = BitBlt(hdc, client.left, client.top, w, rows, bar, 0, 0, SRCCOPY);
+    SelectObject(bar, old);
+    let _ = DeleteObject(dib);
+    let _ = DeleteDC(bar);
 }
 
 /// Paints `frame` onto `hdc`, whose client area is `client`.

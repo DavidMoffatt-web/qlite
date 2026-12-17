@@ -23,6 +23,7 @@ use windows::Win32::{
     },
     UI::{
         Controls::MARGINS,
+        Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT},
         HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
         WindowsAndMessaging::*,
     },
@@ -35,6 +36,40 @@ thread_local! {
     static EXTENDED: Cell<i32> = const { Cell::new(-1) };
     /// The caption colour last asked for and whether Windows took it.
     static TINT: Cell<Option<(u32, bool)>> = const { Cell::new(None) };
+    /// Windows' button under the mouse that the window lights itself (see `hover`).
+    static HOT: Cell<Option<u8>> = const { Cell::new(None) };
+}
+
+/// Follows the mouse over Windows' buttons where the DWM left them to the window (maximized):
+/// it lights none then, so the window draws the lit one itself. Every message passes here;
+/// none is consumed.
+pub unsafe fn hover(hwnd: HWND, msg: u32, wparam: WPARAM) {
+    if !on() {
+        return;
+    }
+    let hot = match msg {
+        WM_NCMOUSEMOVE => match wparam.0 as u32 {
+            HTMINBUTTON => Some(0),
+            HTMAXBUTTON => Some(1),
+            HTCLOSE => Some(2),
+            _ => None,
+        },
+        WM_NCMOUSELEAVE | WM_MOUSEMOVE | 0x02A3 /* WM_MOUSELEAVE */ => None,
+        _ => return,
+    };
+    if hot.is_some() {
+        // WM_NCMOUSELEAVE when the mouse leaves the button for anywhere.
+        let mut t = TRACKMOUSEEVENT {
+            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE | TME_NONCLIENT,
+            hwndTrack: hwnd,
+            dwHoverTime: 0,
+        };
+        let _ = TrackMouseEvent(&mut t);
+    }
+    if HOT.with(|h| h.replace(hot)) != hot {
+        let _ = windows::Win32::Graphics::Gdi::InvalidateRect(hwnd, None, false);
+    }
 }
 
 /// Asks Windows to paint its frame behind the caption buttons in `bar`, the bar's colour, so
@@ -75,6 +110,7 @@ pub unsafe fn set(hwnd: HWND, on: bool, recalc: bool) {
     ON.with(|o| o.set(on));
     EXTENDED.with(|e| e.set(-1));
     TINT.with(|t| t.set(None));
+    HOT.with(|h| h.set(None));
     if !on {
         let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
     }
@@ -124,7 +160,7 @@ pub unsafe fn metrics(hwnd: HWND) -> Caption {
     } else {
         3 * GetSystemMetricsForDpi(SM_CXSIZE, dpi)
     };
-    Caption { height, reserve, frame: None }
+    Caption { height, reserve, frame: None, hot: HOT.with(Cell::get), maximized: maximized(hwnd) }
 }
 
 /// Extends the frame over the strip, so Windows draws its caption buttons there. Called after

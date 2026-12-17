@@ -30,6 +30,12 @@ const MIN_DRAG: i32 = 48;
 
 // Segoe MDL2 Assets code points.
 const PIN: &str = "\u{E718}";
+const SYS_MIN: &str = "\u{E921}";
+const SYS_MAX: &str = "\u{E922}";
+const SYS_RESTORE: &str = "\u{E923}";
+const SYS_CLOSE: &str = "\u{E8BB}";
+/// Windows' caption glyphs are 10 px at 100%.
+const SYS_GLYPH: i32 = 10;
 const PINNED: &str = "\u{E840}";
 const OPEN: &str = "\u{E8A7}";
 const FIT_PAGE: &str = "\u{E9A6}";
@@ -55,6 +61,20 @@ pub struct Caption {
     /// The colour Windows paints behind its buttons, where the bar can't ask it for the bar's
     /// own colour (Windows 10): the bar takes this colour then, so the two match.
     pub frame: Option<Color>,
+    /// Windows' button under the mouse (0 minimize, 1 maximize, 2 close) where the window has
+    /// to show the hover itself: maximized, the DWM neither tracks nor lights them.
+    pub hot: Option<u8>,
+    /// Whether the window is maximized (the middle button restores).
+    pub maximized: bool,
+}
+
+/// Where Windows' button `i` (0 minimize, 1 maximize, 2 close) lies in the `reserve` pixels at
+/// the right of a bar `width` wide: its left edge and width.
+pub fn system_button_span(i: u8, width: i32, reserve: i32) -> (i32, i32) {
+    let start = width - reserve;
+    let a = start + reserve * i32::from(i) / 3;
+    let b = start + reserve * (i32::from(i) + 1) / 3;
+    (a, b - a)
 }
 
 /// One of the strip's buttons.
@@ -131,6 +151,9 @@ impl TitleBar {
         if x < right - ui.px(TITLE_PAD) {
             f.text(Rect::new(x, ty, right - ui.px(TITLE_PAD) - x, line), c.title, style);
         }
+        if let Some(i) = caption.hot.filter(|&i| i < 3) {
+            draw_system_button(f, &ui, i, caption, vp.width);
+        }
         let bar = TitleBar { height: h, buttons };
         for &(b, r) in &bar.buttons {
             bar.draw_button(f, &ui, b, r, c);
@@ -198,6 +221,32 @@ impl TitleBar {
     }
 }
 
+/// Windows' button `i` lit under the mouse, drawn as Windows draws it: a grey (red for
+/// close) block and the button's glyph.
+fn draw_system_button(f: &mut Frame, ui: &Viewport, i: u8, caption: Caption, width: i32) {
+    let s = theme::surround();
+    let dark = theme::is_dark();
+    let (x, w) = system_button_span(i, width, caption.reserve);
+    let r = Rect::new(x, -caption.height, w, caption.height);
+    let (bg, ink) = if i == 2 {
+        (Color::hex(0xC42B1C), Color::hex(0xFFFFFF))
+    } else if dark {
+        (Color::hex(0x2D2D2D), s.text)
+    } else {
+        (Color::hex(0xE5E5E5), s.text)
+    };
+    f.fill(r, bg);
+    let glyph = match i {
+        0 => SYS_MIN,
+        1 if caption.maximized => SYS_RESTORE,
+        1 => SYS_MAX,
+        _ => SYS_CLOSE,
+    };
+    let size = ui.px(SYS_GLYPH);
+    let style = TextStyle { family: Family::Icons, align: Align::Center, ..TextStyle::sized(size) }.colored(ink);
+    f.text(Rect::new(r.x, r.y + (r.h - size) / 2, r.w, size + ui.px(2)), glyph, style);
+}
+
 /// What the hint under button `b` says, or `None` for none.
 fn hint(b: Button, c: &Content) -> Option<String> {
     Some(match b {
@@ -233,6 +282,13 @@ fn draw_hint(f: &mut Frame, ui: &Viewport, r: Rect, text: &str, measure: &dyn Me
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn system_buttons_split_the_reserve() {
+        assert_eq!(super::system_button_span(0, 1000, 138), (862, 46));
+        assert_eq!(super::system_button_span(1, 1000, 138), (908, 46));
+        assert_eq!(super::system_button_span(2, 1000, 138), (954, 46));
+    }
+
     use super::*;
     use crate::documents::{FixedMeasure, Size, Steps};
 
@@ -249,7 +305,7 @@ mod tests {
         let p = Protection::Contained;
         let mut f = frame();
         let vp = Viewport::new(800, 600);
-        let bar = TitleBar::draw(&mut f, &vp, 0, Caption { height: 32, reserve: 138, frame: None }, &content(&p), &FixedMeasure);
+        let bar = TitleBar::draw(&mut f, &vp, 0, Caption { height: 32, reserve: 138, ..Default::default() }, &content(&p), &FixedMeasure);
         let right = 800 - 138;
         assert_eq!(bar.hit(right - 1, -16), Some(Button::Pin));
         assert_eq!(bar.hit(right - 41, -16), Some(Button::View));
@@ -266,7 +322,7 @@ mod tests {
         let p = Protection::Contained;
         let mut f = frame();
         let vp = Viewport::new(240, 600);
-        let bar = TitleBar::draw(&mut f, &vp, 0, Caption { height: 32, reserve: 138, frame: None }, &content(&p), &FixedMeasure);
+        let bar = TitleBar::draw(&mut f, &vp, 0, Caption { height: 32, reserve: 138, ..Default::default() }, &content(&p), &FixedMeasure);
         assert_eq!(bar.hit(101, -16), Some(Button::Pin));
         assert_eq!(bar.hit(61, -16), None);
     }
@@ -276,7 +332,7 @@ mod tests {
         let mut f = frame();
         let vp = Viewport::new(800, 600);
         let c = Content { title: "a.txt", page: None, view: None, pinned: Some(true), protection: None, open: false, hover: Some(Button::Pin) };
-        let bar = TitleBar::draw(&mut f, &vp, 0, Caption { height: 32, reserve: 138, frame: None }, &c, &FixedMeasure);
+        let bar = TitleBar::draw(&mut f, &vp, 0, Caption { height: 32, reserve: 138, ..Default::default() }, &c, &FixedMeasure);
         assert_eq!(bar.hit(800 - 138 - 41, -16), None);
         assert!(f.texts().iter().any(|t| *t == UNPIN_HINT), "the hint shows while hovered");
     }
