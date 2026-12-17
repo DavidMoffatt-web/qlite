@@ -1547,7 +1547,7 @@ unsafe fn paint(hwnd: HWND) {
         if v.shown.preview().document().busy() || v.shown.preview().thumbs_pending() {
             let _ = InvalidateRect(hwnd, None, false);
         }
-        if let Some(ms) = v.shown.preview().document().repaint_after() {
+        if let Some(ms) = v.shown.preview().document().repaint_after().or(v.shown.preview().thumbs_wait()) {
             SetTimer(hwnd, MEDIA_TIMER, ms, None);
         }
         trace("view done");

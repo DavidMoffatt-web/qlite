@@ -340,6 +340,8 @@ pub trait PageSource {
     const TEXT: bool = true;
     /// The settings key for its Fill/Fit choice (see [`Document::view_key`]).
     const VIEW_KEY: &'static str;
+    /// Whether a page thumbnail costs as much as decoding the whole page.
+    const COSTLY_THUMBNAILS: bool = false;
 
     /// Draws page `placed.index` at `placed.rect`, `scale` device pixels per page unit.
     fn draw_page(&mut self, f: &mut Frame, placed: &PlacedPage, scale: f64, window: Size, m: &dyn Measure);
@@ -401,6 +403,10 @@ impl<S: PageSource> Document for PagedDocument<S> {
 
     fn page_count(&self) -> Option<usize> {
         Some(self.stack.len())
+    }
+
+    fn thumbnails_costly(&self) -> bool {
+        S::COSTLY_THUMBNAILS
     }
 
     fn page_shape(&self, page: usize) -> Option<(f32, f32)> {

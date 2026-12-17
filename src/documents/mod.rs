@@ -237,6 +237,12 @@ pub trait Document {
     /// strip of page thumbnails. Other documents draw nothing.
     fn draw_thumbnail(&mut self, _f: &mut Frame, _page: usize, _rect: Rect, _m: &dyn Measure) {}
 
+    /// Whether each thumbnail costs a whole page's decode (a TIFF can't decode smaller): the
+    /// strip then waits until the preview has stayed open a moment, and draws one per paint.
+    fn thumbnails_costly(&self) -> bool {
+        false
+    }
+
     /// For a stack of pages: the scroll position that puts page `page` at the top of the
     /// window in `vp`'s mode and zoom (its margin showing above it). `None` past the last page.
     fn page_scroll(&self, _vp: &Viewport, _page: usize) -> Option<i32> {

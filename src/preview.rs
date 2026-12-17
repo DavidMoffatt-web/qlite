@@ -56,6 +56,9 @@ const MAX_PAGE_NOTCHES: u32 = 3;
 /// Time a paint may spend drawing page thumbnails (at least one is drawn): the rest are left
 /// blank and drawn in the paints that follow.
 const THUMB_BUDGET_MS: u128 = 12;
+/// How long a preview of costly thumbnails (TIFF) stays open before they are drawn: browsing
+/// past it with Space or the arrows then decodes no other page.
+const COSTLY_THUMB_WAIT_MS: u64 = 1000;
 
 /// How far the mouse moves before a press becomes a pan, until the window says
 /// (Windows' drag threshold).
@@ -104,6 +107,9 @@ pub struct Preview {
     strip: Strip,
     /// Thumbnails left as blanks last paint, to draw in the next one.
     thumbs_pending: bool,
+    /// When the shown file was first painted, and how long until costly thumbnails may start.
+    shown_at: Option<std::time::Instant>,
+    thumbs_wait: Option<u32>,
     /// The "Show all" bar as last drawn (empty when the document shows everything).
     show_all: ShowAllBar,
     /// "Show all" was clicked on something costly: the bar asks before reading the rest.
@@ -153,6 +159,8 @@ impl Preview {
             thumbnails: false,
             strip: Strip::default(),
             thumbs_pending: false,
+            shown_at: None,
+            thumbs_wait: None,
             show_all: ShowAllBar::default(),
             asking_all: false,
             wants_all: false,
@@ -333,6 +341,11 @@ impl Preview {
     /// input is handled.
     pub fn thumbs_pending(&self) -> bool {
         self.thumbs_pending
+    }
+
+    /// Milliseconds until the strip's costly thumbnails may be drawn: paint again then.
+    pub fn thumbs_wait(&self) -> Option<u32> {
+        self.thumbs_wait
     }
 
     /// The title bar's height, 0 when the Preview has none.
@@ -732,7 +745,7 @@ impl Preview {
     /// Draws the thumbnail strip at the end of `frame`, the thumbnail of `current` outlined.
     /// A first paint draws blanks; later ones draw thumbnails until [`THUMB_BUDGET_MS`] is
     /// spent (one at least), then blanks. True when a blank is left, to draw next paint.
-    fn draw_strip(&mut self, frame: &mut Frame, current: Option<usize>, first: bool, measure: &dyn Measure) -> bool {
+    fn draw_strip(&mut self, frame: &mut Frame, current: Option<usize>, first: bool, costly: bool, measure: &dyn Measure) -> bool {
         let ui = self.vp.zoomed(1.0);
         let dark = theme::is_dark();
         let (bg, edge, blank) = if dark {
@@ -752,7 +765,8 @@ impl Preview {
             if Some(page) == current {
                 frame.fill(Rect::new(r.x - 2 * b, r.y - 2 * b, r.w + 4 * b, r.h + 4 * b), accent);
             }
-            let late = drew > 0 && started.elapsed().as_millis() >= THUMB_BUDGET_MS;
+            // Costly ones one per paint, so input is handled between them.
+            let late = drew > 0 && (costly || started.elapsed().as_millis() >= THUMB_BUDGET_MS);
             if first || late {
                 frame.fill(r, blank);
                 pending = true;
@@ -820,12 +834,23 @@ impl Preview {
         // Thumbnails are left blank in a first paint (of the window or of a new file), so the
         // page shows as soon as it would without them.
         let first = !self.painted || self.swapped;
+        if first || self.shown_at.is_none() {
+            self.shown_at = Some(std::time::Instant::now());
+        }
         self.thumbs_pending = false;
+        self.thumbs_wait = None;
         if strip_w > 0 {
             let current = self.doc.page_at(&self.vp);
             let doc = &self.doc;
             self.strip.layout(&ui, strip_w, self.vp.height, pages.unwrap_or(0), current, |i| doc.page_shape(i));
-            self.thumbs_pending = self.draw_strip(&mut frame, current, first, measure);
+            let costly = self.doc.thumbnails_costly();
+            let open_ms = self.shown_at.map_or(0, |t| t.elapsed().as_millis() as u64);
+            let waiting = costly && open_ms < COSTLY_THUMB_WAIT_MS;
+            if waiting {
+                self.thumbs_wait = Some((COSTLY_THUMB_WAIT_MS - open_ms) as u32);
+            }
+            let pending = self.draw_strip(&mut frame, current, first || waiting, costly, measure);
+            self.thumbs_pending = pending && !waiting;
         } else {
             self.strip.clear();
         }

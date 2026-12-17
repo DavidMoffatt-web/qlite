@@ -97,6 +97,8 @@ impl PageSource for ImagePages {
     const KIND: &'static str = "image-pages";
     const VIEW_KEY: &'static str = "tiff";
     const TEXT: bool = false;
+    // WIC decodes a whole TIFF page (often one compressed strip) to make any part of it.
+    const COSTLY_THUMBNAILS: bool = true;
 
     fn draw_page(&mut self, f: &mut Frame, placed: &PlacedPage, _scale: f64, window: Size, _m: &dyn Measure) {
         f.fill(placed.rect, Color::WHITE);
