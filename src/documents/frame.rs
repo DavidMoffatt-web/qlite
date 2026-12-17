@@ -53,6 +53,8 @@ pub enum Family {
     Loaded(u16),
     /// Windows' icon font (Segoe MDL2 Assets), for the title bar's buttons.
     Icons,
+    /// Windows 11's icon font (Segoe Fluent Icons), which draws its caption buttons.
+    FluentIcons,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

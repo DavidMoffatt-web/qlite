@@ -1184,13 +1184,11 @@ fn apply_theme(hwnd: HWND) {
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
-        // With its own title bar, Windows' caption buttons are the DWM's to answer for.
-        if let Some(r) = super::caption::dwm_first(hwnd, msg, wparam, lparam) {
+        // With its own title bar, minimize, maximize and close are the window's to run.
+        if let Some(r) = super::caption::input(hwnd, msg, wparam, lparam) {
             return r;
         }
-        super::caption::hover(hwnd, msg, wparam);
         match msg {
-            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP if super::caption::system_button_click(hwnd, msg, wparam).is_some() => LRESULT(0),
             WM_NCCALCSIZE => super::caption::calc_size(hwnd, wparam, lparam).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
             WM_NCHITTEST => {
                 let (dx, dy) = offsets();
@@ -1204,7 +1202,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_SIZE => {
                 // Maximizing changes the title bar's height.
-                super::caption::extend(hwnd);
                 let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
             }
@@ -1495,7 +1492,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_DPICHANGED => {
                 let scale = placement::dpi_changed(hwnd, wparam.0, lparam);
-                super::caption::extend(hwnd);
                 STATE.with(|s| {
                     if let Some(v) = s.borrow_mut().as_mut() {
                         v.shown.preview_mut().set_scale(scale);
@@ -1534,11 +1530,7 @@ unsafe fn paint(hwnd: HWND) {
         let mut s = s.borrow_mut();
         let Some(v) = s.as_mut() else { return };
         let painting = Instant::now();
-        let caption = super::caption::on().then(|| {
-            let mut c = super::caption::metrics(hwnd);
-            c.frame = super::caption::tint(hwnd, qlite::documents::theme::surround().bg, qlite::documents::theme::is_dark());
-            c
-        });
+        let caption = super::caption::on().then(|| super::caption::metrics(hwnd));
         v.shown.preview_mut().set_caption(caption);
         let (mut frame, kind) = v.shown.preview_mut().paint(rc.right - rc.left, rc.bottom - rc.top, &v.gdi);
         let bar = v.shown.preview().caption_height();
@@ -1552,7 +1544,7 @@ unsafe fn paint(hwnd: HWND) {
         }
         trace("view done");
         let viewed = Instant::now();
-        let ps_stats = super::paint::paint_buffered(hdc, &v.gdi, &frame, rc, bar, caption.map_or(0, |c| c.reserve), caption.and_then(|c| c.hot));
+        let ps_stats = super::paint::paint_buffered(hdc, &v.gdi, &frame, rc);
         trace("draw done");
         debug::emit(|| {
             let since = match (kind, v.swapped_at.take()) {

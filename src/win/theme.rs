@@ -66,7 +66,7 @@ pub fn title_bar(hwnd: HWND, dark: bool) {
 }
 
 /// Windows' build number, 0 if it can't be read.
-fn build() -> u32 {
+pub(super) fn build() -> u32 {
     let mut buf = [0u16; 16];
     let mut size = std::mem::size_of_val(&buf) as u32;
     let ok = unsafe {
