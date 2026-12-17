@@ -126,6 +126,58 @@ pub fn fits(running: Kind, wanted: Kind) -> bool {
     (running == Kind::Contained) == (wanted == Kind::Contained)
 }
 
+/// ALL APPLICATION PACKAGES: every AppContainer.
+pub const ALL_PACKAGES_SID: &str = "S-1-15-2-1";
+/// Read and execute on a file: what a Viewer in the container needs on qlite.exe and
+/// pdfium.dll to load them.
+pub const READ_EXECUTE: u32 = 0x0012_00A9;
+
+/// Whether a file's permission list (`None`: no list, anyone may do anything) lets a process
+/// in the AppContainer `container_sid` read and run it. Windows checks such a process twice:
+/// as its user, and as a package, where only entries for ALL APPLICATION PACKAGES or the
+/// container itself count (Everyone or Users don't). The first check is the user's own rights
+/// and always passes for qlite's files; this is the second. Without it, a Viewer started there
+/// ends before it can open anything (STATUS_ACCESS_DENIED), as in a folder made with its own
+/// list that leaves packages out.
+pub fn packages_may_run<'a>(aces: Option<impl IntoIterator<Item = crate::settings::Ace<'a>>>, container_sid: &str) -> bool {
+    let Some(aces) = aces else { return true };
+    let (mut allowed, mut denied) = (0u32, 0u32);
+    for a in aces {
+        if a.inherit_only || !(a.sid == ALL_PACKAGES_SID || a.sid.eq_ignore_ascii_case(container_sid)) {
+            continue;
+        }
+        let mask = specific_file_rights(a.mask);
+        if a.allow {
+            allowed |= mask;
+        } else {
+            denied |= mask;
+        }
+    }
+    allowed & !denied & READ_EXECUTE == READ_EXECUTE
+}
+
+/// A file access mask with its generic rights spelled out as the file rights they stand for.
+fn specific_file_rights(mask: u32) -> u32 {
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    const GENERIC_EXECUTE: u32 = 0x2000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    let mut out = mask & 0x0FFF_FFFF;
+    if mask & GENERIC_ALL != 0 {
+        out |= 0x001F_01FF;
+    }
+    if mask & GENERIC_READ != 0 {
+        out |= 0x0012_0089;
+    }
+    if mask & GENERIC_WRITE != 0 {
+        out |= 0x0012_0116;
+    }
+    if mask & GENERIC_EXECUTE != 0 {
+        out |= 0x0012_00A0;
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------------------------
 // What a Viewer is given.
 

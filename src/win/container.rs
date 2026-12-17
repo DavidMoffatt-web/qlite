@@ -77,7 +77,7 @@ use super::{instance::Answer, low_spawn::Started};
 /// The AppContainer's name: one per user, made the first time it is needed.
 const PROFILE: PCWSTR = w!("qlite.preview");
 /// Read and execute, for the exe and the DLLs beside it.
-const READ_EXECUTE: u32 = 0x0012_00A9;
+const READ_EXECUTE: u32 = qlite::launch::READ_EXECUTE;
 
 // ---------------------------------------------------------------------------------------------
 // The Helper's part.
@@ -86,9 +86,16 @@ const READ_EXECUTE: u32 = 0x0012_00A9;
 /// from the container): later previews open at low integrity, until the settings are read again.
 static BROKEN: AtomicBool = AtomicBool::new(false);
 
+/// Set once, when the container is first made, if qlite.exe or pdfium.dll beside it doesn't
+/// let AppContainers read and run it (even after [`grant_exe`] tried): a Viewer started there
+/// would end before showing anything, and the user would see "the Viewer stopped while opening
+/// it" for that preview. Never cleared: the files' rights don't change while the Helper runs
+/// (an update or a move starts a new Helper).
+static UNREADABLE: AtomicBool = AtomicBool::new(false);
+
 /// Whether previews should still try the container.
 pub fn usable() -> bool {
-    !BROKEN.load(Ordering::Relaxed)
+    !BROKEN.load(Ordering::Relaxed) && !UNREADABLE.load(Ordering::Relaxed)
 }
 
 /// A Viewer couldn't be started in the container: later previews open at low integrity, until
@@ -123,7 +130,15 @@ fn sid() -> Option<PSID> {
     SID.get_or_init(|| {
         let sid = unsafe { make_sid() };
         match &sid {
-            Ok(_) => grant_exe(),
+            Ok(bytes) => {
+                let files = grant_exe();
+                let container = PSID(bytes.as_ptr() as *mut c_void);
+                if let Some(file) = files.iter().find(|f| !super::trust::packages_may_run(f, container)) {
+                    UNREADABLE.store(true, Ordering::Relaxed);
+                    let error = format!("{}: AppContainers may not read and run it", file.display());
+                    super::debug::emit(|| qlite::debug::Event::ContainerError { step: "rights", error: &error });
+                }
+            }
             Err(e) => super::debug::emit(|| qlite::debug::Event::ContainerError { step: "profile", error: e }),
         }
         sid.ok()
@@ -161,9 +176,10 @@ unsafe fn make_sid() -> Result<Vec<u8>, String> {
 /// low-integrity Viewers from that exe (0xC0000022), seen on David's PC. Only these two files,
 /// by name, each without inheritance (never other DLLs that happen to sit beside a copy in
 /// Downloads); a grant that fails (a shared copy the user can't change) is logged, and if the
-/// Viewer then can't start, [`note_exit`] falls back.
-fn grant_exe() {
-    let Ok(exe) = std::env::current_exe() else { return };
+/// Viewer then can't start, [`note_exit`] falls back. Returns the files, for the check that
+/// containers may now read them.
+fn grant_exe() -> Vec<PathBuf> {
+    let Ok(exe) = std::env::current_exe() else { return Vec::new() };
     let mut files = vec![exe.clone()];
     if let Some(dir) = exe.parent() {
         let pdfium = dir.join("pdfium.dll");
@@ -176,14 +192,19 @@ fn grant_exe() {
     let mut len = all.len() as u32;
     let sid = PSID(all.as_mut_ptr().cast());
     if unsafe { CreateWellKnownSid(WinBuiltinAnyPackageSid, None, sid, &mut len) }.is_err() {
-        return;
+        return files;
     }
-    for file in files {
-        if let Err(e) = unsafe { grant(&file, sid, READ_EXECUTE) } {
+    for file in &files {
+        // Already there (Program Files passes it on to what is made inside): nothing to write.
+        if super::trust::packages_may_run(file, sid) {
+            continue;
+        }
+        if let Err(e) = unsafe { grant(file, sid, READ_EXECUTE) } {
             let error = format!("{}: {e}", file.display());
             super::debug::emit(|| qlite::debug::Event::ContainerError { step: "grant", error: &error });
         }
     }
+    files
 }
 
 /// Adds an allow entry for `sid` with `mask` to the file `path` (no inheritance).
@@ -269,6 +290,10 @@ pub fn start(
     ready: Option<HANDLE>,
 ) -> Result<Started, (Reason, String)> {
     let sid = sid().ok_or((Reason::ContainerStartFailed, "no AppContainer profile".to_string()))?;
+    // The first Space can come before `prepare` has checked the files: sid() waits for it.
+    if UNREADABLE.load(Ordering::Relaxed) {
+        return Err((Reason::ContainerStartFailed, "AppContainers may not read and run qlite's files".to_string()));
+    }
     let opened = open_shared(path);
     launch.file_error = opened.as_ref().err().map(|e| e.raw_os_error().unwrap_or(ERROR_ACCESS_DENIED_CODE));
     let file = opened.ok().map(|f| HANDLE(f.into_raw_handle()));
