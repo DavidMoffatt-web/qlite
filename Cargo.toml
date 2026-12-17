@@ -73,6 +73,8 @@ features = [
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Registry",
   "Win32_System_RemoteDesktop",
+  # Reads another user's process file by id, for the admin window's "running for" line.
+  "Wdk_System_SystemInformation",
   "Win32_System_ProcessStatus",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
