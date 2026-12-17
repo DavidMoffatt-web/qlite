@@ -223,6 +223,9 @@ pdf = "fill"
 pptx = "fit"
 tiff = "fill"   # multi-page TIFF scans and faxes
 image = "fit"   # single pictures; fill scrolls a tall screenshot at window width
+# A strip of page thumbnails on the left of PDFs, slide decks and multi-page TIFFs (when the
+# window is wide enough); click one to go to that page. T in a Preview hides or shows it.
+thumbnails = true
 
 [media]
 # Audio and video start playing as soon as the Preview opens; false shows a video's first
@@ -297,6 +300,9 @@ container = true
 # Only ever open a file in the AppContainer: if it can't start, the Preview says why
 # (for example a qlite folder AppContainers can't read) and doesn't open the file.
 container_only = false
+# A shield in each Preview's title bar: green while the Preview runs in the AppContainer,
+# grey and crossed out while it doesn't (hover it for why). Off by default.
+shield = false
 
 [updates]
 # Look for a newer qlite when the settings window opens: one plain request to github.com,
@@ -346,6 +352,12 @@ pub struct Settings {
     /// Whether a file opens only in the AppContainer: if that can't start, the Preview says
     /// why instead of opening the file outside it (off by default).
     pub container_only: bool,
+    /// Whether each Preview's title bar shows the shield saying if it runs in the
+    /// AppContainer (off by default; an administrator may turn it on for everyone).
+    pub shield: bool,
+    /// Whether paged files (PDF, slides, multi-page TIFF) show a strip of page thumbnails on
+    /// the left. T in a Preview switches it.
+    pub thumbnails: bool,
     /// Whether audio and video start playing as soon as they open.
     pub autoplay: bool,
     /// How loud audio and video play, 0 to [`MAX_VOLUME`].
@@ -381,6 +393,8 @@ impl Default for Settings {
             trusted_servers: Vec::new(),
             container: true,
             container_only: false,
+            shield: false,
+            thumbnails: true,
             autoplay: true,
             volume: MAX_VOLUME,
             program_hash: false,
@@ -692,6 +706,7 @@ const FIELDS: &[Field] = &[
             Ok(())
         },
     },
+    flag!("view", "thumbnails", thumbnails),
     flag!("media", "autoplay", autoplay),
     Field {
         section: "media",
@@ -738,6 +753,7 @@ const FIELDS: &[Field] = &[
     },
     flag!("security", "container", container),
     flag!("security", "container_only", container_only),
+    flag!("security", "shield", shield),
     flag!("updates", "check", update_check),
     Field {
         section: "updates",
@@ -1421,6 +1437,8 @@ pub enum Change {
     Theme(Choice),
     /// The volume last set on an audio or video Preview's slider (0 to [`MAX_VOLUME`]).
     Volume(u8),
+    /// Page thumbnails shown or hidden with T.
+    Thumbnails(bool),
 }
 
 impl Change {
@@ -1431,6 +1449,7 @@ impl Change {
             Change::View(key, mode) => vec![Edit::Set { section: "view", key, value: quoted(mode.name()) }],
             Change::Theme(choice) => vec![Edit::Set { section: "view", key: "theme", value: quoted(choice.name()) }],
             Change::Volume(v) => vec![Edit::Set { section: "media", key: "volume", value: v.min(MAX_VOLUME).to_string() }],
+            Change::Thumbnails(on) => vec![Edit::Set { section: "view", key: "thumbnails", value: on.to_string() }],
         }
     }
 

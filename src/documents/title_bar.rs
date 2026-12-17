@@ -1,0 +1,280 @@
+//! The Preview's own title bar: the strip at the top of the window where Windows' title bar
+//! would be, drawn by qlite so its buttons can sit beside Windows' minimize, maximize and close
+//! (which Windows still draws over the strip's right end). Left to right: the page counter
+//! and the file's name, then the shield, Open, Fill / Fit and Pin.
+//!
+//! Platform-free. The strip lies just above the content, at window rows `-height..0` in the
+//! content's coordinates, so the Preview hit-tests and draws it with the content's points and
+//! the window moves the whole frame down by `height` before painting it.
+//!
+//! Buttons are glyphs from Segoe MDL2 Assets ([`Family::Icons`]), the icon font Windows has
+//! had since Windows 10 and draws its own title bar buttons with. Nothing to load.
+
+use super::shield::{cross_points, shield_rows, wrap, Protection};
+use super::{theme, Align, Color, Family, Frame, Measure, Rect, TextStyle, ViewMode, Viewport};
+
+// Metrics at 96 dpi (the strip does not zoom with the content).
+const BUTTON_W: i32 = 40;
+/// Glyph size: as Windows draws its caption buttons' glyphs, a little larger.
+const GLYPH: i32 = 14;
+const FONT: i32 = 12;
+const TITLE_PAD: i32 = 12;
+/// Between the page counter and the name.
+const COUNTER_GAP: i32 = 10;
+const SHIELD_W: i32 = 12;
+const SHIELD_H: i32 = 14;
+const HINT_PAD: i32 = 6;
+const HINT_W: i32 = 340;
+/// The least room the name keeps before buttons are dropped, so the strip stays draggable.
+const MIN_DRAG: i32 = 48;
+
+// Segoe MDL2 Assets code points.
+const PIN: &str = "\u{E718}";
+const PINNED: &str = "\u{E840}";
+const OPEN: &str = "\u{E8A7}";
+const FIT_PAGE: &str = "\u{E9A6}";
+const FILL_WIDTH: &str = "\u{E740}";
+
+const SAFE: Color = Color::hex(0x3FA45B);
+const UNSAFE: Color = Color::hex(0x8A8A8A);
+const CROSS: Color = Color::hex(0xE5484D);
+const HINT: [Color; 3] = [Color::hex(0x6A6A6A), Color::hex(0x202020), Color::hex(0xE8E8E8)];
+
+pub const OPEN_HINT: &str = "Open in its default app";
+pub const PIN_HINT: &str = "Keep this preview open (P)";
+pub const UNPIN_HINT: &str = "Unpin (P)";
+pub const FILL_HINT: &str = "Fill: as wide as the window. Click for Fit (F)";
+pub const FIT_HINT: &str = "Fit: the whole page in view. Click for Fill (F)";
+
+/// The strip's size, from the window: its height, and how much of its right end Windows' own
+/// buttons take.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Caption {
+    pub height: i32,
+    pub reserve: i32,
+}
+
+/// One of the strip's buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Shield,
+    Open,
+    View,
+    Pin,
+}
+
+/// What the strip shows this time.
+pub struct Content<'a> {
+    pub title: &'a str,
+    /// (page at the top, pages) for a stack of pages.
+    pub page: Option<(usize, usize)>,
+    /// How the document is sized, for one with Fill / Fit.
+    pub view: Option<ViewMode>,
+    /// Whether the window is pinned, or `None` for no Pin button.
+    pub pinned: Option<bool>,
+    pub protection: Option<&'a Protection>,
+    pub open: bool,
+    pub hover: Option<Button>,
+}
+
+/// Where the strip and its buttons were drawn, in content coordinates, for hit-testing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TitleBar {
+    height: i32,
+    buttons: Vec<(Button, Rect)>,
+}
+
+impl TitleBar {
+    /// Lays the strip out across the window, from content column `left` (0, or less with page
+    /// thumbnails left of the content) to the content's right edge, and draws it at the end
+    /// of `f`.
+    pub fn draw(f: &mut Frame, vp: &Viewport, left: i32, caption: Caption, c: &Content, measure: &dyn Measure) -> TitleBar {
+        let ui = vp.zoomed(1.0);
+        let h = caption.height;
+        if h <= 0 {
+            return TitleBar::default();
+        }
+        let s = theme::surround();
+        f.fill(Rect::new(left, -h, vp.width - left, h), s.bg);
+        // Buttons from the right, as many as fit.
+        let wanted = [
+            (Button::Pin, c.pinned.is_some()),
+            (Button::View, c.view.is_some()),
+            (Button::Open, c.open),
+            (Button::Shield, c.protection.is_some()),
+        ];
+        let bw = ui.px(BUTTON_W);
+        let mut right = vp.width - caption.reserve;
+        let mut buttons = Vec::new();
+        for (b, on) in wanted {
+            if on && right - bw >= left + ui.px(MIN_DRAG) {
+                right -= bw;
+                buttons.push((b, Rect::new(right, -h, bw, h)));
+            }
+        }
+        // The title, clipped where the buttons start.
+        let style = TextStyle::sized(ui.px(FONT)).colored(s.title);
+        let line = measure.line_height(&style);
+        let ty = -h + (h - line) / 2;
+        let mut x = left + ui.px(TITLE_PAD);
+        if let Some((page, pages)) = c.page {
+            let counter = format!("{} / {}", page + 1, pages);
+            let w = measure.text_width(&counter, &style);
+            if x + w < right {
+                f.text(Rect::new(x, ty, w + 1, line), counter, style.colored(s.soft));
+                x += w + ui.px(COUNTER_GAP);
+            }
+        }
+        if x < right - ui.px(TITLE_PAD) {
+            f.text(Rect::new(x, ty, right - ui.px(TITLE_PAD) - x, line), c.title, style);
+        }
+        let bar = TitleBar { height: h, buttons };
+        for &(b, r) in &bar.buttons {
+            bar.draw_button(f, &ui, b, r, c);
+        }
+        if let Some((b, r)) = c.hover.and_then(|b| bar.rect(b).map(|r| (b, r))) {
+            if let Some(hint) = hint(b, c) {
+                draw_hint(f, &ui, r, &hint, measure);
+            }
+        }
+        bar
+    }
+
+    fn draw_button(&self, f: &mut Frame, ui: &Viewport, b: Button, r: Rect, c: &Content) {
+        let s = theme::surround();
+        let dark = theme::is_dark();
+        if c.hover == Some(b) {
+            f.fill(r, if dark { Color::hex(0x3D3D3D) } else { Color::hex(0xD6D6D6) });
+        }
+        let accent = if dark { Color::hex(0x4CC2FF) } else { Color::hex(0x0067C0) };
+        let glyph = |f: &mut Frame, text: &str, color: Color| {
+            let style = TextStyle { family: Family::Icons, align: Align::Center, ..TextStyle::sized(ui.px(GLYPH)) }.colored(color);
+            let y = r.y + (r.h - ui.px(GLYPH)) / 2;
+            f.text(Rect::new(r.x, y, r.w, ui.px(GLYPH) + ui.px(2)), text, style);
+        };
+        match b {
+            Button::Pin if c.pinned == Some(true) => glyph(f, PINNED, accent),
+            Button::Pin => glyph(f, PIN, s.text),
+            Button::Open => glyph(f, OPEN, s.text),
+            Button::View => glyph(f, if c.view == Some(ViewMode::Fit) { FIT_PAGE } else { FILL_WIDTH }, s.text),
+            Button::Shield => {
+                let Some(p) = c.protection else { return };
+                let (sw, sh) = (ui.px(SHIELD_W), ui.px(SHIELD_H));
+                let (sx, sy) = (r.x + (r.w - sw) / 2, r.y + (r.h - sh) / 2);
+                let color = if p.protected() { SAFE } else { UNSAFE };
+                for (dy, inset) in shield_rows(sw, sh) {
+                    f.fill(Rect::new(sx + inset, sy + dy, sw - 2 * inset, 1), color);
+                }
+                if !p.protected() {
+                    let t = ui.px(1).max(2);
+                    for (x, y) in cross_points(sw, sh) {
+                        f.fill(Rect::new(sx + x - t / 2, sy + y - t / 2, t, t), CROSS);
+                    }
+                }
+            }
+        }
+    }
+
+    fn rect(&self, b: Button) -> Option<Rect> {
+        self.buttons.iter().find(|(x, _)| *x == b).map(|(_, r)| *r)
+    }
+
+    /// The strip's height (0 when there is none).
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
+    /// The button under content point (`x`, `y`), if any.
+    pub fn hit(&self, x: i32, y: i32) -> Option<Button> {
+        self.buttons.iter().find(|(_, r)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom()).map(|(b, _)| *b)
+    }
+
+    /// True if content point (`x`, `y`) is on the strip (a button or not).
+    pub fn on_strip(&self, y: i32) -> bool {
+        self.height > 0 && y < 0 && y >= -self.height
+    }
+}
+
+/// What the hint under button `b` says, or `None` for none.
+fn hint(b: Button, c: &Content) -> Option<String> {
+    Some(match b {
+        Button::Pin if c.pinned == Some(true) => UNPIN_HINT.to_string(),
+        Button::Pin => PIN_HINT.to_string(),
+        Button::Open => OPEN_HINT.to_string(),
+        Button::View if c.view == Some(ViewMode::Fit) => FIT_HINT.to_string(),
+        Button::View => FILL_HINT.to_string(),
+        Button::Shield => c.protection?.hint(),
+    })
+}
+
+/// The hint box just under button `r` (at the top of the content), right-aligned to it and
+/// kept inside the window, wrapped to [`HINT_W`].
+fn draw_hint(f: &mut Frame, ui: &Viewport, r: Rect, text: &str, measure: &dyn Measure) {
+    let b = ui.px(1);
+    let [edge, bg, ink] = HINT;
+    let style = TextStyle::sized(ui.px(FONT)).colored(ink);
+    let pad = ui.px(HINT_PAD);
+    let max = ui.px(HINT_W).min(r.right() - ui.px(8) - 2 * pad).max(ui.px(80));
+    let lines = wrap(text, max, &style, measure);
+    let line_h = measure.line_height(&style);
+    let w = lines.iter().map(|l| measure.text_width(l, &style)).max().unwrap_or(0) + 2 * pad;
+    let h = line_h * lines.len() as i32 + pad;
+    let x = (r.right() - w).max(ui.px(8));
+    let y = r.bottom() + ui.px(4);
+    f.fill(Rect::new(x - b, y - b, w + 2 * b, h + 2 * b), edge);
+    f.fill(Rect::new(x, y, w, h), bg);
+    for (i, line) in lines.into_iter().enumerate() {
+        f.text(Rect::new(x + pad, y + pad / 2 + i as i32 * line_h, w - 2 * pad, line_h), line, style);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::documents::{FixedMeasure, Size, Steps};
+
+    fn frame() -> Frame {
+        Frame::new(Color::BLACK, Size::default(), Steps::for_viewport(&Viewport::new(800, 600)))
+    }
+
+    fn content<'a>(p: &'a Protection) -> Content<'a> {
+        Content { title: "report.pdf", page: Some((2, 12)), view: Some(ViewMode::Fill), pinned: Some(false), protection: Some(p), open: true, hover: None }
+    }
+
+    #[test]
+    fn buttons_sit_left_of_windows_own_in_order() {
+        let p = Protection::Contained;
+        let mut f = frame();
+        let vp = Viewport::new(800, 600);
+        let bar = TitleBar::draw(&mut f, &vp, 0, Caption { height: 32, reserve: 138 }, &content(&p), &FixedMeasure);
+        let right = 800 - 138;
+        assert_eq!(bar.hit(right - 1, -16), Some(Button::Pin));
+        assert_eq!(bar.hit(right - 41, -16), Some(Button::View));
+        assert_eq!(bar.hit(right - 81, -16), Some(Button::Open));
+        assert_eq!(bar.hit(right - 121, -16), Some(Button::Shield));
+        assert_eq!(bar.hit(right + 1, -16), None, "Windows' buttons are left alone");
+        assert_eq!(bar.hit(right - 1, 1), None, "the content is not the strip");
+        assert!(f.texts().iter().any(|t| *t == "3 / 12"));
+        assert!(f.texts().iter().any(|t| *t == "report.pdf"));
+    }
+
+    #[test]
+    fn a_narrow_window_drops_buttons_but_stays_draggable() {
+        let p = Protection::Contained;
+        let mut f = frame();
+        let vp = Viewport::new(240, 600);
+        let bar = TitleBar::draw(&mut f, &vp, 0, Caption { height: 32, reserve: 138 }, &content(&p), &FixedMeasure);
+        assert_eq!(bar.hit(101, -16), Some(Button::Pin));
+        assert_eq!(bar.hit(61, -16), None);
+    }
+
+    #[test]
+    fn hidden_buttons_take_no_room() {
+        let mut f = frame();
+        let vp = Viewport::new(800, 600);
+        let c = Content { title: "a.txt", page: None, view: None, pinned: Some(true), protection: None, open: false, hover: Some(Button::Pin) };
+        let bar = TitleBar::draw(&mut f, &vp, 0, Caption { height: 32, reserve: 138 }, &c, &FixedMeasure);
+        assert_eq!(bar.hit(800 - 138 - 41, -16), None);
+        assert!(f.texts().iter().any(|t| *t == UNPIN_HINT), "the hint shows while hovered");
+    }
+}

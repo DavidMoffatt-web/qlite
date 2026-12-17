@@ -62,8 +62,20 @@ styled spreadsheets and email bodies keep their own colours.
 ## Fill and fit
 
 Each kind of preview opens either filling the window's width or fitting a whole page or picture in
-view. The Fill / Fit button at the top right of a preview, or the F key, switches it and remembers
+view. The Fill / Fit button in the preview's title bar, or the F key, switches it and remembers
 your choice for that kind of file.
+
+## Title bar buttons
+
+Beside minimize, maximize and close, a preview's title bar has Pin (keep it open while you look at
+other files, or P), Fill / Fit, and Open, which opens the file in its default app and closes the
+preview. Open isn't offered for programs and scripts. Paged files show the page you're on, as
+"3 / 12", before the file's name.
+
+A shield showing whether the preview runs in the AppContainer sandbox can be added there too:
+tick **Show a shield in each Preview's title bar** on the Advanced tab, or set `shield = true`
+under `[security]`. It's off by default; on a shared host an administrator can turn it on for
+everyone.
 
 ## Portable
 

@@ -51,6 +51,8 @@ pub enum Family {
     /// A face loaded from the file being previewed (a font file), by the id
     /// [`font::face_name`](super::font::face_name) gives the name of.
     Loaded(u16),
+    /// Windows' icon font (Segoe MDL2 Assets), for the title bar's buttons.
+    Icons,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -212,6 +214,27 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Moves everything by (`dx`, `dy`) pixels: the window's own title bar and the page
+    /// thumbnails sit above and left of the content, which is drawn in coordinates that start
+    /// below and right of them.
+    pub fn shift(&mut self, dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        for item in &mut self.items {
+            match item {
+                Item::Fill { rect, .. } | Item::Text { rect, .. } | Item::Bitmap { rect, .. } | Item::Shape { rect, .. } => {
+                    rect.x += dx;
+                    rect.y += dy;
+                }
+            }
+        }
+        for m in &mut self.marks {
+            m.x += dx;
+            m.y += dy;
+        }
+    }
+
     pub fn new(background: Color, extent: Size, steps: Steps) -> Self {
         Frame { background, extent, steps, items: Vec::new(), marks: Vec::new() }
     }

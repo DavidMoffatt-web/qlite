@@ -479,18 +479,21 @@ pub fn save_message(change: &Change) -> Option<String> {
         Change::Window(r) => Some(format!("window:{},{},{},{}", r.x, r.y, r.width, r.height)),
         Change::View(key, mode) => Some(format!("view:{key}={}", mode.name())),
         Change::Volume(v) => Some(format!("volume:{v}")),
+        Change::Thumbnails(on) => Some(format!("thumbnails:{on}")),
         Change::Theme(_) => None,
     }
 }
 
 /// The change a [`SAVE_SETTING`] message asks for. The sender is a process that reads files
-/// nobody vouches for, so anything but a sensible placement, a known Fill/Fit choice or a
-/// volume from 0 to 100 is refused.
+/// nobody vouches for, so anything but a sensible placement, a known Fill/Fit choice, a
+/// volume from 0 to 100 or thumbnails on or off is refused.
 pub fn parse_save(data: &str) -> Option<Change> {
     match data.split_once(':')? {
         ("window", rect) => parse_window(rect).map(Change::Window),
         ("view", view) => parse_view(view).map(|(key, mode)| Change::View(key, mode)),
         ("volume", v) => crate::settings::parse_volume(v).map(Change::Volume),
+        ("thumbnails", "true") => Some(Change::Thumbnails(true)),
+        ("thumbnails", "false") => Some(Change::Thumbnails(false)),
         _ => None,
     }
 }

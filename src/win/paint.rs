@@ -62,6 +62,7 @@ impl Gdi {
                 Family::Sans => w!("Segoe UI"),
                 Family::Serif => w!("Cambria"),
                 Family::Mono => w!("Consolas"),
+                Family::Icons => w!("Segoe MDL2 Assets"),
                 // A font file's own face, loaded for this process while its preview is open.
                 Family::Loaded(id) => match qlite::documents::font::face_name(id) {
                     Some(name) => {
@@ -140,13 +141,34 @@ fn rect(r: Rect) -> RECT {
 /// window in one step, so the screen never shows a half-drawn frame (the background filled
 /// but page tiles or the selection not drawn yet) while a drag repaints quickly. The bitmap
 /// lives only for this paint. If it can't be made, paints straight onto `hdc`.
-pub unsafe fn paint_buffered(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT) -> PaintStats {
+pub unsafe fn paint_buffered(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT, opaque_top: i32) -> PaintStats {
     let (w, h) = (client.right - client.left, client.bottom - client.top);
     if w <= 0 || h <= 0 {
         return paint_frame(hdc, gdi, frame, client);
     }
     let mem = CreateCompatibleDC(hdc);
-    let bmp = CreateCompatibleBitmap(hdc, w, h);
+    // The window's own title bar lies where Windows draws the frame: Windows reads its pixels'
+    // alpha there, which GDI leaves at 0 (see-through). Painted into bits of our own, so the
+    // strip's alpha can be set before it is copied to the window.
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let bmp = if opaque_top > 0 {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                // Top-down: row 0 is the window's top.
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        CreateDIBSection(hdc, &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap_or_default()
+    } else {
+        CreateCompatibleBitmap(hdc, w, h)
+    };
     if mem.is_invalid() || bmp.is_invalid() {
         if !bmp.is_invalid() {
             let _ = DeleteObject(bmp);
@@ -158,6 +180,16 @@ pub unsafe fn paint_buffered(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT) -
     }
     let old = SelectObject(mem, bmp);
     let st = paint_frame(mem, gdi, frame, client);
+    if opaque_top > 0 && !bits.is_null() {
+        let _ = GdiFlush();
+        let rows = opaque_top.min(h) as usize;
+        // SAFETY: a w x h top-down 32-bit DIB section, so `bits` holds w * h pixels of four
+        // bytes; only its first `rows` rows are touched, after GDI has finished drawing.
+        let px = std::slice::from_raw_parts_mut(bits as *mut u32, rows * w as usize);
+        for p in px {
+            *p |= 0xFF00_0000;
+        }
+    }
     let _ = BitBlt(hdc, client.left, client.top, w, h, mem, client.left, client.top, SRCCOPY);
     SelectObject(mem, old);
     let _ = DeleteObject(bmp);

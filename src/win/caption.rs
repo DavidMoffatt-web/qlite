@@ -1,0 +1,182 @@
+//! The Preview draws its own title bar, so its buttons can sit beside Windows' minimize,
+//! maximize and close (see `qlite::documents::title_bar`).
+//!
+//! The window keeps Windows' frame: the side and bottom edges, the shadow, and the three
+//! caption buttons, which the Desktop Window Manager still draws and handles (Windows 11's
+//! snap layouts too). Only the title bar's space becomes client area (WM_NCCALCSIZE), the
+//! frame is extended over it so the caption buttons stay (DwmExtendFrameIntoClientArea), and
+//! WM_NCHITTEST says which of its points drag the window, resize it from the top, or press
+//! one of the Preview's buttons. The approach of Microsoft's "Custom Window Frame Using DWM".
+//!
+//! Off when the Preview sits in another program's frame (hosted, no title bar at all) and when
+//! desktop composition is off (then Windows draws a plain title bar and its buttons stay over
+//! the content, as before).
+
+use std::cell::Cell;
+
+use qlite::documents::title_bar::Caption;
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Graphics::{
+        Dwm::{DwmDefWindowProc, DwmExtendFrameIntoClientArea, DwmGetWindowAttribute, DwmIsCompositionEnabled, DWMWA_CAPTION_BUTTON_BOUNDS},
+        Gdi::ScreenToClient,
+    },
+    UI::{
+        Controls::MARGINS,
+        HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+        WindowsAndMessaging::*,
+    },
+};
+
+thread_local! {
+    /// Whether this thread's Preview draws its own title bar.
+    static ON: Cell<bool> = const { Cell::new(false) };
+    /// The frame extension last asked for, so a resize that keeps it costs no DWM call.
+    static EXTENDED: Cell<i32> = const { Cell::new(-1) };
+}
+
+/// Whether a Preview can draw its own title bar here: desktop composition is on (always, from
+/// Windows 8 on, Citrix and Remote Desktop sessions included).
+pub fn possible() -> bool {
+    unsafe { DwmIsCompositionEnabled().is_ok_and(|on| on.as_bool()) }
+}
+
+pub fn on() -> bool {
+    ON.with(Cell::get)
+}
+
+/// Before the window exists: it is created with its own title bar (or not).
+pub fn start(on: bool) {
+    ON.with(|o| o.set(on));
+}
+
+/// Turns the window's own title bar on or off (hosting, leaving the host). The frame is
+/// recalculated: the caller's SetWindowPos with SWP_FRAMECHANGED does it, or this does.
+pub unsafe fn set(hwnd: HWND, on: bool, recalc: bool) {
+    ON.with(|o| o.set(on));
+    EXTENDED.with(|e| e.set(-1));
+    if !on {
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
+    }
+    if recalc {
+        let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags);
+    }
+    extend(hwnd);
+}
+
+/// The frame's thickness above the client area that Windows would give a sizable window
+/// (resize border plus padding), at the window's DPI.
+unsafe fn frame_y(dpi: u32) -> i32 {
+    GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+}
+
+fn maximized(hwnd: HWND) -> bool {
+    unsafe { IsZoomed(hwnd).as_bool() }
+}
+
+/// The strip's height and the room Windows' buttons take at its right end, in client pixels.
+pub unsafe fn metrics(hwnd: HWND) -> Caption {
+    let dpi = GetDpiForWindow(hwnd).max(96);
+    let caption = GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
+    // Not maximized, the client area starts at the window's top edge, so the strip also takes
+    // the resize border's place, as Windows' own title bar does. Maximized, that border is off
+    // the screen and the client area starts below it.
+    let height = if maximized(hwnd) { caption } else { caption + frame_y(dpi) };
+    let mut client = RECT::default();
+    let _ = GetClientRect(hwnd, &mut client);
+    let mut bounds = RECT::default();
+    let size = std::mem::size_of::<RECT>() as u32;
+    let reserve = if DwmGetWindowAttribute(hwnd, DWMWA_CAPTION_BUTTON_BOUNDS, (&mut bounds as *mut RECT).cast(), size).is_ok() && bounds.right > bounds.left {
+        // The bounds are in window coordinates: the client area starts at the side border.
+        let mut window = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut window);
+        let mut origin = POINT::default();
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut origin);
+        let left_in_client = bounds.left - (origin.x - window.left);
+        (client.right - left_in_client).max(0)
+    } else {
+        3 * GetSystemMetricsForDpi(SM_CXSIZE, dpi)
+    };
+    Caption { height, reserve }
+}
+
+/// Extends the frame over the strip, so Windows draws its caption buttons there. Called after
+/// a size change: maximizing changes the strip's height.
+pub unsafe fn extend(hwnd: HWND) {
+    if !on() {
+        return;
+    }
+    let h = metrics(hwnd).height;
+    if EXTENDED.with(|e| e.replace(h)) != h {
+        let m = MARGINS { cyTopHeight: h, ..Default::default() };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
+    }
+}
+
+/// WM_NCCALCSIZE: the client area takes the title bar's place too. `None` when the window
+/// keeps Windows' title bar.
+pub unsafe fn calc_size(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    if !on() || wparam.0 == 0 {
+        return None;
+    }
+    // SAFETY: with wparam TRUE, lparam points at the NCCALCSIZE_PARAMS Windows passes.
+    let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+    let top = params.rgrc[0].top;
+    // Windows' own sides and bottom.
+    let r = DefWindowProcW(hwnd, WM_NCCALCSIZE, wparam, lparam);
+    params.rgrc[0].top = top;
+    if maximized(hwnd) {
+        // The window hangs past the screen by its frame: keep the strip on screen.
+        params.rgrc[0].top += frame_y(GetDpiForWindow(hwnd).max(96));
+    }
+    Some(r)
+}
+
+/// Every message goes past the DWM first while the window draws its own title bar: it
+/// answers for the caption buttons (hover, press, Windows 11's snap layouts).
+pub unsafe fn dwm_first(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    if !on() {
+        return None;
+    }
+    let mut r = LRESULT(0);
+    DwmDefWindowProc(hwnd, msg, wparam, lparam, &mut r).as_bool().then_some(r)
+}
+
+/// WM_NCHITTEST: what the point at screen `lparam` is. `on_button(x, y)` says if a client
+/// point is on one of the Preview's own buttons. `None` lets the window's usual answer stand.
+pub unsafe fn hit_test(hwnd: HWND, lparam: LPARAM, on_button: impl Fn(i32, i32) -> bool) -> Option<LRESULT> {
+    if !on() {
+        return None;
+    }
+    // Windows' sides, bottom and corners.
+    let hit = DefWindowProcW(hwnd, WM_NCHITTEST, WPARAM(0), lparam);
+    if hit.0 as u32 != HTCLIENT {
+        return Some(hit);
+    }
+    let mut pt = POINT { x: (lparam.0 & 0xFFFF) as i16 as i32, y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32 };
+    let _ = ScreenToClient(hwnd, &mut pt);
+    let c = metrics(hwnd);
+    if pt.y >= c.height {
+        return Some(hit);
+    }
+    let dpi = GetDpiForWindow(hwnd).max(96);
+    if !maximized(hwnd) && pt.y < frame_y(dpi) {
+        // The top edge resizes, as on a window with Windows' title bar.
+        let mut client = RECT::default();
+        let _ = GetClientRect(hwnd, &mut client);
+        let corner = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) * 4;
+        let ht = if pt.x < corner {
+            HTTOPLEFT
+        } else if pt.x >= client.right - corner {
+            HTTOPRIGHT
+        } else {
+            HTTOP
+        };
+        return Some(LRESULT(ht as isize));
+    }
+    if on_button(pt.x, pt.y) {
+        return Some(hit);
+    }
+    Some(LRESULT(HTCAPTION as isize))
+}

@@ -150,6 +150,8 @@ unsafe fn apply_host(hwnd: HWND, spec: HostSpec, user_theme: Choice) {
     }
     let style = WS_POPUP.0 | WS_CLIPCHILDREN.0 | if visible { WS_VISIBLE.0 } else { 0 };
     SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+    // No title bar in the host's frame: the frame change below applies it.
+    super::caption::set(hwnd, false, false);
     let (corners, frame) = (spec.corners, spec.frame);
     HOSTED.with(|h| *h.borrow_mut() = Some(spec));
     host_corners(hwnd, corners);
@@ -186,6 +188,8 @@ unsafe fn leave_host(hwnd: HWND) {
     let visible = IsWindowVisible(hwnd).as_bool();
     let style = WS_OVERLAPPEDWINDOW.0 | if visible { WS_VISIBLE.0 } else { 0 };
     SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+    // Its own title bar again: the frame change below applies it.
+    super::caption::set(hwnd, super::caption::possible(), false);
     host_corners(hwnd, qlite::host_frame::Corners::Round);
     STATE.with(|s| {
         if let Some(v) = s.borrow_mut().as_mut() {
@@ -311,11 +315,13 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     if let Some(key) = shown.preview().document().view_key() {
         shown.preview_mut().set_mode(settings.view_mode(key));
     }
+    shown.preview_mut().set_thumbnails(settings.thumbnails);
     if args.bench {
         // A bench run cannot be pinned: no Pin button.
         shown.preview_mut().set_pinned(None);
-    } else if refused.is_none() {
-        // The shield: in the AppContainer or not, and why (a refusal card opened nothing).
+    } else if refused.is_none() && settings.shield {
+        // The shield, if asked for: in the AppContainer or not, and why (a refusal card
+        // opened nothing).
         shown.preview_mut().set_protection(Some(protection()));
     }
     let window = settings.window;
@@ -407,6 +413,12 @@ fn log_open(swap: bool, shown: &ShownFile, opening: Instant, failed: bool) {
 }
 
 unsafe fn set_title(hwnd: HWND) {
+    STATE.with(|s| {
+        if let Some(v) = s.borrow_mut().as_mut() {
+            let (name, open) = (v.shown.title().to_string(), !v.bench && super::open_file::offered(v.shown.path()));
+            v.shown.preview_mut().set_title(&name, open);
+        }
+    });
     let Some(title) = STATE.with(|s| s.borrow().as_ref().map(|v| v.shown.window_title())) else { return };
     let wide: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
     let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
@@ -496,6 +508,28 @@ fn swap_to(hwnd: HWND, path: &Path) -> bool {
     swapped
 }
 
+/// The thumbnail strip's width and the title bar's height: a client point less these is the
+/// content's point (the Preview's points).
+fn offsets() -> (i32, i32) {
+    STATE.with(|s| s.borrow().as_ref().map_or((0, 0), |v| (v.shown.preview().strip_width(), v.shown.preview().caption_height())))
+}
+
+/// The title bar's height.
+fn bar_height() -> i32 {
+    offsets().1
+}
+
+/// Client point (`x`, `y`) in the content's coordinates.
+fn to_content(x: i32, y: i32) -> (i32, i32) {
+    let (dx, dy) = offsets();
+    (x - dx, y - dy)
+}
+
+/// A client point from a mouse message's `lparam`, in the content's coordinates.
+fn content_point(lparam: LPARAM) -> (i32, i32) {
+    to_content((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32)
+}
+
 /// F or a click on the Fill / Fit toggle: saves the choice the Preview just made, for the
 /// next Preview of that kind (this window and pinned ones keep what they show).
 fn save_view_change() {
@@ -525,6 +559,55 @@ fn save_volume_change() {
     let Some(volume) = volume else { return };
     trace(&format!("volume = {volume}"));
     super::settings_save::save(Change::Volume(volume));
+}
+
+/// The title bar's Open: the file in its default app. The live Preview closes, as the app
+/// opens under this topmost window; a pinned one stays, as the user asked it to.
+fn open_in_app(hwnd: HWND) {
+    let Some((path, pinned)) = STATE.with(|s| s.borrow().as_ref().map(|v| (v.shown.path().to_path_buf(), v.shown.pinned()))) else { return };
+    if super::open_file::ask(hwnd, &path) && !pinned {
+        unsafe { dismiss(hwnd) };
+    }
+}
+
+/// A wheel turn with the cursor (screen point `lparam`) over the thumbnail strip scrolls the
+/// strip. False when the cursor is elsewhere.
+fn wheel_strip(hwnd: HWND, notches: i32, lparam: LPARAM) -> bool {
+    let mut pt = windows::Win32::Foundation::POINT { x: (lparam.0 & 0xFFFF) as i16 as i32, y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32 };
+    unsafe {
+        let _ = ScreenToClient(hwnd, &mut pt);
+    }
+    let (x, y) = to_content(pt.x, pt.y);
+    let (over, moved) = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let Some(v) = s.as_mut() else { return (false, false) };
+        let p = v.shown.preview_mut();
+        if p.over_strip(x, y) { (true, p.wheel_strip(notches)) } else { (false, false) }
+    });
+    if moved {
+        unsafe {
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+    }
+    over
+}
+
+/// T: shows or hides the page thumbnails, and saves that for the next Preview.
+fn toggle_thumbnails(hwnd: HWND) {
+    let on = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let v = s.as_mut()?;
+        let on = v.shown.preview_mut().toggle_thumbnails()?;
+        v.settings.thumbnails = on;
+        Some((on, v.bench))
+    });
+    let Some((on, bench)) = on else { return };
+    if !bench {
+        super::settings_save::save(Change::Thumbnails(on));
+    }
+    unsafe {
+        let _ = InvalidateRect(hwnd, None, false);
+    }
 }
 
 /// F: switches between Fill and Fit.
@@ -837,6 +920,9 @@ unsafe fn run_window(title: &str, saved: Option<WindowRect>, host: Option<HostSp
     RegisterClassExW(&wc);
 
     let wide: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+    // Its own title bar, unless it opens in a host's frame (set before the window exists:
+    // creating it already asks for the frame).
+    super::caption::start(host.is_none() && super::caption::possible());
     // Stepped off any pinned window sitting where the Preview would open.
     let at = placement::off_pinned(placement::initial_rect(saved), &win_instance::pinned_windows());
     let Ok(hwnd) = CreateWindowExW(
@@ -862,6 +948,8 @@ unsafe fn run_window(title: &str, saved: Option<WindowRect>, host: Option<HostSp
     };
     // Title bar to match, before the window is first shown.
     win_theme::title_bar(hwnd, documents::theme::is_dark());
+    super::caption::extend(hwnd);
+    set_title(hwnd);
     if let Some(spec) = host {
         apply_host(hwnd, spec, user_theme);
     }
@@ -1013,14 +1101,15 @@ fn click(hwnd: HWND, x: i32, y: i32, shift: bool) {
     }
 }
 
-/// The mouse at client point (`x`, `y`) with the button down: the selection follows it. Past
+/// The mouse at content point (`x`, `y`) with the button down: the selection follows it. Past
 /// the top or bottom edge, the window scrolls towards it, faster the further out it is, and
 /// keeps scrolling on a timer while the mouse stays there.
 fn drag(hwnd: HWND, x: i32, y: i32) {
     unsafe {
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
-        let over = if y < 0 { y } else if y >= client.bottom { y - client.bottom + 1 } else { 0 };
+        let bottom = client.bottom - bar_height();
+        let over = if y < 0 { y } else if y >= bottom { y - bottom + 1 } else { 0 };
         let (repaint, scrolls) = STATE.with(|s| {
             let mut s = s.borrow_mut();
             let Some(v) = s.as_mut() else { return (false, false) };
@@ -1050,6 +1139,7 @@ fn set_pointer(hwnd: HWND) {
         let mut pt = windows::Win32::Foundation::POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = ScreenToClient(hwnd, &mut pt);
+        (pt.x, pt.y) = to_content(pt.x, pt.y);
         let pointer = STATE.with(|s| {
             let mut s = s.borrow_mut();
             let v = s.as_mut()?;
@@ -1088,13 +1178,25 @@ fn apply_theme(hwnd: HWND) {
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
+        // With its own title bar, Windows' caption buttons are the DWM's to answer for.
+        if let Some(r) = super::caption::dwm_first(hwnd, msg, wparam, lparam) {
+            return r;
+        }
         match msg {
+            WM_NCCALCSIZE => super::caption::calc_size(hwnd, wparam, lparam).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
+            WM_NCHITTEST => {
+                let (dx, dy) = offsets();
+                let on_button = |x: i32, y: i32| STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.preview().over_title_button(x - dx, y - dy)));
+                super::caption::hit_test(hwnd, lparam, on_button).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
+            }
             WM_ERASEBKGND => LRESULT(1),
             WM_PAINT => {
                 paint(hwnd);
                 LRESULT(0)
             }
             WM_SIZE => {
+                // Maximizing changes the title bar's height.
+                super::caption::extend(hwnd);
                 let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
             }
@@ -1111,6 +1213,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     Some(Action::Copy) => copy(hwnd),
                     Some(Action::Pin) => toggle_pin(hwnd),
                     Some(Action::ToggleView) => toggle_view(hwnd),
+                    Some(Action::ToggleThumbnails) => toggle_thumbnails(hwnd),
                     Some(Action::Reload) => reload(hwnd),
                     Some(Action::Play(key)) => {
                         media_key(hwnd, key);
@@ -1130,10 +1233,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_LBUTTONDOWN => {
-                let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
+                let (x, y) = content_point(lparam);
                 // The Pin button: the same as P.
                 if STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.preview().over_pin(x, y))) {
                     toggle_pin(hwnd);
+                    return LRESULT(0);
+                }
+                // Open, in the title bar.
+                if STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.preview().over_open(x, y))) {
+                    open_in_app(hwnd);
                     return LRESULT(0);
                 }
                 // Keep getting the mouse while the button is down, so a drag can leave the window.
@@ -1153,7 +1261,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             // The middle button moves the content in any Preview, over text and cells too.
             WM_MBUTTONDOWN => {
-                let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
+                let (x, y) = content_point(lparam);
                 SetCapture(hwnd);
                 STATE.with(|s| {
                     if let Some(v) = s.borrow_mut().as_mut() {
@@ -1164,7 +1272,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_LBUTTONDBLCLK => {
-                let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
+                let (x, y) = content_point(lparam);
                 if STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().double_click(x, y, &v.gdi))) {
                     let _ = InvalidateRect(hwnd, None, false);
                 }
@@ -1172,12 +1280,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_MOUSEMOVE if wparam.0 & (MK_LBUTTON | MK_MBUTTON) != 0 && GetCapture() == hwnd => {
-                let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
+                let (x, y) = content_point(lparam);
                 drag(hwnd, x, y);
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
-                let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
+                let (x, y) = content_point(lparam);
                 // Ask for WM_MOUSELEAVE, to dim the toggle when the mouse leaves the window.
                 let mut track =
                     TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
@@ -1197,7 +1305,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_TIMER if wparam.0 == AUTOSCROLL_TIMER => {
                 let mut pt = windows::Win32::Foundation::POINT::default();
                 if GetCapture() == hwnd && GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() {
-                    drag(hwnd, pt.x, pt.y);
+                    let (x, y) = to_content(pt.x, pt.y);
+                    drag(hwnd, x, y);
                 } else {
                     let _ = KillTimer(hwnd, AUTOSCROLL_TIMER);
                 }
@@ -1238,8 +1347,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
                     };
                     let _ = ScreenToClient(hwnd, &mut pt);
-                    zoom(hwnd, notches, pt.x, pt.y);
-                } else {
+                    let (x, y) = to_content(pt.x, pt.y);
+                    zoom(hwnd, notches, x, y);
+                } else if !wheel_strip(hwnd, notches, lparam) {
                     navigate(hwnd, Nav::Wheel(notches));
                 }
                 LRESULT(0)
@@ -1367,6 +1477,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_DPICHANGED => {
                 let scale = placement::dpi_changed(hwnd, wparam.0, lparam);
+                super::caption::extend(hwnd);
                 STATE.with(|s| {
                     if let Some(v) = s.borrow_mut().as_mut() {
                         v.shown.preview_mut().set_scale(scale);
@@ -1405,9 +1516,13 @@ unsafe fn paint(hwnd: HWND) {
         let mut s = s.borrow_mut();
         let Some(v) = s.as_mut() else { return };
         let painting = Instant::now();
-        let (frame, kind) = v.shown.preview_mut().paint(rc.right - rc.left, rc.bottom - rc.top, &v.gdi);
+        let caption = super::caption::on().then(|| super::caption::metrics(hwnd));
+        v.shown.preview_mut().set_caption(caption);
+        let (mut frame, kind) = v.shown.preview_mut().paint(rc.right - rc.left, rc.bottom - rc.top, &v.gdi);
+        let bar = v.shown.preview().caption_height();
+        frame.shift(v.shown.preview().strip_width(), bar);
         // More to load near the view (an email's attachments): paint again once input is handled.
-        if v.shown.preview().document().busy() {
+        if v.shown.preview().document().busy() || v.shown.preview().thumbs_pending() {
             let _ = InvalidateRect(hwnd, None, false);
         }
         if let Some(ms) = v.shown.preview().document().repaint_after() {
@@ -1415,7 +1530,7 @@ unsafe fn paint(hwnd: HWND) {
         }
         trace("view done");
         let viewed = Instant::now();
-        let ps_stats = super::paint::paint_buffered(hdc, &v.gdi, &frame, rc);
+        let ps_stats = super::paint::paint_buffered(hdc, &v.gdi, &frame, rc, bar);
         trace("draw done");
         debug::emit(|| {
             let since = match (kind, v.swapped_at.take()) {

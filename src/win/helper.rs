@@ -416,6 +416,8 @@ extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             // Copy text from a Viewer in an AppContainer.
             Some(Request::CopyText(text)) => super::viewer::clipboard(hwnd, &text),
+            // The title bar's Open: only the file this Helper handed that Preview.
+            Some(Request::OpenFile(req)) => super::open_file::requested(req),
             Some(Request::SpawnDecoder(_) | Request::File(_)) | None => false,
         };
         return LRESULT(handled as isize);

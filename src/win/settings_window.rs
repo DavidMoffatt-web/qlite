@@ -60,7 +60,7 @@ const PAGE_CLASS: PCWSTR = w!("qlite_settings_page");
 
 /// The window's client size, in 96-DPI pixels.
 const CLIENT_W: i32 = 500;
-const CLIENT_H: i32 = 560;
+const CLIENT_H: i32 = 584;
 
 // Control ids.
 const ID_TAB: i32 = 100;
@@ -85,6 +85,8 @@ const ID_ROWS: i32 = 250;
 const ID_COLS: i32 = 251;
 const ID_SANDBOX: i32 = 252;
 const ID_CONTAINERONLY: i32 = 253;
+const ID_SHIELD: i32 = 259;
+const ID_THUMBS: i32 = 261;
 const ID_HASH: i32 = 256;
 const ID_VIRUSTOTAL: i32 = 257;
 const ID_DEBUG: i32 = 254;
@@ -530,7 +532,7 @@ unsafe fn build(hinst: HINSTANCE) {
         let first = if i == 0 { WS_GROUP.0 } else { 0 };
         add(general, BTN, name, BS_AUTORADIOBUTTON as u32 | WS_TABSTOP.0 | first, WINDOW_EX_STYLE(0), ID_THEME + i as i32, (22 + i as i32 * step, 130, step - 6, 22), Ink::Normal);
     }
-    group(general, "How previews open", (8, 170, 452, 176));
+    group(general, "How previews open", (8, 170, 452, 200));
     for (i, (_, name)) in VIEW_LABELS.iter().enumerate() {
         let y = 196 + i as i32 * 32;
         label(general, name, (22, y + 3, 130, 20));
@@ -541,13 +543,14 @@ unsafe fn build(hinst: HINSTANCE) {
         }
     }
     note(general, -1, "F, or the Fill / Fit button in a Preview, also changes these.", (22, 322, 420, 20));
+    check(general, ID_THUMBS, "Page thumbnails beside PDFs and slides (T hides or shows them)", (22, 342, 430, 22));
     if admin {
         // Starting for everyone is the administrator's window's own box.
     } else if super::package::packaged() {
         // A Store install starts through its startup task, switched in Windows' Settings.
-        button(general, ID_STARTUP, "Start with Windows...", (10, 358, 180, 28));
+        button(general, ID_STARTUP, "Start with Windows...", (10, 382, 180, 28));
     } else {
-        check(general, ID_STARTUP, "Start qlite with Windows", (10, 360, 300, 22));
+        check(general, ID_STARTUP, "Start qlite with Windows", (10, 384, 300, 22));
     }
 
     // File types. Rows of 22 px keep the buttons and the autoplay box on the page with 16 rows.
@@ -597,23 +600,24 @@ unsafe fn build(hinst: HINSTANCE) {
     if admin {
         note(advanced, -1, "Empty: users choose.", (22, 56, 300, 14));
     }
-    group(advanced, "Safety", (8, 80, 452, 118));
+    group(advanced, "Safety", (8, 80, 452, 142));
     check(advanced, ID_SANDBOX, "Lock each Preview down before it opens a file (recommended)", (22, 104, 430, 22));
     note(advanced, ID_SANDBOXNOTE, "", (40, 128, 410, 44));
     check(advanced, ID_CONTAINERONLY, "Only open files in the AppContainer sandbox (refuse if it can't start)", (22, 172, 430, 22));
-    group(advanced, "Troubleshooting", (8, 208, 452, 128));
-    check(advanced, ID_DEBUG, "Debug logging", (22, 234, 200, 22));
-    note(advanced, ID_DEBUGNOTE, "", (40, 260, 270, 30));
+    check(advanced, ID_SHIELD, "Show a shield in each Preview's title bar: protected or not", (22, 196, 430, 22));
+    group(advanced, "Troubleshooting", (8, 232, 452, 128));
+    check(advanced, ID_DEBUG, "Debug logging", (22, 258, 200, 22));
+    note(advanced, ID_DEBUGNOTE, "", (40, 284, 270, 30));
     // Each user's own: their log and where their Preview opens.
     if !admin {
-        button(advanced, ID_OPENLOG, "Open debug log", (318, 232, 128, 28));
-        add(advanced, STATIC, "", 0, WINDOW_EX_STYLE(0), ID_WINDOWPOS, (22, 300, 290, 20), Ink::Normal); // filled by refresh()
-        button(advanced, ID_FORGET, "Forget", (318, 296, 128, 28));
+        button(advanced, ID_OPENLOG, "Open debug log", (318, 256, 128, 28));
+        add(advanced, STATIC, "", 0, WINDOW_EX_STYLE(0), ID_WINDOWPOS, (22, 324, 290, 20), Ink::Normal); // filled by refresh()
+        button(advanced, ID_FORGET, "Forget", (318, 320, 128, 28));
     }
-    group(advanced, "Programs and installers", (8, 344, 452, 112));
-    check(advanced, ID_HASH, "Work out each program's SHA-256 (uses some CPU)", (22, 368, 430, 22));
-    check(advanced, ID_VIRUSTOTAL, "Add a link to look the hash up on VirusTotal", (40, 392, 410, 22));
-    note(advanced, -1, "The link opens VirusTotal's page in your browser. qlite sends nothing itself.", (58, 416, 392, 34));
+    group(advanced, "Programs and installers", (8, 368, 452, 112));
+    check(advanced, ID_HASH, "Work out each program's SHA-256 (uses some CPU)", (22, 392, 430, 22));
+    check(advanced, ID_VIRUSTOTAL, "Add a link to look the hash up on VirusTotal", (40, 416, 410, 22));
+    note(advanced, -1, "The link opens VirusTotal's page in your browser. qlite sends nothing itself.", (58, 440, 392, 34));
 
     if admin {
         // Updates: only the two settings. Updating is the administrator's window's job.
@@ -781,6 +785,7 @@ fn setting_controls() -> Vec<(i32, usize, &'static str, &'static str)> {
     all.extend((0..3).map(|i| (ID_THEME + i, 0, "view", "theme")));
     all.extend(VIEW_LABELS.iter().enumerate().map(|(i, (k, _))| (ID_VIEW + i as i32, 0, "view", *k)));
     all.extend(SWITCHES.iter().enumerate().map(|(i, t)| (ID_TYPE + i as i32, 1, "types", t.name)));
+    all.push((ID_THUMBS, 0, "view", "thumbnails"));
     all.push((ID_AUTOPLAY, 1, "media", "autoplay"));
     all.extend(opt_in_apps().enumerate().filter_map(|(i, m)| spec(m).setting.map(|k| (ID_APP + i as i32, 2, "apps", k))));
     all.extend([
@@ -789,6 +794,7 @@ fn setting_controls() -> Vec<(i32, usize, &'static str, &'static str)> {
         (ID_COLS, 3, "sheet", "max_cols"),
         (ID_SANDBOX, 3, "security", "sandbox"),
         (ID_CONTAINERONLY, 3, "security", "container_only"),
+        (ID_SHIELD, 3, "security", "shield"),
         (ID_HASH, 3, "program", "hash"),
         (ID_VIRUSTOTAL, 3, "program", "virustotal"),
         (ID_DEBUG, 3, "debug", "enabled"),
@@ -855,10 +861,12 @@ fn fill() {
     }
     set_check(ID_SPACE, saved.space_to_app);
     set_check(ID_AUTOPLAY, saved.autoplay);
+    set_check(ID_THUMBS, saved.thumbnails);
     set_text(item(ID_ROWS), &saved.max_rows.to_string());
     set_text(item(ID_COLS), &saved.max_cols.to_string());
     set_check(ID_SANDBOX, saved.sandbox);
     set_check(ID_CONTAINERONLY, saved.container_only);
+    set_check(ID_SHIELD, saved.shield);
     set_check(ID_HASH, saved.program_hash);
     set_check(ID_VIRUSTOTAL, saved.virustotal);
     set_check(ID_DEBUG, debug);
@@ -973,8 +981,10 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
     }
     s.space_to_app = checked(ID_SPACE);
     s.autoplay = checked(ID_AUTOPLAY);
+    s.thumbnails = checked(ID_THUMBS);
     s.sandbox = checked(ID_SANDBOX);
     s.container_only = checked(ID_CONTAINERONLY);
+    s.shield = checked(ID_SHIELD);
     s.program_hash = checked(ID_HASH);
     s.virustotal = checked(ID_VIRUSTOTAL);
     s.update_check = checked(ID_UPDCHECK);
@@ -1695,10 +1705,12 @@ fn admin_fill() {
     }
     set_tri(ID_SPACE, on("apps", "space_to_app", v.space_to_app));
     set_tri(ID_AUTOPLAY, on("media", "autoplay", v.autoplay));
+    set_tri(ID_THUMBS, on("view", "thumbnails", v.thumbnails));
     set_text(item(ID_ROWS), &if before.sets("sheet", "max_rows") { v.max_rows.to_string() } else { String::new() });
     set_text(item(ID_COLS), &if before.sets("sheet", "max_cols") { v.max_cols.to_string() } else { String::new() });
     set_tri(ID_SANDBOX, on("security", "sandbox", v.sandbox));
     set_tri(ID_CONTAINERONLY, on("security", "container_only", v.container_only));
+    set_tri(ID_SHIELD, on("security", "shield", v.shield));
     set_tri(ID_HASH, on("program", "hash", v.program_hash));
     set_tri(ID_VIRUSTOTAL, on("program", "virustotal", v.virustotal));
     set_tri(ID_DEBUG, on("debug", "enabled", v.debug));
@@ -1785,11 +1797,13 @@ fn admin_gather() -> Result<AdminFile, (usize, &'static str)> {
             take(("apps", key), true);
         }
     }
-    let bools: [(i32, &'static str, &'static str, fn(&mut Settings, bool)); 8] = [
+    let bools: [(i32, &'static str, &'static str, fn(&mut Settings, bool)); 10] = [
         (ID_SPACE, "apps", "space_to_app", |s, v| s.space_to_app = v),
         (ID_AUTOPLAY, "media", "autoplay", |s, v| s.autoplay = v),
+        (ID_THUMBS, "view", "thumbnails", |s, v| s.thumbnails = v),
         (ID_SANDBOX, "security", "sandbox", |s, v| s.sandbox = v),
         (ID_CONTAINERONLY, "security", "container_only", |s, v| s.container_only = v),
+        (ID_SHIELD, "security", "shield", |s, v| s.shield = v),
         (ID_HASH, "program", "hash", |s, v| s.program_hash = v),
         (ID_VIRUSTOTAL, "program", "virustotal", |s, v| s.virustotal = v),
         (ID_DEBUG, "debug", "enabled", |s, v| s.debug = v),

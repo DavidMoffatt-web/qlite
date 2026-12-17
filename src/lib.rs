@@ -17,6 +17,7 @@ pub mod helper;
 pub mod host_frame;
 pub mod hotkey;
 pub mod launch;
+pub mod open_file;
 pub mod photo_pipe;
 pub mod placement;
 pub mod preview;

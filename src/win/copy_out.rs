@@ -132,6 +132,14 @@ fn shown_by(pid: u32) -> Vec<PathBuf> {
     [Some(s.now.clone()), before].into_iter().flatten().collect()
 }
 
+/// Whether the Viewer process `pid` shows `path` now: this process handed it that file, or
+/// (in a Viewer) opened it. Windows paths compare without regard to case.
+pub(super) fn shows(pid: u32, path: &Path) -> bool {
+    let shown = SHOWN.lock().unwrap_or_else(|p| p.into_inner());
+    let lower = |p: &Path| p.as_os_str().to_string_lossy().to_lowercase();
+    shown.iter().any(|s| s.pid == pid && s.alive() && lower(&s.now) == lower(path))
+}
+
 /// The mark for copies out of what `pid` shows (see [`copy_out::mark_for`]). Reads the files'
 /// marks, which on a slow share can take a moment: never on the keyboard hook's thread.
 fn mark_of(files: &[PathBuf]) -> Option<String> {
@@ -305,7 +313,7 @@ pub fn serve(args: &qlite::cli::CopyOutArgs) -> i32 {
 
 /// The process behind `hwnd`, if it is a Preview window (the live one or a pinned one) of a
 /// process running this same qlite.exe. Any program may register a window of that class.
-fn our_preview(hwnd: HWND) -> Option<u32> {
+pub(super) fn our_preview(hwnd: HWND) -> Option<u32> {
     let mut name = [0u16; 64];
     unsafe {
         if !IsWindow(hwnd).as_bool() {
