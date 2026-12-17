@@ -117,18 +117,26 @@ pub unsafe fn extend(hwnd: HWND) {
 /// WM_NCCALCSIZE: the client area takes the title bar's place too. `None` when the window
 /// keeps Windows' title bar.
 pub unsafe fn calc_size(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
-    if !on() || wparam.0 == 0 {
+    if !on() {
         return None;
     }
-    // SAFETY: with wparam TRUE, lparam points at the NCCALCSIZE_PARAMS Windows passes.
-    let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
-    let top = params.rgrc[0].top;
+    // With wparam TRUE (a frame change, a move or a resize) lparam points at
+    // NCCALCSIZE_PARAMS, whose first rectangle becomes the client area. With FALSE (while the
+    // window is being created) it points at that one rectangle alone.
+    let rect: &mut RECT = if wparam.0 != 0 {
+        // SAFETY: as Windows documents WM_NCCALCSIZE with wparam TRUE.
+        &mut (*(lparam.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0]
+    } else {
+        // SAFETY: as Windows documents WM_NCCALCSIZE with wparam FALSE.
+        &mut *(lparam.0 as *mut RECT)
+    };
+    let top = rect.top;
     // Windows' own sides and bottom.
     let r = DefWindowProcW(hwnd, WM_NCCALCSIZE, wparam, lparam);
-    params.rgrc[0].top = top;
+    rect.top = top;
     if maximized(hwnd) {
         // The window hangs past the screen by its frame: keep the strip on screen.
-        params.rgrc[0].top += frame_y(GetDpiForWindow(hwnd).max(96));
+        rect.top += frame_y(GetDpiForWindow(hwnd).max(96));
     }
     Some(r)
 }

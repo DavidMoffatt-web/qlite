@@ -950,7 +950,11 @@ unsafe fn run_window(title: &str, saved: Option<WindowRect>, host: Option<HostSp
     };
     // Title bar to match, before the window is first shown.
     win_theme::title_bar(hwnd, documents::theme::is_dark());
-    super::caption::extend(hwnd);
+    // Windows works out the frame once more with the window's own title bar: before this,
+    // the frame it was created with still had Windows' title bar.
+    if super::caption::on() {
+        super::caption::set(hwnd, true, true);
+    }
     set_title(hwnd);
     if let Some(spec) = host {
         apply_host(hwnd, spec, user_theme);
