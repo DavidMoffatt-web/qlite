@@ -14,11 +14,11 @@
 
 use std::cell::Cell;
 
-use qlite::documents::title_bar::Caption;
+use qlite::documents::{title_bar::Caption, Color};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{
-        Dwm::{DwmDefWindowProc, DwmExtendFrameIntoClientArea, DwmGetWindowAttribute, DwmIsCompositionEnabled, DWMWA_CAPTION_BUTTON_BOUNDS},
+        Dwm::{DwmDefWindowProc, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmGetWindowAttribute, DwmIsCompositionEnabled, DWMWA_CAPTION_BUTTON_BOUNDS},
         Gdi::ScreenToClient,
     },
     UI::{
@@ -33,6 +33,25 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     /// The frame extension last asked for, so a resize that keeps it costs no DWM call.
     static EXTENDED: Cell<i32> = const { Cell::new(-1) };
+    /// The caption colour last asked for and whether Windows took it.
+    static TINT: Cell<Option<(u32, bool)>> = const { Cell::new(None) };
+}
+
+/// Asks Windows to paint its frame behind the caption buttons in `bar`, the bar's colour, so
+/// the bar and the buttons read as one (DWMWA_CAPTION_COLOR, Windows 11). Where Windows can't
+/// (Windows 10), returns the colour it paints there instead, for the bar to take.
+pub unsafe fn tint(hwnd: HWND, bar: Color, dark: bool) -> Option<Color> {
+    let colorref = u32::from(bar.r) | u32::from(bar.g) << 8 | u32::from(bar.b) << 16;
+    let took = match TINT.with(Cell::get) {
+        Some((c, took)) if c == colorref => took,
+        _ => {
+            let took = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(35), (&colorref as *const u32).cast(), 4).is_ok();
+            TINT.with(|t| t.set(Some((colorref, took))));
+            took
+        }
+    };
+    // Windows 10's own title bar: white, or near-black in dark mode.
+    (!took).then(|| if dark { Color::hex(0x202020) } else { Color::hex(0xFFFFFF) })
 }
 
 /// Whether a Preview can draw its own title bar here: desktop composition is on (always, from
@@ -55,6 +74,7 @@ pub fn start(on: bool) {
 pub unsafe fn set(hwnd: HWND, on: bool, recalc: bool) {
     ON.with(|o| o.set(on));
     EXTENDED.with(|e| e.set(-1));
+    TINT.with(|t| t.set(None));
     if !on {
         let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
     }
@@ -98,7 +118,7 @@ pub unsafe fn metrics(hwnd: HWND) -> Caption {
     } else {
         3 * GetSystemMetricsForDpi(SM_CXSIZE, dpi)
     };
-    Caption { height, reserve }
+    Caption { height, reserve, frame: None }
 }
 
 /// Extends the frame over the strip, so Windows draws its caption buttons there. Called after

@@ -52,6 +52,9 @@ pub const FIT_HINT: &str = "Fit: the whole page in view. Click for Fill (F)";
 pub struct Caption {
     pub height: i32,
     pub reserve: i32,
+    /// The colour Windows paints behind its buttons, where the bar can't ask it for the bar's
+    /// own colour (Windows 10): the bar takes this colour then, so the two match.
+    pub frame: Option<Color>,
 }
 
 /// One of the strip's buttons.
@@ -95,7 +98,7 @@ impl TitleBar {
             return TitleBar::default();
         }
         let s = theme::surround();
-        f.fill(Rect::new(left, -h, vp.width - left, h), s.bg);
+        f.fill(Rect::new(left, -h, vp.width - left, h), caption.frame.unwrap_or(s.bg));
         // Buttons from the right, as many as fit.
         let wanted = [
             (Button::Pin, c.pinned.is_some()),
@@ -246,7 +249,7 @@ mod tests {
         let p = Protection::Contained;
         let mut f = frame();
         let vp = Viewport::new(800, 600);
-        let bar = TitleBar::draw(&mut f, &vp, 0, Caption { height: 32, reserve: 138 }, &content(&p), &FixedMeasure);
+        let bar = TitleBar::draw(&mut f, &vp, 0, Caption { height: 32, reserve: 138, frame: None }, &content(&p), &FixedMeasure);
         let right = 800 - 138;
         assert_eq!(bar.hit(right - 1, -16), Some(Button::Pin));
         assert_eq!(bar.hit(right - 41, -16), Some(Button::View));
@@ -263,7 +266,7 @@ mod tests {
         let p = Protection::Contained;
         let mut f = frame();
         let vp = Viewport::new(240, 600);
-        let bar = TitleBar::draw(&mut f, &vp, 0, Caption { height: 32, reserve: 138 }, &content(&p), &FixedMeasure);
+        let bar = TitleBar::draw(&mut f, &vp, 0, Caption { height: 32, reserve: 138, frame: None }, &content(&p), &FixedMeasure);
         assert_eq!(bar.hit(101, -16), Some(Button::Pin));
         assert_eq!(bar.hit(61, -16), None);
     }
@@ -273,7 +276,7 @@ mod tests {
         let mut f = frame();
         let vp = Viewport::new(800, 600);
         let c = Content { title: "a.txt", page: None, view: None, pinned: Some(true), protection: None, open: false, hover: Some(Button::Pin) };
-        let bar = TitleBar::draw(&mut f, &vp, 0, Caption { height: 32, reserve: 138 }, &c, &FixedMeasure);
+        let bar = TitleBar::draw(&mut f, &vp, 0, Caption { height: 32, reserve: 138, frame: None }, &c, &FixedMeasure);
         assert_eq!(bar.hit(800 - 138 - 41, -16), None);
         assert!(f.texts().iter().any(|t| *t == UNPIN_HINT), "the hint shows while hovered");
     }

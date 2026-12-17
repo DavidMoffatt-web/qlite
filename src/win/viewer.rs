@@ -1532,7 +1532,11 @@ unsafe fn paint(hwnd: HWND) {
         let mut s = s.borrow_mut();
         let Some(v) = s.as_mut() else { return };
         let painting = Instant::now();
-        let caption = super::caption::on().then(|| super::caption::metrics(hwnd));
+        let caption = super::caption::on().then(|| {
+            let mut c = super::caption::metrics(hwnd);
+            c.frame = super::caption::tint(hwnd, qlite::documents::theme::surround().bg, qlite::documents::theme::is_dark());
+            c
+        });
         v.shown.preview_mut().set_caption(caption);
         let (mut frame, kind) = v.shown.preview_mut().paint(rc.right - rc.left, rc.bottom - rc.top, &v.gdi);
         let bar = v.shown.preview().caption_height();
