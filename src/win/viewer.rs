@@ -290,7 +290,18 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     ctx.host = super::platform::host();
     let opening = Instant::now();
     // After a failed Viewer, a card says so rather than trying the file again.
-    let shown = ShownFile::open(&args.file, ctx, args.failed);
+    // Only the AppContainer may open files and it couldn't start: a card says why, the file
+    // is never read.
+    // A Viewer started some other way than by the Helper (a double-click on qlite.exe with a
+    // file, a file manager calling it) is never contained: in strict mode it refuses too.
+    let refused = args.refused.clone().or_else(|| {
+        (settings.container_only && !args.bench && !super::container::active())
+            .then(|| "this preview was started outside it, not by qlite's tray process".to_string())
+    });
+    let shown = match &refused {
+        Some(why) => ShownFile::refused(&args.file, ctx, why),
+        None => ShownFile::open(&args.file, ctx, args.failed),
+    };
     // Where copies out of it come from, should this Viewer copy them itself.
     super::copy_out::note_shown(std::process::id(), &args.file);
     trace(&format!("loaded {}", shown.preview().document().kind()));
@@ -303,6 +314,9 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     if args.bench {
         // A bench run cannot be pinned: no Pin button.
         shown.preview_mut().set_pinned(None);
+    } else if refused.is_none() {
+        // The shield: in the AppContainer or not, and why (a refusal card opened nothing).
+        shown.preview_mut().set_protection(Some(protection()));
     }
     let window = settings.window;
     let host = args.host.as_deref().map(HostSpec::parse);
@@ -363,6 +377,19 @@ fn end_now() {
 }
 
 /// Debug mode: a document has opened, in a new Viewer or swapped into this one.
+/// How this Viewer is protected, for its shield.
+fn protection() -> qlite::documents::shield::Protection {
+    use qlite::documents::shield::Protection;
+    let why = qlite::launch::given().outside.clone().unwrap_or_default();
+    if super::container::active() {
+        Protection::Contained
+    } else if super::sandbox::active() {
+        Protection::LockedDown(why)
+    } else {
+        Protection::Open(why)
+    }
+}
+
 fn log_open(swap: bool, shown: &ShownFile, opening: Instant, failed: bool) {
     debug::emit(|| {
         let (path, doc) = (shown.path(), shown.preview().document());

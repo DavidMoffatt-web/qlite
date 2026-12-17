@@ -222,6 +222,20 @@ fn viewer_command_line_round_trips() {
 }
 
 #[test]
+fn a_refused_viewer_carries_its_reason_and_never_mistakes_it_for_a_flag() {
+    use qlite::cli::viewer_args_refused;
+    let why = "apps in an AppContainer can't read qlite.exe in C:\\Program Files\\qlite-test";
+    for reason in [why, "--helper", ""] {
+        let line: Vec<String> =
+            viewer_args_refused(std::path::Path::new(r"C:\a.pdf"), false, Some(reason), true).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let role = parse(line.clone());
+        assert!(matches!(&role, Role::Viewer(v) if v.refused.as_deref() == Some(reason) && v.file == PathBuf::from(r"C:\a.pdf")), "{reason}: {role:?}");
+        assert!(debug_flag(&line));
+    }
+    assert!(matches!(parse(args(&["--", "C:\\a.pdf"])), Role::Viewer(v) if v.refused.is_none()));
+}
+
+#[test]
 fn the_copy_out_process_takes_its_paths_after_the_marker() {
     use qlite::cli::{copy_out_args, CopyOutArgs};
     let a = CopyOutArgs {

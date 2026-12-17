@@ -61,7 +61,7 @@ use windows::{
         },
         System::{
             Com::CoTaskMemFree,
-            Threading::{GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION},
+            Threading::{CreateEventW, SetEvent, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION},
         },
         UI::WindowsAndMessaging::{
             EnumThreadWindows, GetWindowThreadProcessId, MessageBoxW, PostMessageW, IDNO, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND,
@@ -86,71 +86,139 @@ const READ_EXECUTE: u32 = qlite::launch::READ_EXECUTE;
 /// from the container): later previews open at low integrity, until the settings are read again.
 static BROKEN: AtomicBool = AtomicBool::new(false);
 
-/// Set once, when the container is first made, if qlite.exe or pdfium.dll beside it doesn't
-/// let AppContainers read and run it (even after [`grant_exe`] tried): a Viewer started there
-/// would end before showing anything, and the user would see "the Viewer stopped while opening
-/// it" for that preview. Never cleared: the files' rights don't change while the Helper runs
-/// (an update or a move starts a new Helper).
-static UNREADABLE: AtomicBool = AtomicBool::new(false);
+/// Why the container was given up on ([`give_up`], [`note_exit`]), in words for the user.
+static GAVE_UP: Mutex<Option<String>> = Mutex::new(None);
+
+/// Whether AppContainers may read and run qlite.exe and pdfium.dll beside it (after
+/// [`grant_exe`] tried): None until checked, then Some(None) if they may, or Some(Some(why)).
+/// Without it a Viewer started there ends before showing anything, and the preview would say
+/// "the Viewer stopped while opening it". Checked again whenever the settings are read, so
+/// fixing the folder and saving the settings brings the container back.
+static FILES: Mutex<Option<Option<String>>> = Mutex::new(None);
 
 /// Whether previews should still try the container.
 pub fn usable() -> bool {
-    !BROKEN.load(Ordering::Relaxed) && !UNREADABLE.load(Ordering::Relaxed)
+    !BROKEN.load(Ordering::Relaxed) && known_files_problem().is_none()
 }
 
-/// A Viewer couldn't be started in the container: later previews open at low integrity, until
-/// the settings are read again.
-pub fn give_up() {
+/// The files' rights problem, if the check has finished and found one. Never waits on a
+/// check in progress (it can take a while on a slow share): that counts as no problem yet.
+fn known_files_problem() -> Option<String> {
+    match FILES.try_lock() {
+        Ok(files) => files.clone().flatten(),
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().clone().flatten(),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+/// Why previews don't run in the container now, in words for the user (None: they do, or it
+/// hasn't been tried yet).
+pub fn why_not() -> Option<String> {
+    if let Some(why) = known_files_problem() {
+        return Some(why);
+    }
+    if BROKEN.load(Ordering::Relaxed) {
+        return Some(GAVE_UP.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| "a Viewer couldn't be started in it".to_string()));
+    }
+    None
+}
+
+/// A Viewer couldn't be started in the container (`why`): later previews open at low
+/// integrity, until the settings are read again.
+pub fn give_up(why: String) {
+    *GAVE_UP.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
     BROKEN.store(true, Ordering::Relaxed);
 }
 
-/// The settings were read again: try the container afresh.
+/// The settings were read again: try the container afresh, and check its files again.
 pub fn reset() {
     BROKEN.store(false, Ordering::Relaxed);
+    *GAVE_UP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *FILES.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// A Viewer in the container ended with `code`. True (and the container is given up on) for
-/// the codes Windows gives a process that couldn't load: access denied, DLL start failed.
-pub fn note_exit(code: u32) -> bool {
-    const STATUS_ACCESS_DENIED: u32 = 0xC000_0022;
-    const STATUS_DLL_INIT_FAILED: u32 = 0xC000_0142;
-    const STATUS_DLL_NOT_FOUND: u32 = 0xC000_0135;
-    let failed = matches!(code, STATUS_ACCESS_DENIED | STATUS_DLL_INIT_FAILED | STATUS_DLL_NOT_FOUND);
-    if failed {
-        BROKEN.store(true, Ordering::Relaxed);
+/// the codes Windows gives a process that couldn't load (access denied, DLL start failed),
+/// unless its own code `ran`: see [`qlite::launch::load_failure`].
+pub fn note_exit(code: u32, ran: bool) -> bool {
+    match qlite::launch::load_failure(code, ran) {
+        Some(why) => {
+            give_up(why.to_string());
+            true
+        }
+        None => false,
     }
-    failed
 }
 
-/// The container's SID (owned bytes), made and given read access to the exe once per Helper.
-/// About 15 ms the first time (the profile), then a few milliseconds a start for the grants;
-/// [`prepare`] pays it off the hot path when the setting is on.
-fn sid() -> Option<PSID> {
-    static SID: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+/// The container's SID (owned bytes), made once per Helper (about 15 ms the first time, for
+/// the profile); [`prepare`] pays it off the hot path when the setting is on. Err says why it
+/// couldn't be made.
+fn sid_or_why() -> Result<PSID, String> {
+    static SID: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
     SID.get_or_init(|| {
         let sid = unsafe { make_sid() };
-        match &sid {
-            Ok(bytes) => {
-                let files = grant_exe();
-                let container = PSID(bytes.as_ptr() as *mut c_void);
-                if let Some(file) = files.iter().find(|f| !super::trust::packages_may_run(f, container)) {
-                    UNREADABLE.store(true, Ordering::Relaxed);
-                    let error = format!("{}: AppContainers may not read and run it", file.display());
-                    super::debug::emit(|| qlite::debug::Event::ContainerError { step: "rights", error: &error });
-                }
-            }
-            Err(e) => super::debug::emit(|| qlite::debug::Event::ContainerError { step: "profile", error: e }),
+        if let Err(e) = &sid {
+            super::debug::emit(|| qlite::debug::Event::ContainerError { step: "profile", error: e });
         }
-        sid.ok()
+        sid.map_err(|e| format!("Windows couldn't make qlite's AppContainer profile ({e})"))
     })
     .as_ref()
     .map(|b| PSID(b.as_ptr() as *mut c_void))
+    .map_err(Clone::clone)
 }
 
-/// Makes the profile and SID now, on a thread of its own, so the first Space doesn't wait.
+fn sid() -> Option<PSID> {
+    sid_or_why().ok()
+}
+
+/// Why a Viewer can't start in the container before trying: no profile, or qlite's files
+/// can't be read from it. Checked once per settings read (a few milliseconds: the profile,
+/// two permission lists, and a grant where one is missing).
+fn files_problem() -> Option<String> {
+    let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = &*files {
+        return known.clone();
+    }
+    let problem = match sid_or_why() {
+        Err(why) => Some(why),
+        Ok(container) => {
+            let checked = grant_exe();
+            checked.iter().find(|f| !super::trust::packages_may_run(f, container)).map(|file| {
+                let error = format!("{}: AppContainers may not read and run it", file.display());
+                super::debug::emit(|| qlite::debug::Event::ContainerError { step: "rights", error: &error });
+                unreadable_text(file)
+            })
+        }
+    };
+    *files = Some(problem.clone());
+    problem
+}
+
+/// What the user is told when the container can't read `file`.
+fn unreadable_text(file: &Path) -> String {
+    let name = file.file_name().map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let folder = file.parent().map_or_else(String::new, |d| d.display().to_string());
+    format!(
+        "an AppContainer can't read {name} in {folder}. To fix: give ALL APPLICATION PACKAGES Read & execute on that folder (Properties, Security), then save qlite's Settings or restart qlite"
+    )
+}
+
+/// For the settings window: why a Viewer couldn't start in the AppContainer from this copy,
+/// judged from its files' rights alone (no profile is made). None if nothing is in the way.
+pub fn settings_check() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let mut files = vec![exe.clone()];
+    if let Some(pdfium) = exe.parent().map(|d| d.join("pdfium.dll")).filter(|p| p.is_file()) {
+        files.push(pdfium);
+    }
+    files.iter().find(|f| !super::trust::packages_may_run_any(f)).map(|f| unreadable_text(f))
+}
+
+/// Makes the profile and checks qlite's files now, on a thread of its own, so the first Space
+/// doesn't wait.
 pub fn prepare() {
     std::thread::spawn(|| {
-        let _ = sid();
+        let _ = files_problem();
     });
 }
 
@@ -288,28 +356,35 @@ pub fn start(
     path: &Path,
     log: Option<HANDLE>,
     ready: Option<HANDLE>,
-) -> Result<Started, (Reason, String)> {
-    let sid = sid().ok_or((Reason::ContainerStartFailed, "no AppContainer profile".to_string()))?;
-    // The first Space can come before `prepare` has checked the files: sid() waits for it.
-    if UNREADABLE.load(Ordering::Relaxed) {
-        return Err((Reason::ContainerStartFailed, "AppContainers may not read and run qlite's files".to_string()));
+) -> Result<(Started, Option<HANDLE>), (Reason, String)> {
+    // The first Space can come before `prepare` has checked: this waits for it.
+    if let Some(why) = files_problem() {
+        return Err((Reason::ContainerStartFailed, why));
     }
+    let sid = sid().ok_or((Reason::ContainerStartFailed, "no AppContainer profile".to_string()))?;
     let opened = open_shared(path);
     launch.file_error = opened.as_ref().err().map(|e| e.raw_os_error().unwrap_or(ERROR_ACCESS_DENIED_CODE));
     let file = opened.ok().map(|f| HANDLE(f.into_raw_handle()));
     let ready = ready.and_then(inheritable_copy);
+    // Set by the Viewer as its own code starts: the Helper keeps `ran`, the Viewer gets a copy.
+    let ran = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok();
+    let ran_copy = ran.and_then(inheritable_copy);
     launch.file = file.map(|h| h.0 as usize);
     launch.ready = ready.map(|h| h.0 as usize);
+    launch.started = ran_copy.map(|h| h.0 as usize);
     let close = || unsafe {
-        if let Some(f) = file {
-            let _ = CloseHandle(f);
+        for h in [file, ready, ran_copy].into_iter().flatten() {
+            let _ = CloseHandle(h);
         }
-        if let Some(r) = ready {
-            let _ = CloseHandle(r);
+    };
+    let drop_ran = || unsafe {
+        if let Some(h) = ran {
+            let _ = CloseHandle(h);
         }
     };
     let Some(value) = launch.encode() else {
         close();
+        drop_ran();
         return Err((Reason::SettingsNotPassed, format!("{} UTF-16 units at most", qlite::launch::MAX_LEN)));
     };
     if let Some(f) = file {
@@ -324,9 +399,15 @@ pub fn start(
     let mut inherit: Vec<HANDLE> = file.into_iter().collect();
     inherit.extend(log);
     inherit.extend(ready);
+    inherit.extend(ran_copy);
     let started = super::low_spawn::start_in_container(sid, exe, args, &env, None, &inherit);
     close();
-    started.map_err(|e| (Reason::ContainerStartFailed, e))
+    if started.is_err() {
+        drop_ran();
+    }
+    started
+        .map(|s| (s, ran))
+        .map_err(|e| (Reason::ContainerStartFailed, format!("Windows couldn't start the Viewer in it ({e})")))
 }
 
 /// Starts a photo decoder in the container on the pipe ends `std`, for a Viewer there. It gets
@@ -764,6 +845,14 @@ pub fn active() -> bool {
 /// was given for `file` (none when the Helper couldn't open it: the Viewer then says why) and
 /// installs the broker. Before anything reads a file or the settings.
 pub fn viewer_init(file: &Path) {
+    // This Viewer's own code runs, so it loaded: say so first, before any file is read, and
+    // let go of the event so nothing later in this process can reset it.
+    if let Some(h) = given_handle(Handle::Started) {
+        unsafe {
+            let _ = SetEvent(h);
+            let _ = CloseHandle(h);
+        }
+    }
     let handle = given_handle(Handle::File);
     // The Helper passes the settings' text only to a Viewer it starts in the container.
     if handle.is_none() && qlite::launch::given().settings_text.is_none() {

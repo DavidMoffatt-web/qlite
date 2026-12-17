@@ -45,6 +45,22 @@ pub fn couldnt_preview(path: &Path) -> Box<dyn Document> {
     card(path, crate::documents::file_access::metadata(path).ok(), "This file couldn't be previewed: the Viewer stopped while opening it".to_string())
 }
 
+/// The card a Viewer shows instead of `path` when only the AppContainer may open files and it
+/// can't start, for the reason `why`. The file isn't read.
+pub fn refused(path: &Path, why: &str) -> Box<dyn Document> {
+    card(path, None, refused_text(why))
+}
+
+/// What [`refused`] says.
+pub fn refused_text(why: &str) -> String {
+    let why = why.trim().trim_end_matches('.');
+    if why.is_empty() {
+        "Not opened: only the AppContainer sandbox may open files here, and it couldn't start.".to_string()
+    } else {
+        format!("Not opened: only the AppContainer sandbox may open files here, and it couldn't start: {why}.")
+    }
+}
+
 /// The card for a file that isn't on disk to look at (one inside an archive that couldn't
 /// be copied out), saying why.
 pub fn not_on_disk(path: &Path, reason: &str) -> Box<dyn Document> {

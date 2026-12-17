@@ -7,6 +7,7 @@
 
 use crate::documents::select::{Kind, Selection, TextLayer};
 use crate::documents::pin_button::PinButton;
+use crate::documents::shield::{Protection, Shield};
 use crate::documents::show_all::{self, ShowAllBar};
 use crate::documents::toggle::ViewToggle;
 use crate::documents::{view_with_tabs, Document, Frame, Measure, Nav, Rect, Size, Steps, TabStrip, ViewMode, Viewport};
@@ -17,6 +18,7 @@ enum Over {
     Nothing,
     Toggle,
     Pin,
+    Shield,
     ShowAll(show_all::Hit),
 }
 
@@ -69,6 +71,10 @@ pub struct Preview {
     pin_button: PinButton,
     /// Whether this window is pinned, or `None` for no Pin button (tests, bench runs).
     pin: Option<bool>,
+    /// The shield as last drawn (empty when there is none).
+    shield: Shield,
+    /// How this Preview is protected, or `None` for no shield (tests, bench runs).
+    protection: Option<Protection>,
     /// The "Show all" bar as last drawn (empty when the document shows everything).
     show_all: ShowAllBar,
     /// "Show all" was clicked on something costly: the bar asks before reading the rest.
@@ -107,6 +113,8 @@ impl Preview {
             toggle: ViewToggle::default(),
             pin_button: PinButton::default(),
             pin: None,
+            shield: Shield::default(),
+            protection: None,
             show_all: ShowAllBar::default(),
             asking_all: false,
             wants_all: false,
@@ -227,6 +235,16 @@ impl Preview {
         self.pin = pinned;
     }
 
+    /// Shows the shield saying how this Preview is protected, or hides it (`None`).
+    pub fn set_protection(&mut self, protection: Option<Protection>) {
+        self.protection = protection;
+    }
+
+    /// True if window point (`x`, `y`) is on the shield (a press there does nothing).
+    pub fn over_shield(&self, x: i32, y: i32) -> bool {
+        self.protection.is_some() && self.shield.hit(x, y)
+    }
+
     /// True if window point (`x`, `y`) is on the Pin button: a press there pins or unpins the
     /// window (the window does that, see [`press`](Self::press)).
     pub fn over_pin(&self, x: i32, y: i32) -> bool {
@@ -235,7 +253,7 @@ impl Preview {
 
     /// True if window point (`x`, `y`) is on a button drawn over the content.
     fn over_button(&self, x: i32, y: i32) -> bool {
-        self.over_toggle(x, y) || self.over_pin(x, y) || self.show_all.hit(x, y).is_some()
+        self.over_toggle(x, y) || self.over_pin(x, y) || self.over_shield(x, y) || self.show_all.hit(x, y).is_some()
     }
 
     /// The mouse moved to (`x`, `y`) with no button down (or left the window: pass -1, -1).
@@ -245,6 +263,8 @@ impl Preview {
             Over::Toggle
         } else if self.over_pin(x, y) {
             Over::Pin
+        } else if self.over_shield(x, y) {
+            Over::Shield
         } else if let Some(hit) = self.show_all.hit(x, y) {
             Over::ShowAll(hit)
         } else {
@@ -321,7 +341,7 @@ impl Preview {
     /// [`over_pin`](Self::over_pin) first and pins or unpins itself.
     pub fn press(&mut self, x: i32, y: i32, extend: bool, measure: &dyn Measure) -> bool {
         self.pressed_toggle = false;
-        if self.over_pin(x, y) {
+        if self.over_pin(x, y) || self.over_shield(x, y) {
             self.pressed_toggle = true;
             return false;
         }
@@ -480,7 +500,7 @@ impl Preview {
             return self.set_view(mode);
         }
         // The second click of a quick double-click on Pin or Show all does nothing more.
-        if self.over_pin(x, y) || self.show_all.hit(x, y).is_some() {
+        if self.over_pin(x, y) || self.over_shield(x, y) || self.show_all.hit(x, y).is_some() {
             return false;
         }
         self.selection.double_click(self.doc.as_mut(), &self.vp, x, y, measure)
@@ -537,6 +557,10 @@ impl Preview {
             Some(_) => PinButton::place(&self.vp, self.toggle.left()),
             None => PinButton::default(),
         };
+        self.shield = match self.protection {
+            Some(_) => Shield::place(&self.vp, self.pin_button.left().or(self.toggle.left())),
+            None => Shield::default(),
+        };
         self.show_all = match self.doc.show_all() {
             Some(cost) => {
                 // Above a workbook's sheet tabs.
@@ -551,6 +575,9 @@ impl Preview {
         };
         // Drawn last, so its hint lies over the toggle too.
         self.pin_button.draw(&mut frame, &self.vp, self.pin == Some(true), self.hover == Over::Pin, measure);
+        if let Some(p) = &self.protection {
+            self.shield.draw(&mut frame, &self.vp, p, self.hover == Over::Shield, measure);
+        }
         let kind = if !self.painted {
             PaintKind::First
         } else if self.swapped {

@@ -27,6 +27,8 @@
 //!   ... --host "<spec>"           with --toggle, --switch or a path: show the Preview inside
 //!                                 another program's frame (see `qlite::host_frame`)
 //!   qlite.exe <path> --failed     a Viewer showing a File card: the last Viewer died on <path>
+//!   qlite.exe --refused <why> -- <path>  a Viewer showing a card: <path> wasn't opened
+//!                                 because the AppContainer can't start (<why>)
 //!   qlite.exe --decode-photo <path>   a Viewer's short-lived photo decoder (see `qlite::photo_pipe`)
 //!   qlite.exe --decode-photo-stdin    the same for a photo the Viewer sends on stdin
 //!   qlite.exe --copy-out <window> <items> -- <staging> <reply> [archive...]   the Helper's
@@ -126,6 +128,9 @@ pub struct ViewerArgs {
     /// The last Viewer died on `file`: show a "couldn't be previewed" File card instead of
     /// opening it again.
     pub failed: bool,
+    /// `--refused <why>`: `[security] container_only` is on and the AppContainer can't start,
+    /// so the file isn't opened: a card says why.
+    pub refused: Option<String>,
     /// `--toggle`: if the open Preview already shows `file`, close it instead.
     pub toggle: bool,
     /// `--host <spec>`: inside another program's frame ([`crate::host_frame::HostSpec`]).
@@ -136,6 +141,7 @@ pub struct ViewerArgs {
 pub fn parse(args: Vec<String>) -> Role {
     let (mut file, mut bench, mut trace, mut pdfium, mut helper) = (None, false, false, None, false);
     let (mut failed, mut bench_scroll, mut toggle) = (false, false, false);
+    let mut refused = None;
     let (mut switch, mut close) = (false, false);
     let mut host = None;
     let mut decode = None;
@@ -166,6 +172,7 @@ pub fn parse(args: Vec<String>) -> Role {
             "--bench-scroll" => bench_scroll = true,
             "--trace" => trace = true,
             "--failed" => failed = true,
+            "--refused" => refused = Some(it.next().unwrap_or_default()),
             "--toggle" => toggle = true,
             "--switch" => switch = true,
             "--close" => close = true,
@@ -228,7 +235,7 @@ pub fn parse(args: Vec<String>) -> Role {
     match file {
         Some(file) if !helper => {
             let bench = bench || bench_scroll;
-            Role::Viewer(ViewerArgs { file, bench, bench_scroll, trace: trace || bench, pdfium, failed, toggle, host })
+            Role::Viewer(ViewerArgs { file, bench, bench_scroll, trace: trace || bench, pdfium, failed, refused, toggle, host })
         }
         _ => Role::Helper,
     }
@@ -237,9 +244,18 @@ pub fn parse(args: Vec<String>) -> Role {
 /// The arguments the Helper starts a Viewer for `file` with: the flags, then `--`, then the
 /// file, so no path can be read as a flag (a path a sandboxed Viewer reported, say).
 pub fn viewer_args(file: &Path, failed: bool, debug: bool) -> Vec<OsString> {
+    viewer_args_refused(file, failed, None, debug)
+}
+
+/// [`viewer_args`] for a Viewer that shows why `file` wasn't opened (`refused`), if given.
+pub fn viewer_args_refused(file: &Path, failed: bool, refused: Option<&str>, debug: bool) -> Vec<OsString> {
     let mut args = Vec::new();
     if failed {
         args.push(OsString::from("--failed"));
+    }
+    if let Some(why) = refused {
+        args.push(OsString::from("--refused"));
+        args.push(OsString::from(why));
     }
     if debug {
         args.push(OsString::from("--debug"));

@@ -59,6 +59,11 @@ impl PinButton {
         self.rect.w == 0
     }
 
+    /// The button's left edge, or `None` when there is no button.
+    pub fn left(&self) -> Option<i32> {
+        (!self.is_empty()).then_some(self.rect.x)
+    }
+
     /// Draws the button on top of `f`: "Pinned" and lit while `pinned`, brighter while `hover`,
     /// with the hint below it while `hover`.
     pub fn draw(&self, f: &mut Frame, vp: &Viewport, pinned: bool, hover: bool, measure: &dyn Measure) {

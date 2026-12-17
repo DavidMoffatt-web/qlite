@@ -490,6 +490,7 @@ fn every_setting_round_trips_through_its_edit() {
     s.sandbox = false;
     s.trusted_servers = vec!["fs01".into(), "files.corp.local".into()];
     s.container = false;
+    s.container_only = true;
     s.update_check = false;
     s.update_channel = qlite::update::Channel::Test;
     s.window = Some(LEFT);

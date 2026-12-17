@@ -294,6 +294,9 @@ trusted_servers = []
 # other files, use the network or end your programs. If the container can't start, the
 # Preview opens as before. Needs sandbox = true. Applies to the next Preview.
 container = true
+# Only ever open a file in the AppContainer: if it can't start, the Preview says why
+# (for example a qlite folder AppContainers can't read) and doesn't open the file.
+container_only = false
 
 [updates]
 # Look for a newer qlite when the settings window opens: one plain request to github.com,
@@ -340,6 +343,9 @@ pub struct Settings {
     /// Whether the Helper starts Viewers in an AppContainer (on by default):
     /// they then read only the file they show, given to them as a handle.
     pub container: bool,
+    /// Whether a file opens only in the AppContainer: if that can't start, the Preview says
+    /// why instead of opening the file outside it (off by default).
+    pub container_only: bool,
     /// Whether audio and video start playing as soon as they open.
     pub autoplay: bool,
     /// How loud audio and video play, 0 to [`MAX_VOLUME`].
@@ -374,6 +380,7 @@ impl Default for Settings {
             sandbox: true,
             trusted_servers: Vec::new(),
             container: true,
+            container_only: false,
             autoplay: true,
             volume: MAX_VOLUME,
             program_hash: false,
@@ -730,6 +737,7 @@ const FIELDS: &[Field] = &[
         },
     },
     flag!("security", "container", container),
+    flag!("security", "container_only", container_only),
     flag!("updates", "check", update_check),
     Field {
         section: "updates",

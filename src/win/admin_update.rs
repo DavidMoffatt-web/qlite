@@ -282,9 +282,10 @@ pub fn file_version(exe: &std::path::Path) -> Option<update::Version> {
     use windows::Win32::System::LibraryLoader::{
         FindResourceW, LoadLibraryExW, LoadResource, LockResource, SizeofResource, LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
     };
-    if std::env::current_exe().ok().is_some_and(|me| run::same_folder(&me, exe)) {
-        return update::Version::current();
-    }
+    // Always the file on disk, even for this program's own path: once an update has renamed
+    // this window's file to qlite.exe.old, Windows still names it qlite.exe, and its own
+    // version would make the new one look missing (a second update then failed on the
+    // .old this window holds).
     let wide: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
     unsafe {
         let module = LoadLibraryExW(windows::core::PCWSTR(wide.as_ptr()), None, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE).ok()?;

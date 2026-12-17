@@ -25,6 +25,9 @@ pub struct ShownFile {
     pinned: bool,
     /// Files shown in this Preview so far.
     previews: u32,
+    /// The file wasn't opened (`[security] container_only`), for this reason: this Viewer
+    /// never reads it, or any other file. No reload, hand-over, Show all or pinning.
+    refused: Option<String>,
 }
 
 /// What pinning did.
@@ -52,6 +55,26 @@ impl ShownFile {
         let mut ctx = ctx;
         ctx.copy_files = false;
         let doc = if failed { file_card::couldnt_preview(path) } else { Self::open_doc(path, &ctx) };
+        Self::showing(path, ctx, doc)
+    }
+
+    /// A new Preview for `path` that doesn't open it: `[security] container_only` is on and
+    /// the AppContainer can't start, for the reason `why`.
+    pub fn refused(path: &Path, ctx: OpenContext, why: &str) -> Self {
+        let mut ctx = ctx;
+        ctx.copy_files = false;
+        let mut shown = Self::showing(path, ctx, file_card::refused(path, why));
+        shown.refused = Some(why.to_string());
+        shown.preview.set_pinned(None);
+        shown
+    }
+
+    /// True if this Viewer shows a refusal and opens no file.
+    pub fn is_refused(&self) -> bool {
+        self.refused.is_some()
+    }
+
+    fn showing(path: &Path, ctx: OpenContext, doc: Box<dyn Document>) -> Self {
         ShownFile {
             preview: {
                 let mut p = Preview::new(doc);
@@ -63,6 +86,7 @@ impl ShownFile {
             ctx,
             pinned: false,
             previews: 1,
+            refused: None,
         }
     }
 
@@ -105,7 +129,7 @@ impl ShownFile {
     /// A hand-over: shows `path` instead, at the top. A pinned window keeps its file and
     /// returns false.
     pub fn swap(&mut self, path: &Path) -> bool {
-        if self.pinned {
+        if self.pinned || self.refused.is_some() {
             return false;
         }
         // "Show all" lasts for one file: the next opens capped again.
@@ -123,6 +147,9 @@ impl ShownFile {
     /// A workbook stays on the sheet it was on: the sheet of the same name, or else the same
     /// place in the list.
     pub fn reload(&mut self) {
+        if self.refused.is_some() {
+            return;
+        }
         let doc = self.preview.document();
         let tab = doc.tabs().get(doc.active_tab()).cloned().map(|name| (name, doc.active_tab()));
         // Dropped first: a reload never holds two copies of the document at once.
@@ -160,7 +187,7 @@ impl ShownFile {
     /// P or Pin in the window menu, given how many other windows are pinned. From now on
     /// files are copied, not mapped; a file mapped now is opened again that way.
     pub fn pin(&mut self, others_pinned: usize) -> Pin {
-        if self.pinned || !handover::pin_allowed(others_pinned) {
+        if self.pinned || self.refused.is_some() || !handover::pin_allowed(others_pinned) {
             return Pin::Refused;
         }
         self.pinned = true;
@@ -189,12 +216,15 @@ impl ShownFile {
 
     /// The live Preview's Viewer may wait hidden for the next file; a pinned window never does.
     pub fn lingers(&self) -> bool {
-        !self.pinned
+        !self.pinned && self.refused.is_none()
     }
 
     /// The Preview closed but the Viewer waits: the document is let go (a small card stands in
     /// for it) so only the window's own memory stays.
     pub fn retire(&mut self) {
+        if self.refused.is_some() {
+            return;
+        }
         self.preview.reload(file_card::open(&self.path, None));
     }
 

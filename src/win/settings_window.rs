@@ -84,6 +84,7 @@ const ID_SPACE: i32 = 245;
 const ID_ROWS: i32 = 250;
 const ID_COLS: i32 = 251;
 const ID_SANDBOX: i32 = 252;
+const ID_CONTAINERONLY: i32 = 253;
 const ID_HASH: i32 = 256;
 const ID_VIRUSTOTAL: i32 = 257;
 const ID_DEBUG: i32 = 254;
@@ -596,22 +597,23 @@ unsafe fn build(hinst: HINSTANCE) {
     if admin {
         note(advanced, -1, "Empty: users choose.", (22, 56, 300, 14));
     }
-    group(advanced, "Safety", (8, 80, 452, 80));
+    group(advanced, "Safety", (8, 80, 452, 118));
     check(advanced, ID_SANDBOX, "Lock each Preview down before it opens a file (recommended)", (22, 104, 430, 22));
-    note(advanced, ID_SANDBOXNOTE, "", (40, 128, 410, 30));
-    group(advanced, "Troubleshooting", (8, 170, 452, 128));
-    check(advanced, ID_DEBUG, "Debug logging", (22, 196, 200, 22));
-    note(advanced, ID_DEBUGNOTE, "", (40, 222, 270, 30));
+    note(advanced, ID_SANDBOXNOTE, "", (40, 128, 410, 44));
+    check(advanced, ID_CONTAINERONLY, "Only open files in the AppContainer sandbox (refuse if it can't start)", (22, 172, 430, 22));
+    group(advanced, "Troubleshooting", (8, 208, 452, 128));
+    check(advanced, ID_DEBUG, "Debug logging", (22, 234, 200, 22));
+    note(advanced, ID_DEBUGNOTE, "", (40, 260, 270, 30));
     // Each user's own: their log and where their Preview opens.
     if !admin {
-        button(advanced, ID_OPENLOG, "Open debug log", (318, 194, 128, 28));
-        add(advanced, STATIC, "", 0, WINDOW_EX_STYLE(0), ID_WINDOWPOS, (22, 262, 290, 20), Ink::Normal); // filled by refresh()
-        button(advanced, ID_FORGET, "Forget", (318, 258, 128, 28));
+        button(advanced, ID_OPENLOG, "Open debug log", (318, 232, 128, 28));
+        add(advanced, STATIC, "", 0, WINDOW_EX_STYLE(0), ID_WINDOWPOS, (22, 300, 290, 20), Ink::Normal); // filled by refresh()
+        button(advanced, ID_FORGET, "Forget", (318, 296, 128, 28));
     }
-    group(advanced, "Programs and installers", (8, 306, 452, 112));
-    check(advanced, ID_HASH, "Work out each program's SHA-256 (uses some CPU)", (22, 330, 430, 22));
-    check(advanced, ID_VIRUSTOTAL, "Add a link to look the hash up on VirusTotal", (40, 354, 410, 22));
-    note(advanced, -1, "The link opens VirusTotal's page in your browser. qlite sends nothing itself.", (58, 378, 392, 34));
+    group(advanced, "Programs and installers", (8, 344, 452, 112));
+    check(advanced, ID_HASH, "Work out each program's SHA-256 (uses some CPU)", (22, 368, 430, 22));
+    check(advanced, ID_VIRUSTOTAL, "Add a link to look the hash up on VirusTotal", (40, 392, 410, 22));
+    note(advanced, -1, "The link opens VirusTotal's page in your browser. qlite sends nothing itself.", (58, 416, 392, 34));
 
     if admin {
         // Updates: only the two settings. Updating is the administrator's window's job.
@@ -786,6 +788,7 @@ fn setting_controls() -> Vec<(i32, usize, &'static str, &'static str)> {
         (ID_ROWS, 3, "sheet", "max_rows"),
         (ID_COLS, 3, "sheet", "max_cols"),
         (ID_SANDBOX, 3, "security", "sandbox"),
+        (ID_CONTAINERONLY, 3, "security", "container_only"),
         (ID_HASH, 3, "program", "hash"),
         (ID_VIRUSTOTAL, 3, "program", "virustotal"),
         (ID_DEBUG, 3, "debug", "enabled"),
@@ -855,6 +858,7 @@ fn fill() {
     set_text(item(ID_ROWS), &saved.max_rows.to_string());
     set_text(item(ID_COLS), &saved.max_cols.to_string());
     set_check(ID_SANDBOX, saved.sandbox);
+    set_check(ID_CONTAINERONLY, saved.container_only);
     set_check(ID_HASH, saved.program_hash);
     set_check(ID_VIRUSTOTAL, saved.virustotal);
     set_check(ID_DEBUG, debug);
@@ -892,17 +896,22 @@ fn refresh() {
     enable(ID_SPACE, copy_path);
     enable(ID_VIRUSTOTAL, checked(ID_HASH));
     let sandbox = checked(ID_SANDBOX);
-    set_text(
-        item(ID_SANDBOXNOTE),
-        if sandbox {
-            "Previews can read files but not change them, load add-ins or read the clipboard."
-        } else {
-            "Off: only for remote-desktop add-ins that must load into every program."
-        },
-    );
+    let only = checked(ID_CONTAINERONLY);
+    // Whether a Viewer could start in the AppContainer from this copy (its files' rights;
+    // the Helper finds other reasons when it tries, and logs them).
+    let blocked = super::container::settings_check();
+    let container = with(|s| s.saved.container).unwrap_or(true);
+    let (text, good) = match (sandbox || only, container || only, blocked) {
+        (_, _, Some(why)) if only => (format!("Files won't open: {why}"), false),
+        (false, _, _) => ("Off: only for remote-desktop add-ins that must load into every program.".to_string(), false),
+        (true, false, _) => ("Previews are locked down but outside the AppContainer: it is turned off in the settings file.".to_string(), false),
+        (true, true, Some(why)) => (format!("Previews are locked down but outside the AppContainer: {why}"), false),
+        (true, true, None) => ("Previews run in the AppContainer sandbox (the green shield): they can read only the file they show.".to_string(), true),
+    };
+    set_text(item(ID_SANDBOXNOTE), &text);
     with(|s| {
         if let Some(ink) = s.inks.iter_mut().find(|(h, _)| ctrl_id(*h) == ID_SANDBOXNOTE) {
-            ink.1 = if sandbox { Ink::Note } else { Ink::Error };
+            ink.1 = if good { Ink::Note } else { Ink::Error };
         }
     });
     let kept = with(|s| s.window.is_some()).unwrap_or(false);
@@ -965,6 +974,7 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
     s.space_to_app = checked(ID_SPACE);
     s.autoplay = checked(ID_AUTOPLAY);
     s.sandbox = checked(ID_SANDBOX);
+    s.container_only = checked(ID_CONTAINERONLY);
     s.program_hash = checked(ID_HASH);
     s.virustotal = checked(ID_VIRUSTOTAL);
     s.update_check = checked(ID_UPDCHECK);
@@ -1688,6 +1698,7 @@ fn admin_fill() {
     set_text(item(ID_ROWS), &if before.sets("sheet", "max_rows") { v.max_rows.to_string() } else { String::new() });
     set_text(item(ID_COLS), &if before.sets("sheet", "max_cols") { v.max_cols.to_string() } else { String::new() });
     set_tri(ID_SANDBOX, on("security", "sandbox", v.sandbox));
+    set_tri(ID_CONTAINERONLY, on("security", "container_only", v.container_only));
     set_tri(ID_HASH, on("program", "hash", v.program_hash));
     set_tri(ID_VIRUSTOTAL, on("program", "virustotal", v.virustotal));
     set_tri(ID_DEBUG, on("debug", "enabled", v.debug));
@@ -1774,10 +1785,11 @@ fn admin_gather() -> Result<AdminFile, (usize, &'static str)> {
             take(("apps", key), true);
         }
     }
-    let bools: [(i32, &'static str, &'static str, fn(&mut Settings, bool)); 7] = [
+    let bools: [(i32, &'static str, &'static str, fn(&mut Settings, bool)); 8] = [
         (ID_SPACE, "apps", "space_to_app", |s, v| s.space_to_app = v),
         (ID_AUTOPLAY, "media", "autoplay", |s, v| s.autoplay = v),
         (ID_SANDBOX, "security", "sandbox", |s, v| s.sandbox = v),
+        (ID_CONTAINERONLY, "security", "container_only", |s, v| s.container_only = v),
         (ID_HASH, "program", "hash", |s, v| s.program_hash = v),
         (ID_VIRUSTOTAL, "program", "virustotal", |s, v| s.virustotal = v),
         (ID_DEBUG, "debug", "enabled", |s, v| s.debug = v),

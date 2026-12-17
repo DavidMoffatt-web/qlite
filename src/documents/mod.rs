@@ -71,6 +71,7 @@ pub mod pdf;
 pub mod picture_decoding;
 pub mod pictures;
 pub mod pin_button;
+pub mod shield;
 pub mod platform;
 pub mod ppt;
 pub mod program;
