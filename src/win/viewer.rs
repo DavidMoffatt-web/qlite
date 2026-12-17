@@ -1189,6 +1189,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             return r;
         }
         match msg {
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP if super::caption::system_button_click(hwnd, msg, wparam).is_some() => LRESULT(0),
             WM_NCCALCSIZE => super::caption::calc_size(hwnd, wparam, lparam).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
             WM_NCHITTEST => {
                 let (dx, dy) = offsets();

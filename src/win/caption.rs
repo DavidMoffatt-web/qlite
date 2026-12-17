@@ -91,6 +91,12 @@ unsafe fn frame_y(dpi: u32) -> i32 {
     GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
 }
 
+fn client_right(hwnd: HWND) -> i32 {
+    let mut client = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut client) };
+    client.right
+}
+
 fn maximized(hwnd: HWND) -> bool {
     unsafe { IsZoomed(hwnd).as_bool() }
 }
@@ -203,8 +209,62 @@ pub unsafe fn hit_test(hwnd: HWND, lparam: LPARAM, on_button: impl Fn(i32, i32) 
         };
         return Some(LRESULT(ht as isize));
     }
+    // Windows' own buttons. The DWM answers for them first (dwm_first), but not reliably
+    // while the window is maximized, where its idea of their place is off by the frame that
+    // hangs past the screen: the point would read as caption and the close button not work.
+    if let Some(ht) = system_button(pt.x - (client_right(hwnd) - c.reserve), c.reserve) {
+        return Some(LRESULT(ht as isize));
+    }
     if on_button(pt.x, pt.y) {
         return Some(hit);
     }
     Some(LRESULT(HTCAPTION as isize))
+}
+
+/// Which of Windows' three buttons (minimize, maximize, close, left to right, sharing `reserve`
+/// pixels) is `x` pixels into their run, if any.
+fn system_button(x: i32, reserve: i32) -> Option<u32> {
+    if reserve <= 0 || x < 0 || x >= reserve {
+        return None;
+    }
+    Some([HTMINBUTTON, HTMAXBUTTON, HTCLOSE][(x * 3 / reserve).min(2) as usize])
+}
+
+/// The press and release on one of Windows' buttons that the DWM left to the window (see
+/// `hit_test`): the press is kept from Windows' classic button drawing, the release does
+/// what the button does. `None` for every other message.
+pub unsafe fn system_button_click(hwnd: HWND, msg: u32, wparam: WPARAM) -> Option<LRESULT> {
+    if !on() {
+        return None;
+    }
+    let command = match wparam.0 as u32 {
+        HTMINBUTTON => SC_MINIMIZE,
+        HTMAXBUTTON if maximized(hwnd) => SC_RESTORE,
+        HTMAXBUTTON => SC_MAXIMIZE,
+        HTCLOSE => SC_CLOSE,
+        _ => return None,
+    };
+    match msg {
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => Some(LRESULT(0)),
+        WM_NCLBUTTONUP => {
+            let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(command as usize), LPARAM(0));
+            Some(LRESULT(0))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_buttons_share_the_reserve() {
+        assert_eq!(system_button(-1, 138), None);
+        assert_eq!(system_button(0, 138), Some(HTMINBUTTON));
+        assert_eq!(system_button(50, 138), Some(HTMAXBUTTON));
+        assert_eq!(system_button(137, 138), Some(HTCLOSE));
+        assert_eq!(system_button(138, 138), None);
+        assert_eq!(system_button(5, 0), None);
+    }
 }
