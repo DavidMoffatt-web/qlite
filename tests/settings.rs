@@ -477,6 +477,9 @@ fn every_setting_round_trips_through_its_edit() {
     for (key, mode) in qlite::settings::VIEWS {
         s.set_view_mode(key, if *mode == ViewMode::Fill { ViewMode::Fit } else { ViewMode::Fill });
     }
+    for key in qlite::settings::PAGE_WHEELS {
+        s.set_wheel_turns_pages(key, true);
+    }
     s.autoplay = false;
     s.volume = 35;
     s.program_hash = true;
@@ -858,4 +861,26 @@ fn a_file_beside_a_locked_down_exe_must_be_locked_down_too() {
     // A link or a second name of a file is never used.
     assert_eq!(beside_exe_usable(item(Some(ME), Some(false), true, 1), my_usb, Some(ME)), Err(NotUsed::Link));
     assert_eq!(beside_exe_usable(item(Some(ME), Some(false), false, 2), open_folder, Some(ME)), Err(NotUsed::Link));
+}
+
+#[test]
+fn the_wheel_turns_pages_only_where_switched_on() {
+    let s = Settings::parse("[wheel_turns_pages]\npptx = true\ntiff = false\nimage = true\n");
+    assert!(s.settings.wheel_turns_pages("pptx"));
+    assert!(!s.settings.wheel_turns_pages("pdf"), "off by default");
+    assert!(!s.settings.wheel_turns_pages("tiff"));
+    assert!(!s.settings.wheel_turns_pages("image"), "pictures have no pages");
+    let bad = Settings::parse("[wheel_turns_pages]\npdf = yes\n");
+    assert!(!bad.settings.wheel_turns_pages("pdf"));
+    assert_eq!(bad.problems.len(), 1, "{:?}", bad.problems);
+    // Switched on in any order, the settings compare equal.
+    let (mut a, mut b) = (Settings::default(), Settings::default());
+    a.set_wheel_turns_pages("pdf", true);
+    a.set_wheel_turns_pages("tiff", true);
+    b.set_wheel_turns_pages("tiff", true);
+    b.set_wheel_turns_pages("pdf", true);
+    assert_eq!(a, b);
+    b.set_wheel_turns_pages("pdf", false);
+    b.set_wheel_turns_pages("tiff", false);
+    assert_eq!(b, Settings::default());
 }

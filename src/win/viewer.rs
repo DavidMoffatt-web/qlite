@@ -314,6 +314,7 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     let mut shown = shown;
     if let Some(key) = shown.preview().document().view_key() {
         shown.preview_mut().set_mode(settings.view_mode(key));
+        shown.preview_mut().set_page_wheel(settings.wheel_turns_pages(key));
     }
     shown.preview_mut().set_thumbnails(settings.thumbnails);
     if args.bench {
@@ -482,6 +483,7 @@ fn swap_to(hwnd: HWND, path: &Path) -> bool {
         if let Some(key) = v.shown.preview().document().view_key() {
             // As last saved: a change in a pinned window or the settings window is sent here.
             v.shown.preview_mut().set_mode(v.settings.view_mode(key));
+            v.shown.preview_mut().set_page_wheel(v.settings.wheel_turns_pages(key));
         }
         log_open(true, &v.shown, opening, false);
         v.swapped_at = Some(opening);
@@ -1419,17 +1421,27 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         }
                         LRESULT(key.is_some() as isize)
                     }
-                    // Checked like a Viewer's save: only a known Fill/Fit choice is taken.
-                    Some((VIEW, Some(data))) => match data.to_str().and_then(handover::parse_save) {
-                        Some(Change::View(key, mode)) => {
+                    // Only a known Fill/Fit choice or page-wheel switch is taken. A Fill/Fit
+                    // choice applies from the next file handed over; the wheel switch at once,
+                    // as it moves nothing on screen.
+                    Some((VIEW, Some(data))) => match data.to_str().and_then(handover::parse_push) {
+                        Some(pushed) => {
                             STATE.with(|s| {
                                 if let Some(v) = s.borrow_mut().as_mut() {
-                                    v.settings.set_view_mode(key, mode);
+                                    match pushed {
+                                        handover::Pushed::View(key, mode) => v.settings.set_view_mode(key, mode),
+                                        handover::Pushed::PageWheel(key, on) => {
+                                            v.settings.set_wheel_turns_pages(key, on);
+                                            if v.shown.preview().document().view_key() == Some(key) {
+                                                v.shown.preview_mut().set_page_wheel(on);
+                                            }
+                                        }
+                                    }
                                 }
                             });
                             LRESULT(1)
                         }
-                        _ => LRESULT(0),
+                        None => LRESULT(0),
                     },
                     _ => LRESULT(0),
                 }

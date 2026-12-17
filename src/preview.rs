@@ -49,6 +49,10 @@ struct Pan {
     moving: bool,
 }
 
+/// Most pages one wheel message turns, however fast the wheel spun: a flick of a free-spinning
+/// wheel shouldn't fly through a long document.
+const MAX_PAGE_NOTCHES: u32 = 3;
+
 /// Time a paint may spend drawing page thumbnails (at least one is drawn): the rest are left
 /// blank and drawn in the paints that follow.
 const THUMB_BUDGET_MS: u128 = 12;
@@ -111,6 +115,8 @@ pub struct Preview {
     hover: Over,
     /// The last press was on the toggle or the Pin button: a drag from there selects nothing.
     pressed_toggle: bool,
+    /// A wheel notch turns a whole page (`[wheel_turns_pages]`), for documents with pages.
+    page_wheel: bool,
     /// A Fill/Fit choice the user made that the window has not saved yet.
     view_change: Option<(&'static str, ViewMode)>,
     /// The drag under way moves the content instead of selecting.
@@ -152,6 +158,7 @@ impl Preview {
             wants_all: false,
             hover: Over::Nothing,
             pressed_toggle: false,
+            page_wheel: false,
             view_change: None,
             pan: None,
             drag_slop: DRAG_SLOP,
@@ -187,6 +194,8 @@ impl Preview {
         self.asking_all = false;
         self.wants_all = false;
         self.swapped = true;
+        // The window sets it again for a document with pages.
+        self.page_wheel = false;
         self.vp = self.vp.scrolled(0, 0).zoomed(1.0);
     }
 
@@ -227,6 +236,12 @@ impl Preview {
     /// choice to save. The window repaints.
     pub fn set_mode(&mut self, mode: ViewMode) {
         self.vp.mode = mode;
+    }
+
+    /// Whether a wheel notch turns a whole page, from the settings, for the document just
+    /// opened or swapped in. Documents without pages scroll as before either way.
+    pub fn set_page_wheel(&mut self, on: bool) {
+        self.page_wheel = on;
     }
 
     /// F, or a click on the toggle's other half: switches between Fill and Fit. True when the
@@ -400,8 +415,17 @@ impl Preview {
     }
 
     /// One key press or wheel notch, by the last frame's steps. In Fit, Page Up and Page Down
-    /// go to the previous and next page instead. The window repaints.
+    /// go to the previous and next page instead; with [page wheel](Self::set_page_wheel) on,
+    /// so does each wheel notch (see [`wheel_page`](Self::wheel_page)). The window repaints.
     pub fn navigate(&mut self, nav: Nav) {
+        if let Nav::Wheel(notches) = nav {
+            if self.page_wheel && self.doc.page_at(&self.vp).is_some() {
+                for _ in 0..notches.unsigned_abs().min(MAX_PAGE_NOTCHES) {
+                    self.wheel_page(notches < 0);
+                }
+                return;
+            }
+        }
         if self.vp.mode == ViewMode::Fit && matches!(nav, Nav::PageUp | Nav::PageDown) {
             if let Some(page) = self.doc.page_at(&self.vp) {
                 let at = |p: usize| self.doc.page_scroll(&self.vp, p);
@@ -419,6 +443,44 @@ impl Preview {
             }
         }
         self.vp = self.vp.navigate(nav, &self.steps, self.extent);
+    }
+
+    /// One wheel notch with page wheel on: down goes to the top of the next page, up to the
+    /// top of the previous one. A page taller than the window (Fill, or zoomed in) is first
+    /// scrolled a window at a time to its end (down) or start (up), so no part of it is
+    /// skipped; coming up onto such a page shows its end first.
+    fn wheel_page(&mut self, down: bool) {
+        let Some(page) = self.doc.page_at(&self.vp) else { return };
+        let at = |p: usize| self.doc.page_scroll(&self.vp, p);
+        let (y, h, step) = (self.vp.scroll_y, self.vp.height, self.steps.page_y.max(1));
+        let top = at(page).unwrap_or(0);
+        let next = at(page + 1);
+        let to = if down {
+            // The next page's top, or the end of the document after the last page.
+            let next = next.unwrap_or(i32::MAX);
+            if y.saturating_add(h) < next {
+                // The rest of this page is below the window: show the next window of it,
+                // stopping where the next page starts at the bottom edge.
+                let rest = next.saturating_sub(h);
+                if rest > y + 1 {
+                    (y + step).min(rest)
+                } else {
+                    next
+                }
+            } else {
+                next
+            }
+        } else if y > top + 1 {
+            // Partway down this page: up a window, but not past its top.
+            (y - step).max(top)
+        } else {
+            match page.checked_sub(1).and_then(at) {
+                // The previous page's end in view, or its top if it fits.
+                Some(prev) => top.saturating_sub(h).max(prev),
+                None => 0,
+            }
+        };
+        self.vp = self.vp.scrolled(self.vp.scroll_x, to).clamped(self.extent);
     }
 
     /// Ctrl+wheel: zoom around client point (`x`, `y`); the next paint clamps the scroll.

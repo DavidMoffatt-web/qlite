@@ -25,7 +25,7 @@ use qlite::file_managers::{self, spec, FileManager};
 use qlite::handover::RELOAD_SETTINGS;
 use qlite::helper::{startup_command, Modifiers, ISSUES_URL};
 use qlite::hotkey::Hotkey;
-use qlite::settings::{AdminFile, Settings, SWITCHES};
+use qlite::settings::{AdminFile, Settings, PAGE_WHEELS, SWITCHES};
 use qlite::update::{self as upd, Channel, Version};
 use windows::{
     core::{w, PCWSTR},
@@ -70,6 +70,8 @@ const ID_KEYRESET: i32 = 111;
 const ID_KEYFREE: i32 = 112;
 const ID_THEME: i32 = 120; // .. +3
 const ID_VIEW: i32 = 130; // .. +4
+/// "Wheel turns pages", one per [`PAGE_WHEELS`] key.
+const ID_WHEEL: i32 = 135; // .. +3
 const ID_STARTUP: i32 = 140;
 // The type checkboxes have a range of their own, roomy enough for types still to come.
 const ID_TYPE: i32 = 300; // .. ID_TYPE_END
@@ -533,16 +535,20 @@ unsafe fn build(hinst: HINSTANCE) {
         add(general, BTN, name, BS_AUTORADIOBUTTON as u32 | WS_TABSTOP.0 | first, WINDOW_EX_STYLE(0), ID_THEME + i as i32, (22 + i as i32 * step, 130, step - 6, 22), Ink::Normal);
     }
     group(general, "How previews open", (8, 170, 452, 200));
-    for (i, (_, name)) in VIEW_LABELS.iter().enumerate() {
+    for (i, (key, name)) in VIEW_LABELS.iter().enumerate() {
         let y = 196 + i as i32 * 32;
-        label(general, name, (22, y + 3, 130, 20));
-        let combo = add(general, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0 | if i == 0 { WS_GROUP.0 } else { 0 }, WINDOW_EX_STYLE(0), ID_VIEW + i as i32, (160, y, 230, 200), Ink::Normal);
+        label(general, name, (22, y + 3, 124, 20));
+        let combo = add(general, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0 | if i == 0 { WS_GROUP.0 } else { 0 }, WINDOW_EX_STYLE(0), ID_VIEW + i as i32, (150, y, 172, 200), Ink::Normal);
         for text in ["Fill (window width)", "Fit (whole page in view)", USERS_CHOOSE].iter().take(if admin { 3 } else { 2 }) {
             let t = wide(text);
             SendMessageW(combo, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
         }
+        // Documents with pages: a wheel notch can go to the next page instead.
+        if let Some(w) = PAGE_WHEELS.iter().position(|k| k == key) {
+            check(general, ID_WHEEL + w as i32, "Wheel turns pages", (332, y + 2, 124, 22));
+        }
     }
-    note(general, -1, "F, or the Fill / Fit button in a Preview, also changes these.", (22, 322, 420, 20));
+    note(general, -1, "F, or the Fill / Fit button in a Preview, also changes Fill / Fit.", (22, 322, 420, 20));
     check(general, ID_THUMBS, "Page thumbnails beside PDFs and slides (T hides or shows them)", (22, 342, 430, 22));
     if admin {
         // Starting for everyone is the administrator's window's own box.
@@ -784,6 +790,7 @@ fn setting_controls() -> Vec<(i32, usize, &'static str, &'static str)> {
     let mut all: Vec<(i32, usize, &str, &str)> = vec![(ID_KEYBOX, 0, "keys", "preview"), (ID_KEYRESET, 0, "keys", "preview")];
     all.extend((0..3).map(|i| (ID_THEME + i, 0, "view", "theme")));
     all.extend(VIEW_LABELS.iter().enumerate().map(|(i, (k, _))| (ID_VIEW + i as i32, 0, "view", *k)));
+    all.extend(PAGE_WHEELS.iter().enumerate().map(|(i, k)| (ID_WHEEL + i as i32, 0, "wheel_turns_pages", *k)));
     all.extend(SWITCHES.iter().enumerate().map(|(i, t)| (ID_TYPE + i as i32, 1, "types", t.name)));
     all.push((ID_THUMBS, 0, "view", "thumbnails"));
     all.push((ID_AUTOPLAY, 1, "media", "autoplay"));
@@ -848,6 +855,9 @@ fn fill() {
         unsafe {
             SendMessageW(item(ID_VIEW + i as i32), CB_SETCURSEL, WPARAM(sel), LPARAM(0));
         }
+    }
+    for (i, key) in PAGE_WHEELS.iter().enumerate() {
+        set_check(ID_WHEEL + i as i32, saved.wheel_turns_pages(key));
     }
     set_check(ID_STARTUP, startup || everyone);
     if everyone && !super::package::packaged() {
@@ -972,6 +982,9 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
     for (i, (key, _)) in VIEW_LABELS.iter().enumerate() {
         let sel = unsafe { SendMessageW(item(ID_VIEW + i as i32), CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 };
         s.set_view_mode(key, if sel == 1 { ViewMode::Fit } else { ViewMode::Fill });
+    }
+    for (i, key) in PAGE_WHEELS.iter().enumerate() {
+        s.set_wheel_turns_pages(key, checked(ID_WHEEL + i as i32));
     }
     for (i, t) in SWITCHES.iter().enumerate() {
         s.types.set(t.name, checked(ID_TYPE + i as i32));
@@ -1695,6 +1708,9 @@ fn admin_fill() {
         };
         select(ID_VIEW + i as i32, sel);
     }
+    for (i, key) in PAGE_WHEELS.iter().enumerate() {
+        set_tri(ID_WHEEL + i as i32, on("wheel_turns_pages", key, v.wheel_turns_pages(key)));
+    }
     for (i, t) in SWITCHES.iter().enumerate() {
         set_tri(ID_TYPE + i as i32, on("types", t.name, v.types.is_on(t.name)));
     }
@@ -1783,6 +1799,12 @@ fn admin_gather() -> Result<AdminFile, (usize, &'static str)> {
                 s.set_view_mode(key, if sel == 1 { ViewMode::Fit } else { ViewMode::Fill });
                 take(("view", key), true);
             }
+        }
+    }
+    for (i, key) in PAGE_WHEELS.iter().enumerate() {
+        if let Some(on) = tri(ID_WHEEL + i as i32) {
+            s.set_wheel_turns_pages(key, on);
+            take(("wheel_turns_pages", key), true);
         }
     }
     for (i, t) in SWITCHES.iter().enumerate() {

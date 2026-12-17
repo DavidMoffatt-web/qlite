@@ -16,7 +16,7 @@ use crate::documents::{theme::Choice, ViewMode};
 use crate::file_managers::{focus_on, spec, FileManager, FocusOn};
 use crate::hotkey::Hotkey;
 use crate::quicklook_pipe::Message as PipeMessage;
-use crate::settings::{Change, HookKeys, Loaded, Settings, VIEWS};
+use crate::settings::{Change, HookKeys, Loaded, Settings, PAGE_WHEELS, VIEWS};
 
 pub mod grant;
 pub mod intake;
@@ -303,6 +303,12 @@ fn applied(before: &Settings, after: &Settings) -> Vec<Action> {
             actions.push(Action::PushView(key, mode));
         }
     }
+    for &key in PAGE_WHEELS {
+        let on = after.wheel_turns_pages(key);
+        if before.wheel_turns_pages(key) != on {
+            actions.push(Action::PushPageWheel(key, on));
+        }
+    }
     actions
 }
 
@@ -417,6 +423,9 @@ pub enum Action {
     /// Tell every open Preview (pinned ones too) that this Fill/Fit choice changed, so the
     /// next file handed over opens in it.
     PushView(&'static str, ViewMode),
+    /// Tell every open Preview (pinned ones too) that the wheel now turns whole pages, or no
+    /// longer does, for this key from [`PAGE_WHEELS`].
+    PushPageWheel(&'static str, bool),
     /// Remove the tray icon and stop the Helper.
     Exit,
     /// If a pinned window shows this file, bring it to the front; report

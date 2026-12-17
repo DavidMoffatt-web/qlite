@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::documents::ViewMode;
-use crate::settings::{Change, WindowRect, VIEWS};
+use crate::settings::{Change, WindowRect, PAGE_WHEELS, VIEWS};
 
 /// Named objects under `Local\` live in the session's own namespace, so each user on a
 /// Shared host gets their own Viewer and never blocks anyone else's.
@@ -136,8 +136,9 @@ pub const THEME: usize = 0x716c_7468; // "qlth"
 pub const PREVIEW_KEY_CHANGED: usize = 0x716c_706b; // "qlpk"
 
 /// Helper -> every Preview: a Fill/Fit choice changed (F in another Preview, or the settings
-/// window); the data is [`save_message`] of the [`Change::View`]. A Preview keeps the settings
-/// it read at start and takes this instead of reading the file again on each hand-over.
+/// window), or a `[wheel_turns_pages]` switch did (the settings window); the data is a
+/// [`push_message`]. A Preview keeps the settings it read at start and takes this instead of
+/// reading the file again on each hand-over.
 pub const VIEW: usize = 0x716c_7677; // "qlvw"
 
 /// Viewer -> Helper: make a [`Change`] in the settings file ([`save_message`]). The Helper
@@ -494,6 +495,38 @@ pub fn parse_save(data: &str) -> Option<Change> {
         ("volume", v) => crate::settings::parse_volume(v).map(Change::Volume),
         ("thumbnails", "true") => Some(Change::Thumbnails(true)),
         ("thumbnails", "false") => Some(Change::Thumbnails(false)),
+        _ => None,
+    }
+}
+
+/// A view setting the Helper tells open Previews about ([`VIEW`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pushed {
+    /// The Fill/Fit choice for a key from [`VIEWS`].
+    View(&'static str, ViewMode),
+    /// Whether the wheel turns whole pages for a key from [`PAGE_WHEELS`].
+    PageWheel(&'static str, bool),
+}
+
+/// The data of a [`VIEW`] message.
+pub fn push_message(pushed: Pushed) -> String {
+    match pushed {
+        Pushed::View(key, mode) => format!("view:{key}={}", mode.name()),
+        Pushed::PageWheel(key, on) => format!("wheel:{key}={on}"),
+    }
+}
+
+/// What a [`VIEW`] message says: a known Fill/Fit choice or page-wheel switch, else `None`.
+/// Only a Preview takes these: a page-wheel switch is never a [`SAVE_SETTING`] a Viewer may ask
+/// for (see [`parse_save`]).
+pub fn parse_push(data: &str) -> Option<Pushed> {
+    match data.split_once(':')? {
+        ("view", view) => parse_view(view).map(|(key, mode)| Pushed::View(key, mode)),
+        ("wheel", wheel) => {
+            let (key, on) = wheel.split_once('=')?;
+            let &key = PAGE_WHEELS.iter().find(|k| **k == key)?;
+            Some(Pushed::PageWheel(key, crate::settings::parse_bool(on)?))
+        }
         _ => None,
     }
 }

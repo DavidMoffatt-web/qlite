@@ -966,11 +966,10 @@ impl Tray for Win32 {
         }
     }
     fn push_view(&mut self, key: &'static str, mode: qlite::documents::ViewMode) {
-        let Some(data) = qlite::handover::save_message(&qlite::settings::Change::View(key, mode)) else { return };
-        let data = std::path::Path::new(&data);
-        for hwnd in open_previews() {
-            win_instance::send(hwnd, VIEW, Some(data));
-        }
+        push(qlite::handover::Pushed::View(key, mode));
+    }
+    fn push_page_wheel(&mut self, key: &'static str, on: bool) {
+        push(qlite::handover::Pushed::PageWheel(key, on));
     }
     fn set_theme(&mut self, choice: Choice) {
         // The administrator's theme stays.
@@ -982,6 +981,15 @@ impl Tray for Win32 {
     }
     fn exit(&mut self) {
         tray::quit();
+    }
+}
+
+/// Tells every open Preview about a changed view setting.
+fn push(pushed: qlite::handover::Pushed) {
+    let data = qlite::handover::push_message(pushed);
+    let data = std::path::Path::new(&data);
+    for hwnd in open_previews() {
+        win_instance::send(hwnd, VIEW, Some(data));
     }
 }
 

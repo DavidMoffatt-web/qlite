@@ -65,6 +65,14 @@ Each kind of preview opens either filling the window's width or fitting a whole 
 view. The Fill / Fit button in the preview's title bar, or the F key, switches it and remembers
 your choice for that kind of file.
 
+## Wheel turns pages
+
+For PDFs, PowerPoint and OpenDocument slides and multi-page TIFFs, you can make each mouse wheel
+notch go to the next or previous page, the way Page Down does in Fit. Tick **Wheel turns pages**
+for that kind of file on the General tab, or set it under `[wheel_turns_pages]` (`pdf`, `pptx`,
+`tiff`). It's off for all of them unless you turn it on. A page taller than the window (in Fill, or
+zoomed in) scrolls a window at a time to its end before the next page, so nothing is skipped.
+
 ## Title bar buttons
 
 Beside minimize, maximize and close, a preview's title bar has Pin (keep it open while you look at

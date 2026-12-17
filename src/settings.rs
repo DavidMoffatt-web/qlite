@@ -163,6 +163,10 @@ pub fn switch(name: &str) -> Option<&'static TypeSwitch> {
 pub const VIEWS: &[(&str, ViewMode)] =
     &[("pdf", ViewMode::Fill), ("pptx", ViewMode::Fit), ("tiff", ViewMode::Fill), ("image", ViewMode::Fit)];
 
+/// Paged documents whose wheel can turn whole pages (see `[wheel_turns_pages]`), by
+/// [view key](crate::documents::Document::view_key). Off for each until the user turns it on.
+pub const PAGE_WHEELS: &[&str] = &["pdf", "pptx", "tiff"];
+
 /// What a fresh settings file says. Parsing it gives [`Settings::default`].
 pub const DEFAULT_FILE: &str = r#"# qlite settings. Settings in the tray menu edits this file for you and applies changes at
 # once. Edited by hand, changes apply to the next Preview (file types: the next time the
@@ -226,6 +230,14 @@ image = "fit"   # single pictures; fill scrolls a tall screenshot at window widt
 # A strip of page thumbnails on the left of PDFs, slide decks and multi-page TIFFs (when the
 # window is wide enough); click one to go to that page. T in a Preview hides or shows it.
 thumbnails = true
+
+[wheel_turns_pages]
+# true: one mouse wheel notch goes to the next or previous page, as Page Down does in Fit.
+# A page taller than the window (Fill, or zoomed in) scrolls a window at a time to its end
+# first, so nothing is skipped. false scrolls a few lines per notch.
+pdf = false     # PDFs and Illustrator .ai
+pptx = false    # PowerPoint and OpenDocument slides
+tiff = false    # multi-page TIFF scans and faxes
 
 [media]
 # Audio and video start playing as soon as the Preview opens; false shows a video's first
@@ -339,6 +351,8 @@ pub struct Settings {
     pub debug: bool,
     /// Fill/Fit choices that differ from [`VIEWS`]' defaults, by view key.
     pub views: Vec<(&'static str, ViewMode)>,
+    /// Keys from [`PAGE_WHEELS`] whose wheel turns whole pages (none by default).
+    pub page_wheels: Vec<&'static str>,
     /// Light, dark, or as Windows is.
     pub theme: Choice,
     /// Whether a Viewer locks itself down before it opens a file.
@@ -388,6 +402,7 @@ impl Default for Settings {
             window: None,
             debug: false,
             views: Vec::new(),
+            page_wheels: Vec::new(),
             theme: Choice::System,
             sandbox: true,
             trusted_servers: Vec::new(),
@@ -442,6 +457,23 @@ impl Settings {
         let set = self.views.iter().find(|(k, _)| *k == key);
         let default = VIEWS.iter().find(|(k, _)| *k == key);
         set.or(default).map_or(ViewMode::Fill, |(_, m)| *m)
+    }
+
+    /// Whether a wheel notch turns a whole page in documents with view key `key`.
+    pub fn wheel_turns_pages(&self, key: &str) -> bool {
+        self.page_wheels.contains(&key)
+    }
+
+    /// Turns page-at-a-time wheel on or off for `key` (a key from [`PAGE_WHEELS`]; others
+    /// are ignored).
+    pub fn set_wheel_turns_pages(&mut self, key: &str, on: bool) {
+        let Some(&key) = PAGE_WHEELS.iter().find(|k| **k == key) else { return };
+        self.page_wheels.retain(|k| *k != key);
+        if on {
+            self.page_wheels.push(key);
+            // In the list's order, so equal settings compare equal however they were set.
+            self.page_wheels.sort_by_key(|k| PAGE_WHEELS.iter().position(|p| p == k));
+        }
     }
 
     /// Records `mode` for `key`, as the file would after saving [`Change::View`].
@@ -575,6 +607,8 @@ enum Keys {
     Types,
     /// Every key in [`VIEWS`].
     Views,
+    /// Every key in [`PAGE_WHEELS`].
+    PageWheels,
     /// Every opt-in file manager's switch ([`crate::file_managers::Spec::setting`]).
     Apps,
 }
@@ -585,6 +619,7 @@ impl Keys {
             Keys::One(k) => k == key,
             Keys::Types => TYPES.contains(&key),
             Keys::Views => VIEWS.iter().any(|(k, _)| *k == key),
+            Keys::PageWheels => PAGE_WHEELS.contains(&key),
             Keys::Apps => FileManager::from_setting(key).is_some(),
         }
     }
@@ -594,6 +629,7 @@ impl Keys {
             Keys::One(k) => vec![k],
             Keys::Types => TYPES.to_vec(),
             Keys::Views => VIEWS.iter().map(|(k, _)| *k).collect(),
+            Keys::PageWheels => PAGE_WHEELS.to_vec(),
             Keys::Apps => file_managers::ALL.iter().filter_map(|m| spec(*m).setting).collect(),
         }
     }
@@ -707,6 +743,15 @@ const FIELDS: &[Field] = &[
         },
     },
     flag!("view", "thumbnails", thumbnails),
+    Field {
+        section: "wheel_turns_pages",
+        keys: Keys::PageWheels,
+        write: |s, k| s.wheel_turns_pages(k).to_string(),
+        read: |s, k, v| {
+            s.set_wheel_turns_pages(k, want_bool(v)?);
+            Ok(())
+        },
+    },
     flag!("media", "autoplay", autoplay),
     Field {
         section: "media",
@@ -1619,7 +1664,8 @@ fn strip_comment(line: &str) -> &str {
     line
 }
 
-fn parse_bool(v: &str) -> Option<bool> {
+/// `true` or `false`, as the settings file writes a switch.
+pub fn parse_bool(v: &str) -> Option<bool> {
     match v {
         "true" => Some(true),
         "false" => Some(false),

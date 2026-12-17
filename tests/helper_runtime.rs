@@ -55,6 +55,7 @@ enum Call {
     Theme(qlite::documents::theme::Choice),
     /// A Fill/Fit choice sent to the open Previews.
     PushView(&'static str, qlite::documents::ViewMode),
+    PushPageWheel(&'static str, bool),
 }
 
 /// One recorded wait: how far off its deadline was, and whether it listened for ready.
@@ -187,6 +188,9 @@ impl Tray for Fake {
     }
     fn push_view(&mut self, key: &'static str, mode: qlite::documents::ViewMode) {
         self.calls.push(Call::PushView(key, mode));
+    }
+    fn push_page_wheel(&mut self, key: &'static str, on: bool) {
+        self.calls.push(Call::PushPageWheel(key, on));
     }
     fn exit(&mut self) {}
 }
@@ -534,6 +538,15 @@ fn a_fill_fit_change_in_the_settings_file_reaches_the_open_previews_once() {
         ],
     );
     assert_eq!(f.calls, vec![Call::PushView("pdf", ViewMode::Fit), Call::PushView("pdf", ViewMode::Fill)]);
+}
+
+#[test]
+fn a_page_wheel_switch_in_the_settings_file_reaches_the_open_previews_once() {
+    use qlite::settings::Settings;
+    let loaded = |text: &str| Step::Wake(Wake::Event(Event::SettingsLoaded(Settings::parse(text))));
+    let on = "[wheel_turns_pages]\npptx = true\n";
+    let f = run(Viewer::Open, vec![loaded(""), loaded(on), loaded(on), loaded("")]);
+    assert_eq!(f.calls, vec![Call::PushPageWheel("pptx", true), Call::PushPageWheel("pptx", false)]);
 }
 
 #[test]
