@@ -13,8 +13,8 @@
 #   publishes it with its zip and SHA256SUMS.txt: vX.Y.Z-test.N or vX.Y.Z-beta.N, where X.Y.Z
 #   is Cargo.toml's version if no release has it yet, else the patch after the newest release,
 #   and N is this workflow's run number (unique and always growing). The About tab's Beta and
-#   Test channels offer them. Only the newest three test pre-releases are kept (their tags
-#   stay, so a number is never reused); beta pre-releases are kept. Work flows test -> beta ->
+#   Test channels offer them. Only the newest three test pre-releases and their tags are kept
+#   (N is the run number, so a removed number never comes back); beta pre-releases are kept. Work flows test -> beta ->
 #   main, each moved on by fast-forward, and a release is still a tag made by hand.
 #
 # Runs only in public repos (GitHub-hosted runners are free there). No build cache is used, so
@@ -298,17 +298,19 @@ jobs:
             --title "qlite $TAG" --generate-notes
           gh release edit "$TAG" --draft=false
 
-      # The newest three test pre-releases stay; older ones go (their tags stay).
-      - name: Remove older test pre-releases
+      # The newest three test builds stay; older ones go with their tags. The releases feed the
+      # Beta and Test channels read lists only the ten highest tags, and every -test tag sorts
+      # above the -beta ones of the same version, so kept test tags hid the beta builds.
+      - name: Remove older test pre-releases and their tags
         if: github.ref == 'refs/heads/test'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release list --limit 100 --json tagName,isPrerelease,createdAt \
-            --jq '[.[] | select(.isPrerelease and (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-test\\.[0-9]+$")))]
-                  | sort_by(.createdAt) | reverse | .[3:][] | .tagName' |
+          gh api "repos/$GH_REPO/tags?per_page=100" --paginate --jq '.[].name' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-test\.[0-9]+$' | sort -rV | tail -n +4 |
           while read -r tag; do
-            echo "removing pre-release $tag"
-            gh release delete "$tag" --yes
+            echo "removing test build $tag"
+            gh release delete "$tag" --yes 2>/dev/null || true
+            gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$tag" || echo "could not remove tag $tag"
           done
