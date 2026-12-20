@@ -27,3 +27,4 @@ pub mod shown;
 pub mod test_copy;
 pub mod update;
 pub mod update_cleanup;
+pub mod wheel;

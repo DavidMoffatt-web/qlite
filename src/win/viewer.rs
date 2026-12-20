@@ -25,6 +25,7 @@ use qlite::{
     shown::{Pin, ShownFile},
     settings::{Change, Settings, WindowRect},
     handover::{self, Unpin, PINNED, PIN_REFUSED, PREVIEW_KEY_CHANGED, RAISE_IF_SHOWING, SHOW_PATH, THEME, UNPINNED, VIEW, VIEWER_MUTEX, VIEWER_WINDOW_CLASS},
+    wheel::{WheelTally, WheelUse},
 };
 use windows::{
     core::{w, PCWSTR},
@@ -108,6 +109,8 @@ unsafe fn key_action(vk: VIRTUAL_KEY) -> Option<qlite::hotkey::Action> {
 
 thread_local! {
     static STATE: RefCell<Option<Viewer>> = const { RefCell::new(None) };
+    /// The part wheel notch carried between wheel messages (touchpads send less than 120).
+    static WHEEL: RefCell<WheelTally> = RefCell::new(WheelTally::default());
     /// Set while the Preview sits in another program's frame (`--host`, see `qlite::host_frame`).
     static HOSTED: RefCell<Option<HostSpec>> = const { RefCell::new(None) };
     /// A `--host` spec sent just before its path (HOST, then SHOW/TOGGLE/SWITCH): applied only
@@ -1339,13 +1342,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             // Windows sends the wheel to the window under the cursor, so this scrolls the
             // Preview while Explorer keeps the focus.
+            // A touchpad sends part notches, so they add up in `WHEEL` until a whole one.
             WM_MOUSEWHEEL => {
-                let notches = ((wparam.0 >> 16) as i16) as i32 / 120;
+                let delta = ((wparam.0 >> 16) as i16) as i32;
+                let what = if wparam.0 & MK_SHIFT != 0 {
+                    WheelUse::Sideways
+                } else if wparam.0 & MK_CONTROL != 0 {
+                    WheelUse::Zoom
+                } else {
+                    WheelUse::Scroll
+                };
+                let notches = WHEEL.with(|w| w.borrow_mut().add(what, delta));
                 if notches == 0 {
-                } else if wparam.0 & MK_SHIFT != 0 {
+                } else if what == WheelUse::Sideways {
                     // Shift+wheel scrolls sideways: away from the user goes left.
                     navigate(hwnd, Nav::WheelSideways(-notches));
-                } else if wparam.0 & MK_CONTROL != 0 {
+                } else if what == WheelUse::Zoom {
                     // The cursor position comes in screen coordinates.
                     let mut pt = windows::Win32::Foundation::POINT {
                         x: (lparam.0 & 0xFFFF) as i16 as i32,
@@ -1361,7 +1373,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             // A tilt wheel or a touchpad's sideways swipe: positive is to the right.
             WM_MOUSEHWHEEL => {
-                let notches = ((wparam.0 >> 16) as i16) as i32 / 120;
+                // Same tally as Shift+wheel, but positive is right here and left there.
+                let delta = ((wparam.0 >> 16) as i16) as i32;
+                let notches = -WHEEL.with(|w| w.borrow_mut().add(WheelUse::Sideways, -delta));
                 if notches != 0 {
                     navigate(hwnd, Nav::WheelSideways(notches));
                 }
