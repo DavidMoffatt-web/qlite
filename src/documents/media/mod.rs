@@ -49,6 +49,92 @@ const TICK_MS: u32 = 500;
 /// wakes the window first).
 const STEP_POLL_MS: u32 = 250;
 
+/// A decoded NV12 frame as the decoder hands it over: a full-size luma plane of `rows` rows,
+/// `pitch` bytes apart, then a half-size plane of interleaved U and V. Only the top-left
+/// `width` x `height` is picture (decoders pad to a multiple of 16).
+pub struct Nv12<'a> {
+    pub data: &'a [u8],
+    pub pitch: usize,
+    pub rows: usize,
+    pub width: usize,
+    pub height: usize,
+    /// BT.709 colours (HD video) rather than BT.601.
+    pub hd: bool,
+    /// Levels use the whole 0-255 range rather than video's 16-235.
+    pub full_range: bool,
+}
+
+impl Nv12<'_> {
+    /// Whether `data` holds both planes.
+    pub fn whole(&self) -> bool {
+        self.width >= 2
+            && self.height >= 2
+            && self.pitch >= self.width
+            && self.rows >= self.height
+            && self.data.len() >= self.pitch * self.rows + self.pitch * self.height.div_ceil(2)
+    }
+}
+
+/// Converts `f` to BGRX in `out`, turned `turn` degrees clockwise (0, 90, 180 or 270) the way
+/// a phone clip's rotate tag asks, in one pass. Doing this here rather than in Windows' video
+/// processor is what lets a turned phone clip play on the CPU: that converter used several
+/// cores and still only managed about one frame a second. Returns the upright width and
+/// height; `out` must hold `width * height * 4` bytes and `f` must be [`whole`](Nv12::whole).
+pub fn nv12_upright(f: &Nv12, turn: u32, out: &mut [u8]) -> (usize, usize) {
+    let (w, h) = (f.width, f.height);
+    let (ow, oh) = if turn % 180 == 90 { (h, w) } else { (w, h) };
+    // Fixed-point (x256) YUV to RGB factors.
+    let (ky, kr, kgu, kgv, kb, y0) = match (f.hd, f.full_range) {
+        (true, false) => (298, 459, 55, 136, 541, 16),
+        (false, false) => (298, 409, 100, 208, 516, 16),
+        (true, true) => (256, 403, 48, 120, 475, 0),
+        (false, true) => (256, 359, 88, 183, 454, 0),
+    };
+    let ow4 = ow as isize * 4;
+    // Where stored pixel (0, sy) lands in `out`, and how far one step right moves it.
+    let place = |sy: usize| -> (isize, isize) {
+        let sy = sy as isize;
+        let (w, h) = (w as isize, h as isize);
+        match turn {
+            90 => ((h - 1 - sy) * 4, ow4),
+            180 => ((h - 1 - sy) * ow4 + (w - 1) * 4, -4),
+            270 => ((w - 1) * ow4 + sy * 4, -ow4),
+            _ => (sy * ow4, 4),
+        }
+    };
+    let uv_plane = f.pitch * f.rows;
+    // Stored rows are read in bands and columns in blocks, so a turned picture's writes stay
+    // within a few cache lines.
+    const BAND: usize = 16;
+    const BLOCK: usize = 64;
+    for by in (0..h).step_by(BAND) {
+        for bx in (0..w).step_by(BLOCK) {
+            let end = (bx + BLOCK).min(w);
+            for sy in by..(by + BAND).min(h) {
+                let ys = &f.data[sy * f.pitch + bx..sy * f.pitch + end];
+                let uvs = &f.data[uv_plane + (sy / 2) * f.pitch + bx..uv_plane + (sy / 2) * f.pitch + end + (end & 1)];
+                let (start, step) = place(sy);
+                let mut at = start + bx as isize * step;
+                // Two pixels share each U, V pair.
+                for (pair, uv) in ys.chunks(2).zip(uvs.chunks_exact(2)) {
+                    let (u, v) = (uv[0] as i32 - 128, uv[1] as i32 - 128);
+                    let (b, g, r) = (kb * u, -kgu * u - kgv * v, kr * v);
+                    for &yv in pair {
+                        let y = (yv as i32 - y0) * ky + 128;
+                        let i = at as usize;
+                        out[i] = ((y + b) >> 8).clamp(0, 255) as u8;
+                        out[i + 1] = ((y + g) >> 8).clamp(0, 255) as u8;
+                        out[i + 2] = ((y + r) >> 8).clamp(0, 255) as u8;
+                        out[i + 3] = 0;
+                        at += step;
+                    }
+                }
+            }
+        }
+    }
+    (ow, oh)
+}
+
 /// What the file says about itself, as far as Windows can tell.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaInfo {
@@ -761,4 +847,68 @@ fn mp4_cover(bytes: &[u8]) -> Option<&[u8]> {
     let covr = mp4_child(mp4_child(meta, b"ilst")?, b"covr")?;
     let data = mp4_child(covr, b"data")?;
     data.get(8..).filter(|d| !d.is_empty())
+}
+
+#[cfg(test)]
+mod nv12_tests {
+    use super::{nv12_upright, Nv12};
+
+    /// A 4x2 NV12 frame (pitch 6, padded to 3 rows) whose luma counts 20, 40, ... in reading
+    /// order, with no colour (U = V = 128).
+    fn nv12() -> Vec<u8> {
+        let mut data = vec![0u8; 6 * 3 + 6];
+        for y in 0..2 {
+            for x in 0..4 {
+                data[y * 6 + x] = 20 + 20 * (y * 4 + x) as u8;
+            }
+        }
+        data[18..24].fill(128);
+        data
+    }
+
+    fn grey(turn: u32) -> ((usize, usize), Vec<u8>) {
+        let data = nv12();
+        let f = Nv12 { data: &data, pitch: 6, rows: 3, width: 4, height: 2, hd: true, full_range: true };
+        assert!(f.whole());
+        let mut out = vec![9; 4 * 2 * 4];
+        let size = nv12_upright(&f, turn, &mut out);
+        // Grey: blue, green and red alike.
+        for p in out.chunks_exact(4) {
+            assert_eq!((p[0], p[1], p[3]), (p[2], p[2], 0));
+        }
+        (size, out.chunks_exact(4).map(|p| p[0]).collect())
+    }
+
+    // 20  40  60  80
+    // 100 120 140 160
+    #[test]
+    fn grey_keeps_its_levels_and_turns() {
+        assert_eq!(grey(0), ((4, 2), vec![20, 40, 60, 80, 100, 120, 140, 160]));
+        assert_eq!(grey(90), ((2, 4), vec![100, 20, 120, 40, 140, 60, 160, 80]));
+        assert_eq!(grey(270), ((2, 4), vec![80, 160, 60, 140, 40, 120, 20, 100]));
+        assert_eq!(grey(180), ((4, 2), vec![160, 140, 120, 100, 80, 60, 40, 20]));
+    }
+
+    #[test]
+    fn video_levels_and_colour() {
+        // Limited range: 16 is black, 235 is white.
+        let grey = [16u8, 235, 0, 0, 16, 235, 0, 0, 128, 128, 0, 0];
+        let f = Nv12 { data: &grey, pitch: 4, rows: 2, width: 2, height: 2, hd: true, full_range: false };
+        let mut out = vec![0; 16];
+        nv12_upright(&f, 0, &mut out);
+        assert_eq!(&out[0..3], &[0, 0, 0]);
+        assert_eq!(&out[4..7], &[255, 255, 255]);
+        // Mid grey with V high: red up, green and blue down.
+        let red = [126u8, 126, 0, 0, 126, 126, 0, 0, 128, 240, 0, 0];
+        nv12_upright(&Nv12 { data: &red, ..f }, 0, &mut out);
+        let (b, g, r) = (out[0], out[1], out[2]);
+        assert!(r > 250 && g < b && b < 130, "{b} {g} {r}");
+    }
+
+    #[test]
+    fn short_data_is_not_whole() {
+        let data = nv12();
+        let f = Nv12 { data: &data[..20], pitch: 6, rows: 3, width: 4, height: 2, hd: true, full_range: true };
+        assert!(!f.whole());
+    }
 }

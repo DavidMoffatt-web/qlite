@@ -1,11 +1,12 @@
 //! Plays audio and video for `qlite::documents::media` with Media Foundation's Media Session
 //! and the decoders Windows has.
 //!
-//! Audio goes to Windows' audio renderer. Video goes to a sample grabber that asks for RGB32
-//! frames in ordinary memory: Media Foundation decodes and converts them on the CPU (no
-//! Direct3D device is ever handed to it, so no GPU is used), the grabber copies the latest
-//! one for the window and wakes it, and the window paints it like any picture. The session's
-//! clock keeps the frames in time with the sound.
+//! Audio goes to Windows' audio renderer. Video goes to a sample grabber that asks for the
+//! decoder's own NV12 frames in ordinary memory (no Direct3D device is ever handed to Media
+//! Foundation, so no GPU is used); the grabber converts the latest one to a picture, turned
+//! upright where the file says so, and wakes the window, which paints it like any picture.
+//! A file whose type can't be read is given RGB32 by Windows' video processor instead. The
+//! session's clock keeps the frames in time with the sound.
 //!
 //! mf.dll and mfplat.dll (see `mfplat`) are loaded when the first file plays rather than
 //! linked, so qlite.exe still starts where Media Foundation isn't installed (Windows N
@@ -17,12 +18,12 @@ use std::{
     os::windows::ffi::OsStrExt,
     path::Path,
     sync::{mpsc, Arc, Mutex, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use super::mfplat;
 use qlite::documents::{
-    media::{Caps, Engine, Event, MediaInfo, Speed, Step},
+    media::{nv12_upright, Caps, Engine, Event, MediaInfo, Nv12, Speed, Step},
     Bitmap,
 };
 use windows::{
@@ -133,6 +134,19 @@ struct Shape {
     width: i32,
     height: i32,
     stride: i32,
+    /// Degrees to turn each frame clockwise to show it upright (a phone clip's rotate tag:
+    /// how far it was turned anticlockwise when stored).
+    turn: u32,
+    /// The frames are the decoder's own NV12 (else RGB32 from the video processor), of
+    /// which the top-left `show` is picture.
+    nv12: Option<Nv12Shape>,
+}
+
+#[derive(Clone, Copy)]
+struct Nv12Shape {
+    show: (i32, i32),
+    hd: bool,
+    full_range: bool,
 }
 
 /// What the player's threads share with the window.
@@ -147,6 +161,10 @@ struct Inner {
     speed: Speed,
     shape: Option<Shape>,
     frame: Option<Arc<Bitmap>>,
+    /// Frames the grabber handed over, and when the first and last came: how smoothly the
+    /// file played, for the debug log.
+    frames: u32,
+    first_last: Option<(Instant, Instant)>,
 }
 
 impl Shared {
@@ -157,7 +175,23 @@ impl Shared {
     /// A frame from the grabber: copied upright into a bitmap the window can paint.
     fn frame(&self, data: &[u8]) {
         let mut s = self.state.lock().unwrap();
-        let Some(Shape { width, height, stride }) = s.shape else { return };
+        let Some(Shape { width, height, stride, turn, nv12 }) = s.shape else { return };
+        if let Some(n) = nv12 {
+            let pitch = stride.unsigned_abs().max(width as u32) as usize;
+            let rows = (data.len() * 2 / 3 / pitch.max(1)).max(height as usize);
+            let f = Nv12 { data, pitch, rows, width: n.show.0 as usize, height: n.show.1 as usize, hd: n.hd, full_range: n.full_range };
+            if !f.whole() {
+                return;
+            }
+            let bytes = f.width * f.height * 4;
+            let mut bgrx = match s.frame.take().map(Arc::try_unwrap) {
+                Some(Ok(b)) if b.bgrx.len() == bytes => b.bgrx,
+                _ => vec![0u8; bytes],
+            };
+            let (w, h) = nv12_upright(&f, turn, &mut bgrx);
+            self.shown(&mut s, Bitmap { alpha: false, width: w as i32, height: h as i32, bgrx });
+            return;
+        }
         let row = (width * 4) as usize;
         let pitch = stride.unsigned_abs() as usize;
         if width <= 0 || height <= 0 || pitch < row {
@@ -173,8 +207,15 @@ impl Shared {
             let src = if stride < 0 { rows - 1 - y } else { y } * pitch;
             out.copy_from_slice(&data[src..src + row]);
         }
-        s.frame = Some(Arc::new(Bitmap { alpha: false, width, height: rows as i32, bgrx }));
-        drop(s);
+        self.shown(&mut s, Bitmap { alpha: false, width, height: rows as i32, bgrx });
+    }
+
+    /// Hands a finished frame to the window and wakes it.
+    fn shown(&self, s: &mut std::sync::MutexGuard<Inner>, frame: Bitmap) {
+        s.frame = Some(Arc::new(frame));
+        s.frames += 1;
+        let now = Instant::now();
+        s.first_last = Some((s.first_last.map_or(now, |(first, _)| first), now));
         super::platform::wake();
     }
 }
@@ -270,7 +311,7 @@ impl MfEngine {
     unsafe fn build(mf: &'static Mf, source: &IMFMediaSource) -> windows::core::Result<MfEngine> {
         let pd = source.CreatePresentationDescriptor()?;
         let duration = pd.GetUINT64(&MF_PD_DURATION).ok().map(|d| Duration::from_nanos(d.saturating_mul(100)));
-        let shared = Arc::new(Shared { state: Mutex::new(Inner { events: Vec::new(), speed: Speed::Normal, shape: None, frame: None }) });
+        let shared = Arc::new(Shared { state: Mutex::new(Inner { events: Vec::new(), speed: Speed::Normal, shape: None, frame: None, frames: 0, first_last: None }) });
         let topology: IMFTopology = out(|p| (mf.create_topology)(p))?;
         let (mut audio, mut video) = (false, false);
         for i in 0..pd.GetStreamDescriptorCount()? {
@@ -286,28 +327,17 @@ impl MfEngine {
                 out(|p| (mf.audio_renderer)(p))?
             } else if major == MFMediaType_Video && !video && selected.as_bool() {
                 video = true;
-                // A complete RGB32 type: frame size, rate, shape and stride spelled out. Given
-                // only "RGB32", the converter in front of the grabber can't settle its output
-                // and the topology fails with MF_E_ATTRIBUTENOTFOUND. The size is the picture's
-                // own; a decoder that pads it (720x1780 decodes as 720x1792) is cropped by the
-                // video processor on the way.
                 let native = handler.GetCurrentMediaType().ok();
-                let rgb = mfplat::create_media_type()?;
-                rgb.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                rgb.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
-                rgb.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-                rgb.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
-                rgb.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
-                if let Some((w, h)) = native.as_ref().and_then(|t| display_size(t)) {
-                    rgb.SetUINT64(&MF_MT_FRAME_SIZE, ((w as u64) << 32) | h as u64)?;
-                    rgb.SetUINT32(&MF_MT_DEFAULT_STRIDE, (w * 4) as u32)?;
-                    shared.state.lock().unwrap().shape = Some(Shape { width: w, height: h, stride: w * 4 });
-                }
-                if let Some(rate) = native.as_ref().and_then(|t| t.GetUINT64(&MF_MT_FRAME_RATE).ok()) {
-                    rgb.SetUINT64(&MF_MT_FRAME_RATE, rate)?;
+                let (want, shape) = match native.as_ref().filter(|t| gives_nv12(t)) {
+                    Some(t) => raw_type(t)?,
+                    None => rgb_type(native.as_ref())?,
+                };
+                shared.state.lock().unwrap().shape = shape;
+                if let Some(t) = native.as_ref() {
+                    super::trace(&describe(t, &want));
                 }
                 let grabber: IMFSampleGrabberSinkCallback = Grabber { shared: shared.clone() }.into();
-                let activate: IMFActivate = out(|p| (mf.sample_grabber)(rgb.as_raw(), grabber.as_raw(), p))?;
+                let activate: IMFActivate = out(|p| (mf.sample_grabber)(want.as_raw(), grabber.as_raw(), p))?;
                 // Only the newest frame matters: late ones are dropped, not queued.
                 let _ = activate.SetUINT32(&MF_SAMPLEGRABBERSINK_IGNORE_CLOCK, 0);
                 activate
@@ -387,7 +417,16 @@ fn pump(session: &IMFMediaSession, shared: &Shared) {
             if !ready {
                 continue;
             }
-            if let Some(shape) = unsafe { negotiated(session) } {
+            let planned = shared.state.lock().unwrap().shape;
+            if let Some((shape, between)) = unsafe { negotiated(session, planned) } {
+                super::trace(&format!(
+                    "video grabber agreed {}x{} stride {} turn {} {} after {between}",
+                    shape.width,
+                    shape.height,
+                    shape.stride,
+                    shape.turn,
+                    if shape.nv12.is_some() { "NV12" } else { "RGB32" },
+                ));
                 shared.state.lock().unwrap().shape = Some(shape);
             }
             Event::Ready
@@ -430,8 +469,97 @@ unsafe fn display_size(t: &IMFMediaType) -> Option<(i32, i32)> {
     (w > 1 && h > 1).then_some((w & !1, h & !1))
 }
 
-/// The frame shape the grabber and the converter in front of it agreed on.
-unsafe fn negotiated(session: &IMFMediaSession) -> Option<Shape> {
+/// Whether the file's video is one whose decoder was seen giving NV12 straight to the grabber
+/// (H.264, HEVC, VP9, MPEG-4 part 2 were checked on Windows). Others keep RGB32 from the
+/// video processor, as before.
+unsafe fn gives_nv12(native: &IMFMediaType) -> bool {
+    native.GetGUID(&MF_MT_SUBTYPE).is_ok_and(|g| {
+        [MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_VP90, MFVideoFormat_MP4V].contains(&g)
+    })
+}
+
+/// The grabber's type for the decoder's own frames: NV12 at the decoder's size, keeping the
+/// file's rotate tag, so nothing needs to sit between the decoder and the grabber.
+/// Windows' video processor, put there to make RGB32 (and to turn a phone clip upright, which
+/// it always does), used several cores on a 1080p phone clip and still showed only its
+/// keyframes, about one a second; `Shared::frame` converts and turns in one cheap pass.
+unsafe fn raw_type(native: &IMFMediaType) -> windows::core::Result<(IMFMediaType, Option<Shape>)> {
+    let t = mfplat::create_media_type()?;
+    t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+    t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+    t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+    t.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
+    for key in [&MF_MT_FRAME_SIZE, &MF_MT_FRAME_RATE, &MF_MT_PIXEL_ASPECT_RATIO] {
+        if let Ok(v) = native.GetUINT64(key) {
+            t.SetUINT64(key, v)?;
+        }
+    }
+    let turn = match native.GetUINT32(&MF_MT_VIDEO_ROTATION) {
+        Ok(r @ (90 | 180 | 270)) => r,
+        _ => 0,
+    };
+    if turn != 0 {
+        t.SetUINT32(&MF_MT_VIDEO_ROTATION, turn)?;
+    }
+    let shape = (|| {
+        let size = native.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
+        let (width, height) = ((size >> 32) as i32, size as u32 as i32);
+        let show = display_size(native)?;
+        let hd = match native.GetUINT32(&MF_MT_YUV_MATRIX) {
+            Ok(m) if m == MFVideoTransferMatrix_BT709.0 as u32 => true,
+            Ok(m) if m == MFVideoTransferMatrix_BT601.0 as u32 => false,
+            _ => show.1.min(show.0) >= 720,
+        };
+        let full_range = native.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).ok() == Some(MFNominalRange_0_255.0 as u32);
+        Some(Shape { width, height, stride: width, turn, nv12: Some(Nv12Shape { show, hd, full_range }) })
+    })();
+    Ok((t, shape))
+}
+
+/// The grabber's type for RGB32 from Windows' video processor: complete, with frame size,
+/// rate, shape and stride spelled out. Given only "RGB32", the converter in front of the
+/// grabber can't settle its output and the topology fails with MF_E_ATTRIBUTENOTFOUND. The
+/// size is the picture's own; a decoder that pads it (720x1780 decodes as 720x1792) is
+/// cropped by the video processor on the way.
+unsafe fn rgb_type(native: Option<&IMFMediaType>) -> windows::core::Result<(IMFMediaType, Option<Shape>)> {
+    let rgb = mfplat::create_media_type()?;
+    rgb.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+    rgb.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+    rgb.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+    rgb.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
+    rgb.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
+    let mut shape = None;
+    if let Some((w, h)) = native.and_then(|t| display_size(t)) {
+        rgb.SetUINT64(&MF_MT_FRAME_SIZE, ((w as u64) << 32) | h as u64)?;
+        rgb.SetUINT32(&MF_MT_DEFAULT_STRIDE, (w * 4) as u32)?;
+        shape = Some(Shape { width: w, height: h, stride: w * 4, turn: 0, nv12: None });
+    }
+    if let Some(rate) = native.and_then(|t| t.GetUINT64(&MF_MT_FRAME_RATE).ok()) {
+        rgb.SetUINT64(&MF_MT_FRAME_RATE, rate)?;
+    }
+    Ok((rgb, shape))
+}
+
+/// One line for the debug log: the file's video (codec, size, frame rate, turn) and the
+/// frames asked of the grabber.
+unsafe fn describe(native: &IMFMediaType, rgb: &IMFMediaType) -> String {
+    let sub = native.GetGUID(&MF_MT_SUBTYPE).map(|g| g.data1.to_le_bytes()).unwrap_or_default();
+    let codec: String = sub.iter().map(|&b| if b.is_ascii_graphic() { b as char } else { '?' }).collect();
+    let size = |t: &IMFMediaType| t.GetUINT64(&MF_MT_FRAME_SIZE).map(|s| format!("{}x{}", s >> 32, s as u32)).unwrap_or_default();
+    let fps = native
+        .GetUINT64(&MF_MT_FRAME_RATE)
+        .ok()
+        .filter(|r| *r as u32 != 0)
+        .map(|r| format!("{:.2}", (r >> 32) as f64 / (r as u32) as f64))
+        .unwrap_or_default();
+    let turn = native.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0);
+    format!("video {codec} {} fps {fps} rotation {turn}, grabber {}", size(native), size(rgb))
+}
+
+/// The frame shape the grabber agreed on, from the `planned` one, and what feeds it (for the
+/// debug log). Where a video processor ended up in front of the grabber anyway (a decoder
+/// that can't give NV12, such as some 10-bit ones), it has already turned the picture.
+unsafe fn negotiated(session: &IMFMediaSession, planned: Option<Shape>) -> Option<(Shape, String)> {
     let full = session.GetFullTopology(MFSESSION_GETFULLTOPOLOGY_CURRENT.0 as u32, 0).ok()?;
     let outputs = full.GetOutputNodeCollection().ok()?;
     for i in 0..outputs.GetElementCount().ok()? {
@@ -444,10 +572,45 @@ unsafe fn negotiated(session: &IMFMediaSession) -> Option<Shape> {
         let t = handler.GetCurrentMediaType().ok()?;
         let size = t.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
         let (width, height) = ((size >> 32) as i32, size as u32 as i32);
-        let stride = t.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(width * 4);
-        return Some(Shape { width, height, stride });
+        let nv12 = t.GetGUID(&MF_MT_SUBTYPE).ok() == Some(MFVideoFormat_NV12);
+        let stride = t.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(if nv12 { width } else { width * 4 });
+        let between = feeder(&node);
+        let turned_already = between == "video processor";
+        let mut shape = Shape { width, height, stride, turn: 0, nv12: None };
+        if let Some(p) = planned.filter(|p| p.nv12.is_some() && nv12) {
+            shape.nv12 = p.nv12;
+            shape.turn = if turned_already { 0 } else { p.turn };
+            if turned_already {
+                // Turned and boxed into the decoder's size: show it all.
+                shape.nv12 = p.nv12.map(|n| Nv12Shape { show: (width & !1, height & !1), ..n });
+            }
+        }
+        return Some((shape, between));
     }
     None
+}
+
+/// What sits just in front of an output node: "video processor", "decoder" or "source".
+unsafe fn feeder(node: &IMFTopologyNode) -> String {
+    let mut up = None;
+    let mut index = 0;
+    if node.GetInput(0, &mut up, &mut index).is_err() {
+        return "?".into();
+    }
+    let Some(up) = up else { return "?".into() };
+    match up.GetNodeType() {
+        Ok(MF_TOPOLOGY_TRANSFORM_NODE) => {
+            if up.GetGUID(&MF_TOPONODE_TRANSFORM_OBJECTID).ok() == Some(CLSID_VideoProcessorMFT) {
+                "video processor".into()
+            } else {
+                let mft = up.GetObject().ok().and_then(|o| o.cast::<IMFTransform>().ok());
+                let xvp = mft.as_ref().and_then(|m| m.cast::<IMFVideoProcessorControl>().ok()).is_some();
+                if xvp { "video processor".into() } else { "decoder".into() }
+            }
+        }
+        Ok(MF_TOPOLOGY_SOURCESTREAM_NODE) => "source".into(),
+        _ => "?".into(),
+    }
 }
 
 /// Title, artist and album, where the file has them.
@@ -529,6 +692,15 @@ impl Engine for MfEngine {
 
 impl Drop for MfEngine {
     fn drop(&mut self) {
+        let (frames, first_last) = {
+            let s = self.shared.state.lock().unwrap();
+            (s.frames, s.first_last)
+        };
+        if let Some((first, last)) = first_last {
+            let secs = last.duration_since(first).as_secs_f64();
+            let rate = if secs > 0.0 { (frames.saturating_sub(1)) as f64 / secs } else { 0.0 };
+            super::trace(&format!("video frames {frames} over {secs:.1} s ({rate:.1} a second)"));
+        }
         // Closing is asynchronous; the event thread lets everything go once it's done (see
         // `build`). Nothing here waits for it: the next file does (see `wait_closed`).
         unsafe {
