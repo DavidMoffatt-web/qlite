@@ -190,7 +190,9 @@ pub fn hook_check(key: Key, mods: Modifiers, focus: Focus) -> HookCheck {
         (Key::Space | Key::Arrow | Key::Click, FocusOn::TextBox | FocusOn::Other) => HookCheck::NotItemsView,
         (Key::Arrow | Key::Click, FocusOn::Items) if !spec(manager).follows_selection => HookCheck::NotItemsView,
         (Key::Arrow | Key::Click, FocusOn::ItemsSpaceOnly) => HookCheck::NotItemsView,
-        (Key::Space, FocusOn::ItemsSpaceOnly) | (Key::Space | Key::Arrow | Key::Click, FocusOn::Items) => HookCheck::Wanted,
+        (Key::Space, FocusOn::ItemsSpaceOnly) | (Key::Space | Key::Arrow | Key::Click, FocusOn::Items | FocusOn::XamlItems) => {
+            HookCheck::Wanted
+        }
     }
 }
 
@@ -200,10 +202,11 @@ pub fn hook_check(key: Key, mods: Modifiers, focus: Focus) -> HookCheck {
 /// panel, One Commander's preview) would open alongside qlite's
 /// ([`crate::file_managers::Spec::keeps_space`]). Plain Space in Explorer goes on as it
 /// always has, and so does plain Space in those apps when the user asked for it
-/// (`space_to_app`).
+/// (`space_to_app`). Explorer's XAML list (Home) always keeps it: there Space drops the
+/// selection before qlite can read it.
 pub fn keep_from_app(key: Key, plain_space: bool, space_to_app: bool, focus: Focus) -> bool {
     let keeps = focus.manager.is_some_and(|m| spec(m).keeps_space);
-    key == Key::Space && (!plain_space || (keeps && !space_to_app))
+    key == Key::Space && (!plain_space || focus.on == FocusOn::XamlItems || (keeps && !space_to_app))
 }
 
 /// What the shell says is selected in the focused items view.

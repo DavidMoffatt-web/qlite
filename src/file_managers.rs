@@ -252,6 +252,9 @@ pub enum FocusOn {
     /// The list of files of an app whose selection is only read by borrowing the clipboard
     /// (Everything 1.4): Space acts here, the arrows and clicks don't.
     ItemsSpaceOnly,
+    /// Explorer's XAML list (Home, Gallery): like [`FocusOn::Items`], but plain Space is
+    /// kept from Explorer, since Home drops the selection on Space before qlite can read it.
+    XamlItems,
     /// A box the user types in (rename, address bar, search): Space is a space, and Esc
     /// cancels the edit.
     TextBox,
@@ -263,6 +266,11 @@ pub enum FocusOn {
 /// ("Edit"), the Win10 address bar ("Edit"), the Win11 address and search boxes (XAML
 /// islands) and the navigation pane all fall outside it, so typing there is never touched.
 const ITEMS_VIEW_CLASSES: &[&str] = &["DirectUIHWND", "SysListView32", "SHELLDLL_DefView"];
+
+/// Not a real window class: what the Win32 side passes as the focused class when the focus
+/// is in a XAML island's input window below a shell view (Explorer's Home and Gallery). The
+/// address and search boxes are XAML islands too, but outside the shell view.
+pub const XAML_ITEMS_VIEW: &str = "qlite:XamlItemsView";
 
 /// The rename box (and the Win10 address bar, and Everything's search box).
 const TEXT_BOX_CLASS: &str = "Edit";
@@ -278,6 +286,7 @@ const EVERYTHING_14_RESULTS_CLASS: &str = "SysListView32";
 pub fn focus_on(m: FileManager, focus_class: &str, cue: impl FnOnce() -> bool) -> FocusOn {
     match spec(m).focus {
         FocusRule::ItemsViewClass if ITEMS_VIEW_CLASSES.contains(&focus_class) => FocusOn::Items,
+        FocusRule::ItemsViewClass if focus_class == XAML_ITEMS_VIEW => FocusOn::XamlItems,
         FocusRule::ItemsViewClass | FocusRule::ResultsWindow if focus_class == TEXT_BOX_CLASS => FocusOn::TextBox,
         FocusRule::ItemsViewClass => FocusOn::Other,
         FocusRule::ResultsWindow => {

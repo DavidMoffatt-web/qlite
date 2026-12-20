@@ -50,6 +50,7 @@ use windows::{
         UI::{Accessibility::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
 };
+use windows::Win32::System::Ole::{ReleaseStgMedium, CF_HDROP};
 
 use super::{copy_path, debug, file_managers, instance as win_instance, quicklook_pipe, self_watch, tray};
 
@@ -1264,9 +1265,39 @@ unsafe fn selection_if_focused(disp: &IDispatch, focus: HWND) -> Option<Selectio
     };
     Some(match items.GetCount().unwrap_or(0) {
         0 => Selection::Nothing,
-        1 => items.GetItemAt(0).ok().and_then(|i| file_path(&i)).map_or(Selection::Nothing, Selection::One),
+        1 => items
+            .GetItemAt(0)
+            .ok()
+            .and_then(|i| file_path(&i))
+            .or_else(|| dropped_file(&fv))
+            .map_or(Selection::Nothing, Selection::One),
         _ => Selection::Many,
     })
+}
+
+/// The file behind a selected item that has no file system path of its own, such as a file
+/// in the Recent list or a folder under Quick access on Explorer's Home page (those items
+/// belong to Home, not to the folder that holds the file). Explorer hands such items to
+/// other apps as a dropped file when they are dragged, so the selection's data object
+/// gives the path the same way. Only asked when the plain path lookup found nothing.
+unsafe fn dropped_file(fv: &IFolderView2) -> Option<PathBuf> {
+    let data: IDataObject = fv.Items(SVGIO_SELECTION).ok()?;
+    let format = FORMATETC {
+        cfFormat: CF_HDROP.0,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    };
+    let mut medium = data.GetData(&format).ok()?;
+    let drop = HDROP(medium.u.hGlobal.0);
+    let path = (DragQueryFileW(drop, u32::MAX, None) == 1).then(|| {
+        let mut buf = vec![0u16; DragQueryFileW(drop, 0, None) as usize + 1];
+        let n = DragQueryFileW(drop, 0, Some(&mut buf)) as usize;
+        PathBuf::from(String::from_utf16_lossy(&buf[..n]))
+    });
+    ReleaseStgMedium(&mut medium);
+    path.filter(|p| p.is_absolute())
 }
 
 unsafe fn file_path(item: &IShellItem) -> Option<PathBuf> {
