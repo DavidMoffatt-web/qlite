@@ -45,6 +45,8 @@ pub enum Request {
     CopyText(String),
     /// Start a photo decoder. Which process the handles may come from is the broker's check.
     SpawnDecoder(DecoderRequest),
+    /// Start a throwaway media player (`media_pipe`), checked as a decoder is.
+    SpawnPlayer(DecoderRequest),
     /// Open a file for a Viewer in an AppContainer. What it may have is the broker's check.
     File(FileRequest),
 }
@@ -54,6 +56,7 @@ pub fn read(window: Window, tag: usize, data: Option<&str>) -> Option<Request> {
     match window {
         Window::DecoderBroker => match tag {
             SPAWN_DECODER => parse_decoder_request(data?).map(Request::SpawnDecoder),
+            crate::handover::SPAWN_PLAYER => crate::handover::parse_player_request(data?).map(Request::SpawnPlayer),
             FILE_REQUEST => parse_file_request(data?).map(Request::File),
             _ => None,
         },

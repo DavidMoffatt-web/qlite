@@ -74,6 +74,7 @@ fn bench_scroll_implies_bench() {
 fn decode_photo_is_its_own_role() {
     assert_eq!(parse(args(&["--decode-photo", "C:\\a b\\IMG_1.HEIC"])), Role::DecodePhoto(PhotoInput::File(PathBuf::from("C:\\a b\\IMG_1.HEIC"))));
     assert_eq!(parse(args(&["--decode-photo-stdin"])), Role::DecodePhoto(PhotoInput::Stdin));
+    assert_eq!(parse(args(&["--play-media"])), Role::PlayMedia);
     assert_eq!(parse(args(&["--decode-photo"])), Role::Helper, "no path: nothing to decode");
 }
 

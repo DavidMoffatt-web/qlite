@@ -94,6 +94,11 @@ impl ViewerExit {
 /// and CSV) don't count toward it.
 pub const VIEWER_MEMORY_CAP: usize = 1 << 30;
 
+/// The most memory a throwaway media player (`media_pipe`) may commit: what a Viewer may.
+/// The Windows Media decoders it plays need a few tens of MB; the cap keeps a file built to
+/// make one grow from taking a shared host's memory.
+pub const PLAYER_MEMORY_CAP: usize = VIEWER_MEMORY_CAP;
+
 // Pinned Previews.
 //
 // Pinning detaches the open Preview: its Viewer gives up [`VIEWER_MUTEX`], marks its window
@@ -263,6 +268,31 @@ pub struct DecoderRequest {
 pub fn decoder_request(pid: u32, stdin: isize, stdout: isize, path: Option<&Path>) -> String {
     let path = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     format!("{pid}|{stdin}|{stdout}|{path}")
+}
+
+/// Viewer -> the decoder broker: start a throwaway media player (`qlite.exe --play-media`, see
+/// `media_pipe`) on these pipe ends. The data is [`player_request`]; the answer is the
+/// player's process handle in the Viewer, or 0. The player is given no path: it reads the
+/// file through the pipe.
+pub const SPAWN_PLAYER: usize = 0x716c_6d70; // "qlmp"
+
+/// The data of a [`SPAWN_PLAYER`] message: `pid|stdin|stdout`.
+pub fn player_request(pid: u32, stdin: isize, stdout: isize) -> String {
+    format!("{pid}|{stdin}|{stdout}")
+}
+
+/// The request in a [`SPAWN_PLAYER`] message, checked as [`parse_decoder_request`] checks
+/// its handles. Its `path` is always none.
+pub fn parse_player_request(data: &str) -> Option<DecoderRequest> {
+    let mut parts = data.split('|');
+    let pid = parts.next()?.parse().ok()?;
+    let stdin = parts.next()?.parse().ok()?;
+    let stdout = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let real = |h: isize| h > 0 && h % 4 == 0;
+    (pid != 0 && real(stdin) && real(stdout)).then_some(DecoderRequest { pid, stdin, stdout, path: None })
 }
 
 /// The request in a [`SPAWN_DECODER`] message. A sandboxed Viewer sends it, so anything
@@ -599,6 +629,14 @@ mod decoder_request_tests {
     fn refuses_nonsense() {
         for bad in ["", "1|2", "x|2|3|", "0|2|3|", "1|0|3|", "1|2|3|relative\\file.heic", "1|2|3|C:\\a|b"] {
             assert_eq!(parse_decoder_request(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn player_requests_round_trip_and_carry_no_path() {
+        assert_eq!(parse_player_request(&player_request(42, 0x1a4, 0x1b0)), Some(DecoderRequest { pid: 42, stdin: 0x1a4, stdout: 0x1b0, path: None }));
+        for bad in ["", "1|2", "1|4|8|C:\\a.wmv", "0|4|8", "1|-1|8", "1|4|10", "x|4|8"] {
+            assert_eq!(parse_player_request(bad), None, "{bad}");
         }
     }
 

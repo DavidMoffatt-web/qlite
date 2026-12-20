@@ -92,6 +92,18 @@ pub fn run(role: Role) {
         photo_child::serve(input);
         return;
     }
+    // A throwaway player likewise: it plays the one file its Viewer sends it, then ends.
+    if let Role::PlayMedia = &role {
+        PLAYER.store(true, Ordering::Relaxed);
+        sandbox::player();
+        cap_memory(qlite::handover::PLAYER_MEMORY_CAP);
+        media::serve_player();
+        // Media Foundation's threads may hold an orderly exit up: the process just ends.
+        unsafe {
+            let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
+        }
+        return;
+    }
     platform::install();
     // Per-monitor DPI awareness (v2), before any window exists: the Preview gets real device
     // pixels on a scaled display (sharp text) and WM_DPICHANGED when dragged to a monitor
@@ -159,7 +171,7 @@ pub fn run(role: Role) {
         }
         Role::Settings { updated_from } => settings_window::run(updated_from.as_deref()),
         Role::AdminSettings => settings_window::run_admin(),
-        Role::DecodePhoto(_) | Role::AdminUpdate(_) | Role::AdminWindow | Role::Remote(_) | Role::CopyOut(_) => {}
+        Role::DecodePhoto(_) | Role::PlayMedia | Role::AdminUpdate(_) | Role::AdminWindow | Role::Remote(_) | Role::CopyOut(_) => {}
     }
 }
 
@@ -178,6 +190,8 @@ fn admin_start() -> bool {
 }
 
 static TRACE_ON: AtomicBool = AtomicBool::new(false);
+/// Set in the throwaway media player (`--play-media`).
+static PLAYER: AtomicBool = AtomicBool::new(false);
 static T0: OnceLock<Instant> = OnceLock::new();
 
 pub fn start_time() -> Instant {
@@ -192,6 +206,11 @@ pub fn set_trace(on: bool) {
 /// with --bench/--trace),
 /// and a `trace` record to the debug log in debug mode.
 pub fn trace(msg: &str) {
+    // The throwaway player has no log: its lines go to its Viewer's.
+    if PLAYER.load(Ordering::Relaxed) {
+        qlite::media_pipe::child_note(msg);
+        return;
+    }
     debug::emit(|| Event::Trace { step: msg });
     if !TRACE_ON.load(Ordering::Relaxed) {
         return;

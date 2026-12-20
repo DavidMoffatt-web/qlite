@@ -12,6 +12,12 @@
 //! linked, so qlite.exe still starts where Media Foundation isn't installed (Windows N
 //! without the Media Feature Pack, Windows Server without its Media Foundation feature);
 //! those files then say why they can't be played.
+//!
+//! A sandboxed Viewer may not make code at run time, and Windows' Windows Media Video
+//! decoders (WMV 7 to 9, VC-1) do as they run: they would crash it on the first frame. Such
+//! a file (a `.wmv`, or any file whose video turns out to be one of those) plays in a
+//! throwaway player instead, `qlite.exe --play-media` (see `qlite::media_pipe`), which keeps
+//! every other rule, reads the file only through its pipe, and ends with the preview.
 
 use std::{
     ffi::c_void,
@@ -22,6 +28,7 @@ use std::{
 };
 
 use super::mfplat;
+use qlite::media_pipe::{ChildEngine, Pipes, Process, ReadAt, Wake};
 use qlite::documents::{
     media::{nv12_upright, Caps, Engine, Event, MediaInfo, Nv12, Speed, Step},
     Bitmap,
@@ -104,11 +111,105 @@ fn reason(e: &windows::core::Error) -> String {
     }
 }
 
+/// Said by `build` when the video's decoder writes code as it runs and this process may not
+/// make code: the file goes to a throwaway player. Never shown.
+const WRITES_CODE: HRESULT = MF_E_DISABLED_IN_SAFEMODE;
+
+/// Opens `path` for the preview: here, or, where its decoder would need to make code in a
+/// sandboxed Viewer, in a throwaway player process (`qlite::media_pipe`).
 pub fn open(path: &Path) -> Result<Box<dyn Engine>, String> {
     let mf = mf()?;
     // The last file's decoders and audio device are let go before this one takes its own.
     wait_closed();
-    unsafe { MfEngine::open(mf, path) }.map(|p| Box::new(p) as Box<dyn Engine>).map_err(|e| reason(&e))
+    if super::sandbox::no_run_time_code() && qlite::documents::media::needs_run_time_code(path) {
+        return open_in_player(path);
+    }
+    // Where Media Foundation can't open the file by name (a contained Viewer): it reads a
+    // handle of the Viewer's own instead. The name still tells it what kind of file.
+    let own = || -> Result<Option<Arc<dyn ReadAt>>, String> {
+        if qlite::documents::file_access::by_name() {
+            return Ok(None);
+        }
+        let file = qlite::documents::file_access::open_own(path).map_err(|e| reason(&windows::core::Error::from_hresult(HRESULT::from_win32(e.raw_os_error().unwrap_or(5) as u32))))?;
+        Ok(Some(Arc::new(file)))
+    };
+    match unsafe { MfEngine::open(mf, path, own()?, Arc::new(super::platform::wake)) } {
+        Ok(engine) => Ok(Box::new(engine)),
+        // A WMV or VC-1 stream in a file of another name (an .avi, say).
+        Err(e) if e.code() == WRITES_CODE => {
+            wait_closed();
+            open_in_player(path)
+        }
+        Err(e) => Err(reason(&e)),
+    }
+}
+
+/// How long the Viewer waits for a throwaway player to open its file.
+const PLAYER_OPEN_LIMIT: Duration = Duration::from_secs(15);
+
+/// Plays `path` in a throwaway player (`qlite.exe --play-media`): started by the Helper for a
+/// sandboxed Viewer, which may start no process; the Viewer reads the file for it.
+fn open_in_player(path: &Path) -> Result<Box<dyn Engine>, String> {
+    let file: Arc<dyn ReadAt> = Arc::new(qlite::documents::file_access::open_own(path).map_err(|_| "This file couldn't be read".to_string())?);
+    let pipes = spawn_player().map_err(|e| {
+        super::trace(&format!("video player not started: {e}"));
+        "The video player couldn't be started".to_string()
+    })?;
+    // Only the name goes to the player (its type, for the decoder), never the folder.
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    super::trace(&format!("video plays in its own process: {name}"));
+    let engine = ChildEngine::open(pipes, &name, file, Arc::new(super::platform::wake), |text| super::trace(&format!("player: {text}")), PLAYER_OPEN_LIMIT)?.mute_first(muted());
+    Ok(Box::new(engine))
+}
+
+/// Starts a throwaway player: asked of the Helper by a sandboxed Viewer, else started here.
+fn spawn_player() -> std::io::Result<Pipes> {
+    if let Some(broker) = super::decoder_broker::window() {
+        return super::decoder_broker::spawn_player(broker);
+    }
+    // No Helper: this Viewer kept the right to start processes. The player inherits its low
+    // integrity and the sandbox mark, and applies its rules itself.
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg("--play-media")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .spawn()?;
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(std::io::ErrorKind::BrokenPipe.into());
+    };
+    Ok(Pipes { stdin: Box::new(stdin), stdout: Box::new(stdout), process: Box::new(Player(child)) })
+}
+
+struct Player(std::process::Child);
+
+impl Process for Player {
+    fn end(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `qlite.exe --play-media`: plays the one file the Viewer sends over stdin, until the Viewer
+/// lets it go (see `qlite::media_pipe`).
+pub fn serve_player() {
+    // No window and no message loop here: Media Foundation's objects live in the
+    // multithreaded apartment (the open's own single-threaded ask is then refused, harmlessly).
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    }
+    let Ok(mf) = mf() else { return };
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    qlite::media_pipe::serve(stdin, stdout, |name, file, wake| {
+        let engine = unsafe { MfEngine::open(mf, Path::new(name), Some(file), wake) }.map_err(|e| reason(&e))?;
+        Ok(Box::new(engine) as Box<dyn Engine>)
+    });
 }
 
 /// How long opening a file, or leaving the Viewer, waits for the last file to close.
@@ -152,6 +253,8 @@ struct Nv12Shape {
 /// What the player's threads share with the window.
 struct Shared {
     state: Mutex<Inner>,
+    /// Repaints the preview (or, in the throwaway player, wakes its loop).
+    wake: Wake,
 }
 
 struct Inner {
@@ -216,7 +319,7 @@ impl Shared {
         s.frames += 1;
         let now = Instant::now();
         s.first_last = Some((s.first_last.map_or(now, |(first, _)| first), now));
-        super::platform::wake();
+        (self.wake)();
     }
 }
 
@@ -282,7 +385,9 @@ const PKEY_MUSIC_ARTIST: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x56
 const PKEY_MUSIC_ALBUM: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x56a3372e_ce9c_11d2_9f0e_006097c686f6), pid: 4 };
 
 impl MfEngine {
-    unsafe fn open(mf: &'static Mf, path: &Path) -> windows::core::Result<MfEngine> {
+    /// Opens `path` by name, or reads it through `file` where given (the name then only says
+    /// what kind of file it is). `wake` is called when a frame or an event comes.
+    unsafe fn open(mf: &'static Mf, path: &Path, file: Option<Arc<dyn ReadAt>>, wake: Wake) -> windows::core::Result<MfEngine> {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         mfplat::startup(MF_VERSION, MFSTARTUP_LITE)?;
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -290,28 +395,26 @@ impl MfEngine {
         let mut kind = MF_OBJECT_INVALID;
         let mut object: Option<IUnknown> = None;
         let flags = MF_RESOLUTION_MEDIASOURCE.0 as u32 | MF_RESOLUTION_READ.0 as u32;
-        if !qlite::documents::file_access::by_name() {
-            // Where Media Foundation can't open the file by name (a contained Viewer):
-            // it reads a handle of its own instead. The name still tells it what kind of file.
-            let file = qlite::documents::file_access::open_own(path).map_err(|e| windows::core::Error::from_hresult(HRESULT::from_win32(e.raw_os_error().unwrap_or(5) as u32)))?;
-            let stream: IStream = FileStream { file, pos: Mutex::new(0) }.into();
-            let bytes = mfplat::byte_stream_on_stream(&stream)?;
-            resolver.CreateObjectFromByteStream(&bytes, PCWSTR(wide.as_ptr()), flags, None, &mut kind, &mut object)?;
-        } else {
-            resolver.CreateObjectFromURL(PCWSTR(wide.as_ptr()), flags, None, &mut kind, &mut object)?;
+        match file {
+            Some(file) => {
+                let stream: IStream = ReadStream { file, pos: Mutex::new(0) }.into();
+                let bytes = mfplat::byte_stream_on_stream(&stream)?;
+                resolver.CreateObjectFromByteStream(&bytes, PCWSTR(wide.as_ptr()), flags, None, &mut kind, &mut object)?;
+            }
+            None => resolver.CreateObjectFromURL(PCWSTR(wide.as_ptr()), flags, None, &mut kind, &mut object)?,
         }
         let source: IMFMediaSource = object.ok_or_else(|| windows::core::Error::from(MF_E_UNSUPPORTED_BYTESTREAM_TYPE))?.cast()?;
-        let built = Self::build(mf, &source);
+        let built = Self::build(mf, &source, wake);
         if built.is_err() {
             let _ = source.Shutdown();
         }
         built
     }
 
-    unsafe fn build(mf: &'static Mf, source: &IMFMediaSource) -> windows::core::Result<MfEngine> {
+    unsafe fn build(mf: &'static Mf, source: &IMFMediaSource, wake: Wake) -> windows::core::Result<MfEngine> {
         let pd = source.CreatePresentationDescriptor()?;
         let duration = pd.GetUINT64(&MF_PD_DURATION).ok().map(|d| Duration::from_nanos(d.saturating_mul(100)));
-        let shared = Arc::new(Shared { state: Mutex::new(Inner { events: Vec::new(), speed: Speed::Normal, shape: None, frame: None, frames: 0, first_last: None }) });
+        let shared = Arc::new(Shared { wake, state: Mutex::new(Inner { events: Vec::new(), speed: Speed::Normal, shape: None, frame: None, frames: 0, first_last: None }) });
         let topology: IMFTopology = out(|p| (mf.create_topology)(p))?;
         let (mut audio, mut video) = (false, false);
         for i in 0..pd.GetStreamDescriptorCount()? {
@@ -328,6 +431,11 @@ impl MfEngine {
             } else if major == MFMediaType_Video && !video && selected.as_bool() {
                 video = true;
                 let native = handler.GetCurrentMediaType().ok();
+                // Its decoder would crash this sandboxed process on the first frame: the file
+                // plays in a throwaway player instead (see `open`).
+                if native.as_ref().is_some_and(|t| writes_code(t)) && super::sandbox::no_run_time_code() {
+                    return Err(windows::core::Error::from(WRITES_CODE));
+                }
                 let (want, shape) = match native.as_ref().filter(|t| gives_nv12(t)) {
                     Some(t) => raw_type(t)?,
                     None => rgb_type(native.as_ref())?,
@@ -446,7 +554,7 @@ fn pump(session: &IMFMediaSession, shared: &Shared) {
             continue;
         };
         shared.event(e);
-        super::platform::wake();
+        (shared.wake)();
     }
 }
 
@@ -472,6 +580,15 @@ unsafe fn display_size(t: &IMFMediaType) -> Option<(i32, i32)> {
 /// Whether the file's video is one whose decoder was seen giving NV12 straight to the grabber
 /// (H.264, HEVC, VP9, MPEG-4 part 2 were checked on Windows). Others keep RGB32 from the
 /// video processor, as before.
+/// Windows Media video (WMV 7, 8 and 9, VC-1, screen video): Windows' decoders for it write
+/// machine code as they run.
+unsafe fn writes_code(native: &IMFMediaType) -> bool {
+    native.GetGUID(&MF_MT_SUBTYPE).is_ok_and(|g| {
+        let fourcc = g.data1.to_le_bytes();
+        [*b"WMV1", *b"WMV2", *b"WMV3", *b"WMVA", *b"WMVP", *b"WVC1", *b"WVP2", *b"MSS1", *b"MSS2"].contains(&fourcc)
+    })
+}
+
 unsafe fn gives_nv12(native: &IMFMediaType) -> bool {
     native.GetGUID(&MF_MT_SUBTYPE).is_ok_and(|g| {
         [MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_VP90, MFVideoFormat_MP4V].contains(&g)
@@ -642,6 +759,10 @@ impl Engine for MfEngine {
         Duration::from_nanos((t.max(0) as u64).saturating_mul(100))
     }
 
+    fn frame_count(&self) -> Option<u64> {
+        Some(u64::from(self.shared.state.lock().unwrap().frames))
+    }
+
     fn frame(&self) -> Option<Arc<Bitmap>> {
         self.shared.state.lock().unwrap().frame.clone()
     }
@@ -713,27 +834,25 @@ impl Drop for MfEngine {
     }
 }
 
-/// A file as a COM stream, for Media Foundation in an AppContainer Viewer: reads at its own
-/// position (the handle is this stream's alone), never writes.
+/// A file as a COM stream, for Media Foundation where it can't open the file by name: in an
+/// AppContainer Viewer (its own handle), and in the throwaway player (the Viewer's file
+/// through the pipe). Reads at its own position, never writes.
 #[implement(IStream)]
-struct FileStream {
-    file: std::fs::File,
+struct ReadStream {
+    file: Arc<dyn ReadAt>,
     pos: Mutex<u64>,
 }
 
-impl ISequentialStream_Impl for FileStream_Impl {
+impl ISequentialStream_Impl for ReadStream_Impl {
     fn Read(&self, pv: *mut c_void, cb: u32, pcbread: *mut u32) -> HRESULT {
-        use std::os::windows::fs::FileExt;
         let mut pos = self.pos.lock().unwrap_or_else(|p| p.into_inner());
         // SAFETY: the caller gives `cb` writable bytes at `pv`.
         let buf = unsafe { std::slice::from_raw_parts_mut(pv.cast::<u8>(), cb as usize) };
         let mut done = 0usize;
         while done < buf.len() {
-            match self.file.seek_read(&mut buf[done..], *pos + done as u64) {
+            match self.file.read_at(*pos + done as u64, &mut buf[done..]) {
                 Ok(0) => break,
                 Ok(n) => done += n,
-                // Windows says end of file this way for a read that starts past it.
-                Err(e) if e.raw_os_error() == Some(38) => break,
                 Err(_) => return E_FAIL,
             }
         }
@@ -753,13 +872,13 @@ impl ISequentialStream_Impl for FileStream_Impl {
     }
 }
 
-impl IStream_Impl for FileStream_Impl {
+impl IStream_Impl for ReadStream_Impl {
     fn Seek(&self, by: i64, from: STREAM_SEEK, to: *mut u64) -> windows::core::Result<()> {
         let mut pos = self.pos.lock().unwrap_or_else(|p| p.into_inner());
         let base = match from {
             STREAM_SEEK_SET => 0,
             STREAM_SEEK_CUR => *pos,
-            STREAM_SEEK_END => self.file.metadata().map_err(|_| windows::core::Error::from(E_FAIL))?.len(),
+            STREAM_SEEK_END => self.file.len(),
             _ => return Err(STG_E_INVALIDFUNCTION.into()),
         };
         *pos = base.checked_add_signed(by).ok_or_else(|| windows::core::Error::from(STG_E_INVALIDFUNCTION))?;
@@ -794,16 +913,14 @@ impl IStream_Impl for FileStream_Impl {
     }
 
     fn Stat(&self, stat: *mut STATSTG, _: &STATFLAG) -> windows::core::Result<()> {
-        let len = self.file.metadata().map_err(|_| windows::core::Error::from(E_FAIL))?.len();
         if !stat.is_null() {
-            unsafe { *stat = STATSTG { r#type: STGTY_STREAM.0 as u32, cbSize: len, ..Default::default() } };
+            unsafe { *stat = STATSTG { r#type: STGTY_STREAM.0 as u32, cbSize: self.file.len(), ..Default::default() } };
         }
         Ok(())
     }
 
     fn Clone(&self) -> windows::core::Result<IStream> {
-        let file = self.file.try_clone().map_err(|_| windows::core::Error::from(E_FAIL))?;
         let pos = *self.pos.lock().unwrap_or_else(|p| p.into_inner());
-        Ok(FileStream { file, pos: Mutex::new(pos) }.into())
+        Ok(ReadStream { file: self.file.clone(), pos: Mutex::new(pos) }.into())
     }
 }

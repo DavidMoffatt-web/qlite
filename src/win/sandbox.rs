@@ -26,7 +26,9 @@
 //! to the user's other windows. A Viewer started some other way lowers itself here.
 //!
 //! The photo decoder starts at low integrity, applies the same process rules itself, may not
-//! start processes of its own, and may neither read nor write the clipboard.
+//! start processes of its own, and may neither read nor write the clipboard. The throwaway
+//! media player (`media_pipe`, for decoders that write code as they run) has the same rules
+//! but the one against making code.
 //!
 //! `[security] sandbox = false` in the settings file turns all of it off.
 
@@ -142,6 +144,30 @@ pub fn decoder() {
         let _ = policy(ProcessDynamicCodePolicy, 1);
         let _ = policy(ProcessChildProcessPolicy, 1);
     }
+}
+
+/// The throwaway media player's share (`media_pipe`), if the Viewer that asked for it is
+/// sandboxed: the photo decoder's rules, except that it may make code, which Windows' Windows
+/// Media decoders do as they run. It opens no file (the Viewer reads the one it plays for it)
+/// and may start nothing, so a file that takes its decoder over gets a process that can't
+/// write a file, reach another window or start a program.
+pub fn player() {
+    if std::env::var_os(DECODER_ENV).is_none() {
+        return;
+    }
+    unsafe {
+        let _ = ui_limits(None, true);
+        let _ = policy(ProcessExtensionPointDisablePolicy, 1);
+        let _ = policy(ProcessStrictHandleCheckPolicy, 3);
+        let _ = policy(ProcessImageLoadPolicy, image_load_flags());
+        let _ = policy(ProcessChildProcessPolicy, 1);
+    }
+}
+
+/// Whether this Viewer may not make code at run time (sandboxed): then a file whose decoder
+/// does plays in a throwaway player instead (`media_pipe`).
+pub fn no_run_time_code() -> bool {
+    active()
 }
 
 /// Whether this process started at low integrity (a Viewer the Helper started sandboxed).

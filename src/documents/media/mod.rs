@@ -35,6 +35,16 @@ pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "m4a", "aac", "wav", "wma", "flac
 pub const VIDEO_EXTENSIONS: &[&str] =
     &["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm", "3gp", "ogv", "mpg", "mpeg", "m2ts", "mts", "m2t", "flv"];
 
+/// Files whose decoders, Windows' Windows Media ones, write machine code as they run: a
+/// sandboxed Viewer that forbids that crashes on their first frame, so a Viewer for one of
+/// these leaves just that rule off. See `win::sandbox`.
+pub const RUN_TIME_CODE_EXTENSIONS: &[&str] = &["wmv"];
+
+/// Whether `path` is one of [`RUN_TIME_CODE_EXTENSIONS`].
+pub fn needs_run_time_code(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| RUN_TIME_CODE_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
 pub const AUDIO: Format = Format { name: "audio", extensions: AUDIO_EXTENSIONS, folders: false, open: open_audio };
 pub const VIDEO: Format = Format { name: "video", extensions: VIDEO_EXTENSIONS, folders: false, open: open_video };
 
@@ -154,6 +164,11 @@ pub trait Engine {
     fn clock(&self) -> Duration;
     /// The latest video frame, upright; `None` for audio, or before the first frame.
     fn frame(&self) -> Option<Arc<Bitmap>>;
+    /// How many frames have come so far, where the engine counts them: lets whoever passes
+    /// frames on tell a new one without holding on to the last (so its memory can be reused).
+    fn frame_count(&self) -> Option<u64> {
+        None
+    }
     /// What has happened since the last call, oldest first.
     fn events(&mut self) -> Vec<Event>;
     /// Asks for one step. An error says why it was refused at once (no event follows).

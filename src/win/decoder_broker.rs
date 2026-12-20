@@ -1,4 +1,5 @@
-//! Photo decoders for sandboxed Viewers, started by the Helper. A sandboxed Viewer may start
+//! Photo decoders and throwaway media players (`media_pipe`) for sandboxed Viewers, started by
+//! the Helper. A sandboxed Viewer may start
 //! no process at all (so a file that takes it over can't either); when it needs a decoder it
 //! makes the two pipes and asks the Helper, which starts `qlite.exe --decode-photo...` at low
 //! integrity on those pipes and gives the Viewer a handle that can only end or wait for it.
@@ -87,7 +88,8 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         let Some((tag, data)) = (unsafe { super::instance::received(lparam) }) else { return LRESULT(0) };
         let data = data.map(|d| d.to_string_lossy().into_owned());
         let handle = match intake::read(intake::Window::DecoderBroker, tag, data.as_deref()) {
-            Some(Request::SpawnDecoder(r)) => unsafe { serve(&r) },
+            Some(Request::SpawnDecoder(r)) => unsafe { serve(&r, Started::Photo) },
+            Some(Request::SpawnPlayer(r)) => unsafe { serve(&r, Started::Player) },
             // Files for a Viewer in an AppContainer: on this thread too, so a slow share holds
             // up only the Viewer that asked (and decoders), never the keyboard hook.
             Some(Request::File(r)) => super::container::serve(&r),
@@ -138,8 +140,19 @@ unsafe fn room_for_one() -> bool {
     running.len() < MAX_RUNNING
 }
 
+/// What the broker starts on a Viewer's pipes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Started {
+    /// `--decode-photo...`: one photo, then it exits.
+    Photo,
+    /// `--play-media`: a throwaway player for a file whose decoder writes code as it runs.
+    /// It may make code (and nothing else the photo decoder may not), and reads the file
+    /// through its pipe, so it is given no path.
+    Player,
+}
+
 /// Starts a decoder on the Viewer's pipe ends; the decoder's handle in the Viewer, or None.
-unsafe fn serve(r: &qlite::handover::DecoderRequest) -> Option<isize> {
+unsafe fn serve(r: &qlite::handover::DecoderRequest, what: Started) -> Option<isize> {
     if !room_for_one() {
         return None;
     }
@@ -174,12 +187,18 @@ unsafe fn serve(r: &qlite::handover::DecoderRequest) -> Option<isize> {
         }
         let exe = std::env::current_exe().ok();
         let mut args: Vec<&OsStr> = Vec::new();
-        match &r.path {
-            Some(path) => {
+        match (what, &r.path) {
+            (Started::Player, None) => args.push(OsStr::new("--play-media")),
+            (Started::Player, Some(_)) => {
+                let _ = CloseHandle(input);
+                let _ = CloseHandle(output);
+                return None;
+            }
+            (Started::Photo, Some(path)) => {
                 args.push(OsStr::new("--decode-photo"));
                 args.push(path.as_os_str());
             }
-            None => args.push(OsStr::new("--decode-photo-stdin")),
+            (Started::Photo, None) => args.push(OsStr::new("--decode-photo-stdin")),
         }
         let env = [(super::sandbox::DECODER_ENV, OsStr::new("1"))];
         let started = exe.ok_or_else(String::new).and_then(|exe| {
@@ -265,6 +284,21 @@ impl Drop for Brokered {
 
 /// Asks the Helper for a decoder for `input`, on two new pipes.
 pub fn spawn(broker: HWND, input: &PhotoInput) -> io::Result<Pipes> {
+    let path: Option<&Path> = match input {
+        PhotoInput::File(p) => Some(p),
+        PhotoInput::Stdin => None,
+    };
+    on_new_pipes(broker, "photo decoder", |pid, stdin, stdout| (SPAWN_DECODER, qlite::handover::decoder_request(pid, stdin, stdout, path)))
+}
+
+/// Asks the Helper for a throwaway media player (`media_pipe`), on two new pipes.
+pub fn spawn_player(broker: HWND) -> io::Result<Pipes> {
+    on_new_pipes(broker, "media player", |pid, stdin, stdout| (qlite::handover::SPAWN_PLAYER, qlite::handover::player_request(pid, stdin, stdout)))
+}
+
+/// Makes the two pipes and asks the broker for a process on them with the message `ask`
+/// makes from this process's id and the child's pipe ends.
+fn on_new_pipes(broker: HWND, what: &str, ask_for: impl FnOnce(u32, isize, isize) -> (usize, String)) -> io::Result<Pipes> {
     unsafe {
         // The decoder reads child_in and writes child_out; this Viewer keeps the other ends.
         let (mut child_in, mut to_child) = (HANDLE::default(), HANDLE::default());
@@ -275,19 +309,15 @@ pub fn spawn(broker: HWND, input: &PhotoInput) -> io::Result<Pipes> {
             let _ = CloseHandle(to_child);
             return Err(io::Error::other(e));
         }
-        let path: Option<&Path> = match input {
-            PhotoInput::File(p) => Some(p),
-            PhotoInput::Stdin => None,
-        };
-        let request = qlite::handover::decoder_request(GetCurrentProcessId(), child_in.0 as isize, child_out.0 as isize, path);
-        let answer = ask(broker, SPAWN_DECODER, &request, 10_000);
+        let (tag, request) = ask_for(GetCurrentProcessId(), child_in.0 as isize, child_out.0 as isize);
+        let answer = ask(broker, tag, &request, 10_000);
         // The decoder has its own copies of these now (or none was started).
         let _ = CloseHandle(child_in);
         let _ = CloseHandle(child_out);
         let Some(result) = answer.filter(|&r| r != 0) else {
             let _ = CloseHandle(to_child);
             let _ = CloseHandle(from_child);
-            return Err(io::Error::other("the Helper didn't start a photo decoder"));
+            return Err(io::Error::other(format!("the Helper didn't start a {what}")));
         };
         Ok(Pipes {
             stdin: Box::new(File::from_raw_handle(to_child.0)),
