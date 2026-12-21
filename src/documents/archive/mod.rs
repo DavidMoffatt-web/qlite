@@ -67,7 +67,7 @@ enum Kind {
 }
 
 fn kind_of(b: &[u8]) -> Option<Kind> {
-    if b.starts_with(b"PK") || b.starts_with(b"Cr24") {
+    if [&b"PK\x03\x04"[..], b"PK\x05\x06", b"PK\x07\x08", b"Cr24"].iter().any(|m| b.starts_with(m)) {
         Some(Kind::Zip)
     } else if b.starts_with(sevenz::SIGNATURE) {
         Some(Kind::SevenZ)
@@ -181,14 +181,14 @@ pub(super) fn u64_at(b: &[u8], i: usize) -> Option<u64> {
 
 impl Entries {
     pub fn new(map: FileBytes) -> Result<Entries, String> {
-        let (pos, end) = directory(&map).ok_or("This isn't a zip file, or it is damaged")?;
+        let (pos, end, _) = directory(&map).ok_or("This isn't a zip file, or it is damaged")?;
         Ok(Entries { map, pos, end })
     }
 }
 
 /// Where the central directory starts and ends. Its entries are read until it ends rather
 /// than counted, since some tools write the 16-bit count modulo 65536.
-fn directory(b: &[u8]) -> Option<(usize, usize)> {
+fn directory(b: &[u8]) -> Option<(usize, usize, usize)> {
     let from = b.len().saturating_sub(EOCD_SEARCH);
     let at = (from..b.len().saturating_sub(21)).rev().find(|&i| u32_at(b, i) == Some(EOCD))?;
     let count = u16_at(b, at + 10)?;
@@ -203,18 +203,21 @@ fn directory(b: &[u8]) -> Option<(usize, usize)> {
         }
     }
     let mut start = usize::try_from(offset).ok()?;
+    let mut shift = 0;
     let size = usize::try_from(size).ok()?;
     // A zip with something in front of it (a browser extension's header, a self-extractor's
     // program) stores offsets from its own start: its directory then ends where the end
     // record begins.
     if u32_at(b, start) != Some(CENTRAL) && !zip64 {
-        start = at.checked_sub(size)?;
+        let corrected = at.checked_sub(size)?;
+        shift = corrected.checked_sub(start).unwrap_or(0);
+        start = corrected;
     }
     let end = start.checked_add(size)?.min(b.len());
     if start > end {
         return None;
     }
-    Some((start, end))
+    Some((start, end, shift))
 }
 
 /// The DOS date and time a zip entry carries, which is local time already.
@@ -339,7 +342,7 @@ impl Iterator for Entries {
 fn extract_zip(path: &Path, wanted: &[String], limit: u64, sink: listing::Sink<'_>) -> Result<(), String> {
     let file = crate::documents::file_access::open(path).map_err(|e| format!("This archive can't be read: {e}"))?;
     let map = crate::documents::map_file(file.file(), &OpenContext::default()).map_err(|e| format!("This archive can't be read: {e}"))?;
-    let (mut pos, end) = directory(&map).ok_or("This isn't a zip file, or it is damaged")?;
+    let (mut pos, end, shift) = directory(&map).ok_or("This isn't a zip file, or it is damaged")?;
     let b = &map[..end];
     let mut found: HashMap<&str, Record> = HashMap::new();
     while found.len() < wanted.len() {
@@ -361,7 +364,7 @@ fn extract_zip(path: &Path, wanted: &[String], limit: u64, sink: listing::Sink<'
             continue;
         }
         // The local header repeats the name and has its own extra field before the data.
-        let data = usize::try_from(r.local).ok().and_then(|at| {
+        let data = usize::try_from(r.local).ok().and_then(|at| at.checked_add(shift)).and_then(|at| {
             let local = map.get(at..at + 30).filter(|h| u32_at(h, 0) == Some(0x0403_4b50))?;
             let data_at = at + 30 + u16_at(local, 26)? as usize + u16_at(local, 28)? as usize;
             map.get(data_at..data_at.checked_add(usize::try_from(r.packed).ok()?)?)

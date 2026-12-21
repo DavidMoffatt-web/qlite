@@ -880,12 +880,21 @@ fn unpack(extract: &Extract, plan: &[(String, Vec<String>)], staging: &Path, job
 /// `name` made safe to create on Windows: letters, digits and a few marks kept, anything
 /// else (`:`, `\`, control characters) turned into `_`, no trailing dots or spaces, and no
 /// device name (CON, NUL, COM1...).
+/// Longest name `safe_name` returns, in characters.
+const MAX_NAME: usize = 120;
+
 pub(crate) fn safe_name(name: &str) -> String {
     let mut s: String = name
         .chars()
         .map(|c| if c.is_alphanumeric() || " -_.()[],+&'!#$%@~".contains(c) { c } else { '_' })
-        .take(120)
         .collect();
+    // A long name is shortened in the middle of its stem, so the extension still says what it is.
+    if s.chars().count() > MAX_NAME {
+        let ext_at = s.rfind('.').filter(|&i| s[i..].chars().count() <= 16).unwrap_or(s.len());
+        let keep = MAX_NAME.saturating_sub(s[ext_at..].chars().count());
+        let cut = s.char_indices().nth(keep).map_or(ext_at, |(i, _)| i.min(ext_at));
+        s.replace_range(cut..ext_at, "");
+    }
     while s.ends_with(['.', ' ']) {
         s.pop();
     }
@@ -1547,5 +1556,17 @@ mod tests {
         for name in ["CONSOLE", "COM10", "COMa", "LPT", "config.txt", "COM¹x"] {
             assert_eq!(safe_name(name), name);
         }
+    }
+
+    #[test]
+    fn long_names_keep_their_extension() {
+        let long = format!("{}.pdf", "a".repeat(300));
+        let short = safe_name(&long);
+        assert_eq!(short.chars().count(), 120);
+        assert!(short.ends_with(".pdf"));
+        let no_ext = safe_name(&"b".repeat(300));
+        assert_eq!(no_ext.chars().count(), 120);
+        let wide = safe_name(&format!("{}.jpg", "é".repeat(200)));
+        assert!(wide.ends_with(".jpg") && wide.chars().count() <= 120);
     }
 }

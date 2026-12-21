@@ -288,6 +288,17 @@ fn a_tar_without_end_blocks_is_complete() {
     assert!(has(&t, "a.txt"), "{t:?}");
 }
 
+#[test]
+fn a_tar_whose_first_member_starts_with_pk_is_still_a_tar() {
+    let dir = TempDir::new("pk-tar");
+    let p = dir.join("pkg.tar");
+    let mut tar = Vec::new();
+    tar_entry(&mut tar, "PKGBUILD", b"ok", b'0');
+    std::fs::write(&p, tar).unwrap();
+    let t = texts(&mut open(&p));
+    assert!(has(&t, "PKGBUILD"), "{t:?}");
+}
+
 // ---- zip-based packages ----
 
 #[test]

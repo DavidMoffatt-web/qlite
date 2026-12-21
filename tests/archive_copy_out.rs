@@ -467,3 +467,22 @@ fn result_text_names_what_was_not_marked() {
     assert!(both.message(Path::new("D:\\x")).starts_with("Copied 5 files ("));
     assert!(both.message(Path::new("D:\\x")).ends_with("(2 couldn't be marked as downloaded, 1 sparse file was skipped)"));
 }
+
+#[test]
+fn a_zip_with_a_header_in_front_copies_its_files_out() {
+    let dir = TempDir::new("copy-crx");
+    let z = dir.join("inner.zip");
+    zip(&z, &[("cx-manifest.json", b"{}"), ("cx-page.txt", b"page")]);
+    let mut crx = b"Cr24".to_vec();
+    crx.extend_from_slice(&3u32.to_le_bytes());
+    crx.extend_from_slice(&40u32.to_le_bytes());
+    crx.extend_from_slice(&[7u8; 40]);
+    crx.extend_from_slice(&std::fs::read(&z).unwrap());
+    let p = dir.join("ext.crx");
+    std::fs::write(&p, crx).unwrap();
+    let out = dest(&dir, &["cx-page.txt"]);
+    let mut doc = open(&p);
+    click(&mut doc, "cx-page.txt", true, false);
+    click(&mut doc, "Copy to\u{2026}", false, false);
+    assert_eq!(std::fs::read(out.join("cx-page.txt")).unwrap(), b"page");
+}
