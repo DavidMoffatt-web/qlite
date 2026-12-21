@@ -415,6 +415,22 @@ fn a_big_sheet_shows_its_top_first_and_its_far_rows_when_scrolled_to() {
 }
 
 #[test]
+fn data_after_a_long_blank_stretch_past_the_first_rows_is_still_read() {
+    let mut rows: Vec<Vec<support::Cell<'static>>> = vec![vec![S("top")]];
+    rows.extend((1..documents::sheet::FIRST_ROWS + 50).map(|_| vec![]));
+    rows.push(vec![S("far-below")]);
+    let n = rows.len();
+    let dir = TempDir::new("sheet");
+    let p = dir.join("gap.xlsx");
+    write_xlsx(&p, &[("S", rows)]);
+    let mut doc = documents::open(&p, &OpenContext::default());
+    let top = doc.view(&Viewport::new(500, 300), &FixedMeasure);
+    let end = Viewport::new(500, 300).scrolled(0, top.steps.line_y * (n as i32 - 3));
+    let t = owned(doc.view(&end, &FixedMeasure).texts());
+    assert!(t.contains(&"far-below".to_string()), "{t:?}");
+}
+
+#[test]
 fn a_big_sheet_wakes_the_window_when_its_rest_arrives() {
     use qlite::documents::{later::Job, Host};
     use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
