@@ -563,9 +563,15 @@ fn fkp_runs<T>(word: &[u8], table: &[u8], pair: Option<(usize, usize)>, mut read
     let Some((fc, lcb)) = pair else { return out };
     let Some(plc) = table.get(fc..fc + lcb) else { return out };
     let n = lcb.saturating_sub(4) / 8;
+    // A page is read once: a table that points at one page over and over would otherwise
+    // multiply its runs into gigabytes.
+    let mut seen = std::collections::HashSet::new();
     for k in 0..n {
         let Some(pn) = u32_at(plc, (n + 1) * 4 + k * 4) else { break };
         let at = (pn & 0x003F_FFFF) as usize * 512;
+        if !seen.insert(at) {
+            continue;
+        }
         let Some(page) = word.get(at..at + 512) else { continue };
         let crun = page[511] as usize;
         for r in 0..crun {
@@ -806,6 +812,7 @@ pub fn parse(
     let (mut pap_hint, mut chp_hint) = (0usize, 0usize);
     // Field nesting: true while in a field's instructions (hidden), false in its result.
     let mut fields: Vec<bool> = Vec::new();
+    let mut high: Option<u32> = None;
     let end = fib.ccp_text.min(max_chars);
     for piece in &pieces {
         if piece.cp >= end {
@@ -892,7 +899,11 @@ pub fn parse(
                 0x00..=0x08 | 0x0E..=0x12 | 0x16..=0x1F => {}
                 // Compressed text is Windows-1252.
                 _ if piece.compressed => b.text(super::locale::cp1252(unit as u8), style),
-                _ => b.text(char::from_u32(unit as u32).unwrap_or('\u{FFFD}'), style),
+                _ => {
+                    if let Some(c) = super::rtf::utf16_unit(&mut high, unit as u32) {
+                        b.text(c, style);
+                    }
+                }
             }
         }
     }

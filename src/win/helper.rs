@@ -898,7 +898,7 @@ impl ViewerProcess for Win32 {
                 win_instance::close(hwnd);
                 Delivery::Delivered
             }
-            None if win_instance::held(VIEWER_MUTEX) => Delivery::Starting,
+            None if win_instance::held(VIEWER_MUTEX) || super::container::held_in_container(VIEWER_MUTEX) => Delivery::Starting,
             None => Delivery::NoViewer,
         }
     }

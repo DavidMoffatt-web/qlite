@@ -140,6 +140,7 @@ fn walk(rtf: &[u8], html: bool) -> String {
     let mut stack: Vec<State> = Vec::new();
     let mut st = State { skip: false, htmlrtf: false, htmltag: false, uc: 1 };
     let mut skip_chars = 0;
+    let mut high: Option<u32> = None;
     let mut group_start = false;
     for tok in Lexer::new(rtf) {
         let first = std::mem::replace(&mut group_start, false);
@@ -177,7 +178,9 @@ fn walk(rtf: &[u8], html: bool) -> String {
                         if shown(&st) {
                             let v = p.unwrap_or(0);
                             let v = if v < 0 { v + 65536 } else { v } as u32;
-                            out.push_char(char::from_u32(v).unwrap_or('\u{FFFD}'));
+                            if let Some(c) = crate::documents::rtf::utf16_unit(&mut high, v) {
+                                out.push_char(c);
+                            }
                         }
                         skip_chars = st.uc;
                         continue;
@@ -209,6 +212,7 @@ fn walk(rtf: &[u8], html: bool) -> String {
                     match c {
                         b'~' => out.push_char('\u{A0}'),
                         b'_' => out.push_char('-'),
+                        b'\n' | b'\r' => out.push_str(if html && !st.htmltag { "\r\n" } else { "\n" }),
                         b'{' | b'}' | b'\\' => out.push_char(c as char),
                         _ => {}
                     }

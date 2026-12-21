@@ -376,6 +376,14 @@ fn escape_while_the_viewer_starts_closes_it_once_ready() {
 }
 
 #[test]
+fn a_close_still_waiting_when_the_wait_gives_up_is_tried_once_more() {
+    let mut s = script([space_on("a.pdf")]);
+    s.extend([Step::Key(Key::Escape), Step::Viewer(Viewer::Open), Step::Wake(Wake::Timeout)]);
+    let f = run(Viewer::Starting, s);
+    assert_eq!(f.calls, vec![Call::HandOver(file("a.pdf")), Call::Close]);
+}
+
+#[test]
 fn nothing_is_logged_while_debug_mode_is_off() {
     // The fake's `log` panics if called with debug off.
     run(Viewer::Open, script([space_on("a.pdf")]));

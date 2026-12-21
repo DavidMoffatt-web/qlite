@@ -158,7 +158,15 @@ struct NumSpec {
     exp: Option<(usize, bool)>,
     /// `# ?/?` and the like: see [`Section::frac`].
     fraction: bool,
+    /// Literals between integer placeholders (`000-00-0000`): how many placeholders came
+    /// before each, and the text.
+    breaks: Vec<(usize, String)>,
+    /// Integer placeholders in all.
+    int_ph: usize,
 }
+
+/// The longest format code read: Excel allows 255 characters, and a longer one is a hostile file.
+const MAX_CODE: usize = 255;
 
 impl NumFmt {
     pub fn parse(code: &str) -> NumFmt {
@@ -244,7 +252,7 @@ fn is_placeholder(c: char) -> bool {
 }
 
 fn parse_section(s: &str) -> Section {
-    let chars: Vec<char> = s.chars().collect();
+    let chars: Vec<char> = s.chars().take(MAX_CODE).collect();
     let mut sec = Section::default();
     let mut toks: Vec<Tok> = Vec::new();
     let mut num: Option<NumSpec> = None;
@@ -302,19 +310,19 @@ fn parse_section(s: &str) -> Section {
             }
             _ => {}
         }
-        let rest: String = chars[i..].iter().collect::<String>().to_ascii_lowercase();
-        if rest.starts_with("general") {
+        let starts = |word: &str| word.chars().enumerate().all(|(k, w)| chars.get(i + k).is_some_and(|&x| lower(x) == w));
+        if starts("general") {
             toks.push(Tok::General);
             i += 7;
             continue;
         }
-        if rest.starts_with("am/pm") {
+        if starts("am/pm") {
             toks.push(Tok::AmPm(true, false));
             sec.date = true;
             i += 5;
             continue;
         }
-        if rest.starts_with("a/p") {
+        if starts("a/p") {
             toks.push(Tok::AmPm(false, c.is_ascii_lowercase()));
             sec.date = true;
             i += 3;
@@ -362,8 +370,11 @@ fn parse_section(s: &str) -> Section {
                 if c == '0' {
                     spec.dec_zeros = spec.decimals;
                 }
-            } else if c == '0' {
-                spec.int_zeros += 1;
+            } else {
+                spec.int_ph += 1;
+                if c == '0' {
+                    spec.int_zeros += 1;
+                }
             }
             i += 1;
             continue;
@@ -391,7 +402,13 @@ fn parse_section(s: &str) -> Section {
                 continue;
             }
         }
-        toks.push(Tok::Lit(c.to_string()));
+        // Between integer placeholders the text goes into the digits, not around them.
+        match num.as_mut() {
+            Some(spec) if !after_point && !spec.fraction && spec.exp.is_none() && chars[i + 1..].iter().any(|&x| is_placeholder(x)) => {
+                spec.breaks.push((spec.int_ph, c.to_string()));
+            }
+            _ => toks.push(Tok::Lit(c.to_string())),
+        }
         i += 1;
     }
     if let Some(spec) = num {
@@ -734,13 +751,36 @@ fn group_thousands(int: &str) -> String {
     out
 }
 
+/// `int` with the literals of a format like `000-00-0000` put in among its digits.
+fn with_breaks(int: &str, s: &NumSpec) -> String {
+    let len = int.chars().count();
+    let mut out = String::new();
+    for (k, d) in int.chars().enumerate() {
+        for (seen, lit) in &s.breaks {
+            let from_right = s.int_ph.saturating_sub(*seen);
+            if from_right == len - k || (k == 0 && from_right > len) {
+                out.push_str(lit);
+            }
+        }
+        out.push(d);
+    }
+    if len == 0 {
+        for (_, lit) in &s.breaks {
+            out.push_str(lit);
+        }
+    }
+    out
+}
+
 fn fixed(a: f64, s: &NumSpec) -> String {
     let (int, frac) = round_digits(a, s.decimals);
     let mut int = if int == "0" { String::new() } else { int };
     while int.len() < s.int_zeros {
         int.insert(0, '0');
     }
-    if s.thousands {
+    if !s.breaks.is_empty() {
+        int = with_breaks(&int, s);
+    } else if s.thousands {
         int = group_thousands(&int);
     }
     let mut frac = frac;
@@ -803,4 +843,30 @@ pub fn general(v: f64) -> String {
     }
     let spec = NumSpec { decimals: 5, dec_zeros: 0, exp: Some((2, true)), ..NumSpec::default() };
     format!("{sign}{}", scientific(a, &spec))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NumFmt;
+
+    fn show(code: &str, v: f64) -> String {
+        NumFmt::parse(code).format(v, false)
+    }
+
+    #[test]
+    fn text_between_digit_placeholders_goes_among_the_digits() {
+        assert_eq!(show("000-00-0000", 123456789.0), "123-45-6789");
+        assert_eq!(show("000-00-0000", 12345.0), "000-01-2345");
+        assert_eq!(show("(###) ###-####", 5551234567.0), "(555) 123-4567");
+        assert_eq!(show("0.0", 1.25), "1.3");
+        assert_eq!(show("0 \"kg\"", 5.0), "5 kg");
+    }
+
+    #[test]
+    fn a_huge_format_code_is_cut_and_parses_quickly() {
+        let code = "a".repeat(200_000);
+        let start = std::time::Instant::now();
+        let out = show(&code, 1.0);
+        assert!(start.elapsed().as_secs() < 2 && out.len() <= 300, "{}", out.len());
+    }
 }

@@ -49,6 +49,9 @@ pub fn cids(html: &str) -> HashSet<String> {
     out
 }
 
+/// What each paragraph costs the budget beyond its text: each is a block of memory.
+const LINE_COST: &str = "                ";
+
 /// Plain text to blocks: one paragraph per line, within one body's budget.
 pub fn text_blocks(text: &str) -> Vec<Block> {
     let budget = Budget::default();
@@ -58,6 +61,10 @@ pub fn text_blocks(text: &str) -> Vec<Block> {
             break;
         }
         let line = budget.text(line.trim_end_matches('\r')).replace('\t', "    ");
+        // A line break costs as much as a short line, so a body of empty lines is cut too.
+        if budget.text(LINE_COST).len() < LINE_COST.len() {
+            break;
+        }
         blocks.push(Block::Para(Para {
             inlines: if line.is_empty() { Vec::new() } else { vec![Inline::Text(line, RunStyle::default())] },
             ..Para::default()
@@ -1152,6 +1159,12 @@ fn grid(widths: &[Vec<(usize, Option<i32>)>]) -> Vec<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_of_empty_lines_is_cut_like_any_long_text() {
+        let blocks = text_blocks(&"\n".repeat(3_000_000));
+        assert!(blocks.len() <= crate::documents::flow::budget::MAX_CHARS / 8, "{}", blocks.len());
+    }
 
     fn texts(blocks: &[Block]) -> Vec<String> {
         let mut out = Vec::new();

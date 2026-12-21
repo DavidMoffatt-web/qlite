@@ -144,6 +144,9 @@ struct Cells {
     declared_rows: Option<usize>,
     /// [`row_bytes`](Self::row_bytes), worked out once.
     row_bytes: std::cell::OnceCell<u64>,
+    /// A cell was left unread because it lies past the row cap. Blank rows before the cap
+    /// don't show in `rows`, so the row count alone can't say the cap was reached.
+    more: bool,
 }
 
 impl Cells {
@@ -332,7 +335,7 @@ fn load_first(path: &Path, name: Option<&str>, max_rows: usize, max_cols: usize,
         return load(path, name, max_rows, max_cols, u64::MAX, &go_on);
     }
     let (sheets, mut cells) = load(path, name, FIRST_ROWS, max_cols, FIRST_MERGE_BUDGET, &go_on)?;
-    if cells.rows.len() < FIRST_ROWS {
+    if !cells.more {
         return Ok((sheets, cells));
     }
     let name = name.map(str::to_string).or_else(|| sheets.first().cloned());
@@ -475,7 +478,9 @@ fn whole_cells(range: &calamine::Range<Data>, max_rows: usize, max_cols: usize) 
     let (r0, c0) = range.start().unwrap_or((0, 0));
     for (r, c, v) in range.used_cells() {
         let (r, c) = (r0 as usize + r, c0 as usize + c);
-        if r < max_rows && c < max_cols {
+        if r >= max_rows {
+            cells.more = true;
+        } else if c < max_cols {
             cells.put(r, c, display(&data_ref(v), None));
         }
     }
@@ -600,6 +605,7 @@ fn stream<'a, 'f>(
     while let Some(cell) = next()? {
         let (r, c) = cell.get_position();
         if r as usize >= max_rows {
+            cells.more = true;
             break;
         }
         if (c as usize) < max_cols {
@@ -718,7 +724,7 @@ impl Document for SheetDocument {
     }
 
     fn capped(&self) -> bool {
-        self.cells.rows.len() >= self.max_rows
+        self.cells.rows.len() >= self.max_rows || (self.cells.rest.is_none() && self.cells.more)
     }
 
     fn show_all(&self) -> Option<AllCost> {

@@ -149,3 +149,17 @@ fn a_long_document_lays_out_the_first_screen_first_and_the_rest_over_later_views
     let end = vp.scrolled(0, i32::MAX).clamped(full.extent);
     assert!(doc.view(&end, &FixedMeasure).texts().iter().any(|t| t.contains("Last line")));
 }
+
+#[test]
+fn a_backslash_line_break_starts_a_new_paragraph_and_emoji_are_whole() {
+    let dir = TempDir::new("rtf-break");
+    // TextEdit writes a paragraph break as a backslash then a line feed; an emoji is two \u units.
+    let rtf = format!("{HEAD}\\pard\\plain\\f0\\fs24 First line\\\nSecond line \\u-10179?\\u-8704? done\\par}}");
+    let mut doc = open(&dir, &rtf);
+    let f = view(&mut doc);
+    let (a, _, _) = find(&f, "First line");
+    let (b, _, _) = find(&f, "Second line");
+    assert!(b.y > a.y, "two paragraphs: {:?}", f.texts());
+    assert!(f.texts().iter().any(|t| t.contains('\u{1F600}')), "{:?}", f.texts());
+    assert!(!f.texts().iter().any(|t| t.contains('\u{FFFD}')), "{:?}", f.texts());
+}
