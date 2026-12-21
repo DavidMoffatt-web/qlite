@@ -563,9 +563,15 @@ fn fkp_runs<T>(word: &[u8], table: &[u8], pair: Option<(usize, usize)>, mut read
     let Some((fc, lcb)) = pair else { return out };
     let Some(plc) = table.get(fc..fc + lcb) else { return out };
     let n = lcb.saturating_sub(4) / 8;
+    // A page is read once: a table that points at one page over and over would otherwise
+    // multiply its runs into gigabytes.
+    let mut seen = std::collections::HashSet::new();
     for k in 0..n {
         let Some(pn) = u32_at(plc, (n + 1) * 4 + k * 4) else { break };
         let at = (pn & 0x003F_FFFF) as usize * 512;
+        if !seen.insert(at) {
+            continue;
+        }
         let Some(page) = word.get(at..at + 512) else { continue };
         let crun = page[511] as usize;
         for r in 0..crun {

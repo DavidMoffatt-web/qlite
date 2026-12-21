@@ -818,15 +818,24 @@ fn draw_text(f: &mut Frame, body: &TextBody, r: Rect, factor: f32, scale: f64, m
 impl PptxSlides {
     /// The template of part `name` (a layout or a master), read once.
     fn template(&mut self, name: &str) -> Rc<Template> {
+        self.template_at(name, 0)
+    }
+
+    /// [`template`](Self::template) `depth` masters down a chain of parents, which stops at a
+    /// few: real files have a layout and a master, and a long chain would overflow the stack.
+    fn template_at(&mut self, name: &str, depth: usize) -> Rc<Template> {
         if let Some(t) = self.templates.get(name) {
             return t.clone();
+        }
+        if depth >= 8 {
+            return Rc::new(Template::default());
         }
         // Guard against a package whose layout and master point at each other.
         self.templates.insert(name.to_string(), Rc::new(Template::default()));
         let rels = self.pkg.rels(name);
         let parent_part = rels.values().find(|r| r.kind == "slideMaster" && !r.external).map(|r| r.target.clone());
         let theme_part = rels.values().find(|r| r.kind == "theme" && !r.external).map(|r| r.target.clone());
-        let parent = parent_part.filter(|p| p != name).map(|p| self.template(&p));
+        let parent = parent_part.filter(|p| p != name).map(|p| self.template_at(&p, depth + 1));
         let theme = match (theme_part, &parent) {
             (Some(t), _) => Rc::new(self.pkg.xml(&t).map(|r| Theme::parse(&r)).unwrap_or_default()),
             (None, Some(p)) => p.theme.clone(),

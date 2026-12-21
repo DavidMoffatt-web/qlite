@@ -406,6 +406,10 @@ impl Builder {
             label: self.label.take(),
             mark,
         };
+        // A blank paragraph costs like a short line, so a file of nothing but \par can't fill memory.
+        if para.inlines.is_empty() && para.label.is_none() && self.budget.text("                ").len() < 16 {
+            return;
+        }
         if p.in_table {
             self.cell.push(Block::Para(para));
         } else {

@@ -246,6 +246,7 @@ impl<'a> Heif<'a> {
                     let base_size = (sizes >> 4) as usize;
                     let index_size = if ver >= 1 { (sizes & 15) as usize } else { 0 };
                     let count = if ver < 2 { r.u16()? as u32 } else { r.u32()? };
+                    let mut extents = 0usize;
                     for _ in 0..count {
                         let id = if ver < 2 { r.u16()? as u32 } else { r.u32()? };
                         let construction = if ver >= 1 { r.u16()? & 15 } else { 0 };
@@ -253,6 +254,11 @@ impl<'a> Heif<'a> {
                         let base = r.n(base_size)?;
                         let n = r.u16()?;
                         let mut ext = Vec::with_capacity(n.min(64) as usize);
+                        // Size fields of 0 make an extent cost no bytes: bound the total.
+                        extents += n as usize;
+                        if extents > MAX_EXTENTS {
+                            return None;
+                        }
                         for _ in 0..n {
                             r.n(index_size)?;
                             let off = r.n(off_size)?;
@@ -476,6 +482,9 @@ impl<'a> Heif<'a> {
     }
 }
 
+/// The most item extents read from a file's `iloc` box.
+const MAX_EXTENTS: usize = 100_000;
+
 /// An item's bytes, from the file or the `idat` box.
 fn read_item(data: &[u8], idat: Option<&[u8]>, it: &Item) -> Option<Vec<u8>> {
     let src = match it.construction {
@@ -488,6 +497,10 @@ fn read_item(data: &[u8], idat: Option<&[u8]>, it: &Item) -> Option<Vec<u8>> {
         let off = usize::try_from(off).ok()?;
         let end = if len == 0 { src.len() } else { off.checked_add(usize::try_from(len).ok()?)? };
         out.extend_from_slice(src.get(off..end)?);
+        // An item can't be bigger than the data it is cut from; repeated extents are a trick.
+        if out.len() > src.len() {
+            return None;
+        }
     }
     Some(out)
 }
@@ -520,6 +533,15 @@ fn orientation(ops: impl Iterator<Item = Transform>) -> Orientation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_whole_file_extents_are_refused() {
+        let data = vec![7u8; 1000];
+        let item = Item { id: 1, kind: *b"hvc1", construction: 0, extents: vec![(0, 0); 65_535], props: vec![] };
+        assert!(read_item(&data, None, &item).is_none());
+        let ok = Item { id: 1, kind: *b"hvc1", construction: 0, extents: vec![(0, 10), (10, 0)], props: vec![] };
+        assert_eq!(read_item(&data, None, &ok).map(|v| v.len()), Some(1000));
+    }
 
     fn bx(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
