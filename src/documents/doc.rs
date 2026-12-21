@@ -806,6 +806,7 @@ pub fn parse(
     let (mut pap_hint, mut chp_hint) = (0usize, 0usize);
     // Field nesting: true while in a field's instructions (hidden), false in its result.
     let mut fields: Vec<bool> = Vec::new();
+    let mut high: Option<u32> = None;
     let end = fib.ccp_text.min(max_chars);
     for piece in &pieces {
         if piece.cp >= end {
@@ -892,7 +893,11 @@ pub fn parse(
                 0x00..=0x08 | 0x0E..=0x12 | 0x16..=0x1F => {}
                 // Compressed text is Windows-1252.
                 _ if piece.compressed => b.text(super::locale::cp1252(unit as u8), style),
-                _ => b.text(char::from_u32(unit as u32).unwrap_or('\u{FFFD}'), style),
+                _ => {
+                    if let Some(c) = super::rtf::utf16_unit(&mut high, unit as u32) {
+                        b.text(c, style);
+                    }
+                }
             }
         }
     }

@@ -174,6 +174,25 @@ impl<'a> Iterator for Lexer<'a> {
 }
 
 
+/// The character for one UTF-16 unit of text (RTF `\u` takes them one at a time, emoji as two).
+/// A high surrogate is kept in `high` until its low half arrives.
+pub(crate) fn utf16_unit(high: &mut Option<u32>, v: u32) -> Option<char> {
+    match v {
+        0xD800..=0xDBFF => {
+            *high = Some(v);
+            None
+        }
+        0xDC00..=0xDFFF => match high.take() {
+            Some(h) => char::from_u32(0x10000 + ((h - 0xD800) << 10) + (v - 0xDC00)),
+            None => Some('\u{FFFD}'),
+        },
+        _ => {
+            *high = None;
+            Some(char::from_u32(v).unwrap_or('\u{FFFD}'))
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dest {
     Text,
@@ -463,6 +482,7 @@ pub fn parse_with(src: &[u8], show_all: bool) -> Parsed {
     let mut stack: Vec<Group> = Vec::new();
     let mut g = Group::default();
     let mut skip_chars = 0;
+    let mut high: Option<u32> = None;
     let mut group_start = false;
     // Font table entry being read: number, name, charset.
     let mut font_entry: Option<(usize, String, i32, bool)> = None;
@@ -630,7 +650,9 @@ pub fn parse_with(src: &[u8], show_all: bool) -> Parsed {
                     "u" => {
                         let v = p.unwrap_or(0);
                         let v = if v < 0 { v + 65536 } else { v } as u32;
-                        b.push_char(&g, char::from_u32(v).unwrap_or('\u{FFFD}'));
+                        if let Some(c) = utf16_unit(&mut high, v) {
+                            b.push_char(&g, c);
+                        }
                         skip_chars = g.uc;
                         continue;
                     }
@@ -684,6 +706,8 @@ pub fn parse_with(src: &[u8], show_all: bool) -> Parsed {
                     match c {
                         b'~' => b.push_char(&g, '\u{A0}'),
                         b'_' => b.push_char(&g, '\u{2011}'),
+                        // A backslash before a line break is a paragraph break, as TextEdit writes them.
+                        b'\n' | b'\r' => b.end_para(&g),
                         b'{' | b'}' | b'\\' => b.push_char(&g, c as char),
                         _ => {}
                     }
