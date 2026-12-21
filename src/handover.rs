@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::documents::ViewMode;
-use crate::settings::{Change, WindowRect, VIEWS};
+use crate::settings::{Change, WindowRect, PAGE_WHEELS, VIEWS};
 
 /// Named objects under `Local\` live in the session's own namespace, so each user on a
 /// Shared host gets their own Viewer and never blocks anyone else's.
@@ -94,6 +94,11 @@ impl ViewerExit {
 /// and CSV) don't count toward it.
 pub const VIEWER_MEMORY_CAP: usize = 1 << 30;
 
+/// The most memory a throwaway media player (`media_pipe`) may commit: what a Viewer may.
+/// The Windows Media decoders it plays need a few tens of MB; the cap keeps a file built to
+/// make one grow from taking a shared host's memory.
+pub const PLAYER_MEMORY_CAP: usize = VIEWER_MEMORY_CAP;
+
 // Pinned Previews.
 //
 // Pinning detaches the open Preview: its Viewer gives up [`VIEWER_MUTEX`], marks its window
@@ -136,8 +141,9 @@ pub const THEME: usize = 0x716c_7468; // "qlth"
 pub const PREVIEW_KEY_CHANGED: usize = 0x716c_706b; // "qlpk"
 
 /// Helper -> every Preview: a Fill/Fit choice changed (F in another Preview, or the settings
-/// window); the data is [`save_message`] of the [`Change::View`]. A Preview keeps the settings
-/// it read at start and takes this instead of reading the file again on each hand-over.
+/// window), or a `[wheel_turns_pages]` switch did (the settings window); the data is a
+/// [`push_message`]. A Preview keeps the settings it read at start and takes this instead of
+/// reading the file again on each hand-over.
 pub const VIEW: usize = 0x716c_7677; // "qlvw"
 
 /// Viewer -> Helper: make a [`Change`] in the settings file ([`save_message`]). The Helper
@@ -262,6 +268,31 @@ pub struct DecoderRequest {
 pub fn decoder_request(pid: u32, stdin: isize, stdout: isize, path: Option<&Path>) -> String {
     let path = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     format!("{pid}|{stdin}|{stdout}|{path}")
+}
+
+/// Viewer -> the decoder broker: start a throwaway media player (`qlite.exe --play-media`, see
+/// `media_pipe`) on these pipe ends. The data is [`player_request`]; the answer is the
+/// player's process handle in the Viewer, or 0. The player is given no path: it reads the
+/// file through the pipe.
+pub const SPAWN_PLAYER: usize = 0x716c_6d70; // "qlmp"
+
+/// The data of a [`SPAWN_PLAYER`] message: `pid|stdin|stdout`.
+pub fn player_request(pid: u32, stdin: isize, stdout: isize) -> String {
+    format!("{pid}|{stdin}|{stdout}")
+}
+
+/// The request in a [`SPAWN_PLAYER`] message, checked as [`parse_decoder_request`] checks
+/// its handles. Its `path` is always none.
+pub fn parse_player_request(data: &str) -> Option<DecoderRequest> {
+    let mut parts = data.split('|');
+    let pid = parts.next()?.parse().ok()?;
+    let stdin = parts.next()?.parse().ok()?;
+    let stdout = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let real = |h: isize| h > 0 && h % 4 == 0;
+    (pid != 0 && real(stdin) && real(stdout)).then_some(DecoderRequest { pid, stdin, stdout, path: None })
 }
 
 /// The request in a [`SPAWN_DECODER`] message. A sandboxed Viewer sends it, so anything
@@ -479,18 +510,53 @@ pub fn save_message(change: &Change) -> Option<String> {
         Change::Window(r) => Some(format!("window:{},{},{},{}", r.x, r.y, r.width, r.height)),
         Change::View(key, mode) => Some(format!("view:{key}={}", mode.name())),
         Change::Volume(v) => Some(format!("volume:{v}")),
+        Change::Thumbnails(on) => Some(format!("thumbnails:{on}")),
         Change::Theme(_) => None,
     }
 }
 
 /// The change a [`SAVE_SETTING`] message asks for. The sender is a process that reads files
-/// nobody vouches for, so anything but a sensible placement, a known Fill/Fit choice or a
-/// volume from 0 to 100 is refused.
+/// nobody vouches for, so anything but a sensible placement, a known Fill/Fit choice, a
+/// volume from 0 to 100 or thumbnails on or off is refused.
 pub fn parse_save(data: &str) -> Option<Change> {
     match data.split_once(':')? {
         ("window", rect) => parse_window(rect).map(Change::Window),
         ("view", view) => parse_view(view).map(|(key, mode)| Change::View(key, mode)),
         ("volume", v) => crate::settings::parse_volume(v).map(Change::Volume),
+        ("thumbnails", "true") => Some(Change::Thumbnails(true)),
+        ("thumbnails", "false") => Some(Change::Thumbnails(false)),
+        _ => None,
+    }
+}
+
+/// A view setting the Helper tells open Previews about ([`VIEW`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pushed {
+    /// The Fill/Fit choice for a key from [`VIEWS`].
+    View(&'static str, ViewMode),
+    /// Whether the wheel turns whole pages for a key from [`PAGE_WHEELS`].
+    PageWheel(&'static str, bool),
+}
+
+/// The data of a [`VIEW`] message.
+pub fn push_message(pushed: Pushed) -> String {
+    match pushed {
+        Pushed::View(key, mode) => format!("view:{key}={}", mode.name()),
+        Pushed::PageWheel(key, on) => format!("wheel:{key}={on}"),
+    }
+}
+
+/// What a [`VIEW`] message says: a known Fill/Fit choice or page-wheel switch, else `None`.
+/// Only a Preview takes these: a page-wheel switch is never a [`SAVE_SETTING`] a Viewer may ask
+/// for (see [`parse_save`]).
+pub fn parse_push(data: &str) -> Option<Pushed> {
+    match data.split_once(':')? {
+        ("view", view) => parse_view(view).map(|(key, mode)| Pushed::View(key, mode)),
+        ("wheel", wheel) => {
+            let (key, on) = wheel.split_once('=')?;
+            let &key = PAGE_WHEELS.iter().find(|k| **k == key)?;
+            Some(Pushed::PageWheel(key, crate::settings::parse_bool(on)?))
+        }
         _ => None,
     }
 }
@@ -563,6 +629,14 @@ mod decoder_request_tests {
     fn refuses_nonsense() {
         for bad in ["", "1|2", "x|2|3|", "0|2|3|", "1|0|3|", "1|2|3|relative\\file.heic", "1|2|3|C:\\a|b"] {
             assert_eq!(parse_decoder_request(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn player_requests_round_trip_and_carry_no_path() {
+        assert_eq!(parse_player_request(&player_request(42, 0x1a4, 0x1b0)), Some(DecoderRequest { pid: 42, stdin: 0x1a4, stdout: 0x1b0, path: None }));
+        for bad in ["", "1|2", "1|4|8|C:\\a.wmv", "0|4|8", "1|-1|8", "1|4|10", "x|4|8"] {
+            assert_eq!(parse_player_request(bad), None, "{bad}");
         }
     }
 

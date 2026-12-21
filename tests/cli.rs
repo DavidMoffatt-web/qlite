@@ -74,6 +74,7 @@ fn bench_scroll_implies_bench() {
 fn decode_photo_is_its_own_role() {
     assert_eq!(parse(args(&["--decode-photo", "C:\\a b\\IMG_1.HEIC"])), Role::DecodePhoto(PhotoInput::File(PathBuf::from("C:\\a b\\IMG_1.HEIC"))));
     assert_eq!(parse(args(&["--decode-photo-stdin"])), Role::DecodePhoto(PhotoInput::Stdin));
+    assert_eq!(parse(args(&["--play-media"])), Role::PlayMedia);
     assert_eq!(parse(args(&["--decode-photo"])), Role::Helper, "no path: nothing to decode");
 }
 
@@ -219,6 +220,20 @@ fn viewer_command_line_round_trips() {
         assert!(matches!(parse(line.clone()), Role::Viewer(v) if v.file == PathBuf::from(path) && v.failed == failed));
         assert_eq!(debug_flag(&line), debug);
     }
+}
+
+#[test]
+fn a_refused_viewer_carries_its_reason_and_never_mistakes_it_for_a_flag() {
+    use qlite::cli::viewer_args_refused;
+    let why = "apps in an AppContainer can't read qlite.exe in C:\\Program Files\\qlite-test";
+    for reason in [why, "--helper", ""] {
+        let line: Vec<String> =
+            viewer_args_refused(std::path::Path::new(r"C:\a.pdf"), false, Some(reason), true).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let role = parse(line.clone());
+        assert!(matches!(&role, Role::Viewer(v) if v.refused.as_deref() == Some(reason) && v.file == PathBuf::from(r"C:\a.pdf")), "{reason}: {role:?}");
+        assert!(debug_flag(&line));
+    }
+    assert!(matches!(parse(args(&["--", "C:\\a.pdf"])), Role::Viewer(v) if v.refused.is_none()));
 }
 
 #[test]

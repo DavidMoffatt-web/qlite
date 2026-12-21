@@ -227,6 +227,14 @@ fn target(out: &dyn Say, args: &AdminUpdate) -> Option<std::path::PathBuf> {
             ));
             return None;
         }
+        // A test copy made by an earlier qlite has a folder AppContainers can't read from, so
+        // every first preview there failed: give it the rights a new one gets.
+        if exe.is_file() && !super::trust::packages_may_run_any(&exe) {
+            match super::trust::let_packages_run(&test) {
+                Ok(()) => out.line("Let previews in the AppContainer read the test copy's files."),
+                Err(e) => out.line(&format!("Couldn't let previews in the AppContainer read the test copy's files: {e}")),
+            }
+        }
         if exe.is_file() || args.rollback {
             return Some(exe);
         }
@@ -242,17 +250,18 @@ fn target(out: &dyn Say, args: &AdminUpdate) -> Option<std::path::PathBuf> {
 }
 
 /// Copies the main copy's files into a new test copy folder. The folder is made owned by
-/// Administrators with users only reading (as `%ProgramData%\qlite` is), checked once made,
+/// Administrators with users only reading (as `%ProgramData%\qlite` is) and AppContainers
+/// reading and running (as in Program Files), checked once made,
 /// and nothing is copied unless the main copy's folder is one only administrators can change
 /// too. A folder that is already there is only used if it passes the same check.
 fn make_test_copy(main: &std::path::Path, test: &std::path::Path) -> std::io::Result<()> {
-    use super::trust::{admin_only_folder, make_admin_folder};
+    use super::trust::{admin_only_folder, make_copy_folder};
     let refused = || std::io::Error::other("the folders must be ones only administrators can change, such as folders in Program Files");
     if !admin_only_folder(main) {
         return Err(refused());
     }
     if !test.exists() {
-        make_admin_folder(test)?;
+        make_copy_folder(test)?;
     }
     if !admin_only_folder(test) {
         return Err(refused());
@@ -273,9 +282,10 @@ pub fn file_version(exe: &std::path::Path) -> Option<update::Version> {
     use windows::Win32::System::LibraryLoader::{
         FindResourceW, LoadLibraryExW, LoadResource, LockResource, SizeofResource, LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
     };
-    if std::env::current_exe().ok().is_some_and(|me| run::same_folder(&me, exe)) {
-        return update::Version::current();
-    }
+    // Always the file on disk, even for this program's own path: once an update has renamed
+    // this window's file to qlite.exe.old, Windows still names it qlite.exe, and its own
+    // version would make the new one look missing (a second update then failed on the
+    // .old this window holds).
     let wide: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
     unsafe {
         let module = LoadLibraryExW(windows::core::PCWSTR(wide.as_ptr()), None, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE).ok()?;

@@ -59,3 +59,26 @@ fn a_volume_that_is_not_0_to_100_is_refused() {
         assert_eq!(parse_save(&format!("volume:{bad}")), None, "{bad:?}");
     }
 }
+
+#[test]
+fn every_pushed_view_setting_survives_the_trip() {
+    use qlite::handover::{parse_push, push_message, Pushed};
+    for (key, _) in VIEWS {
+        for mode in [ViewMode::Fill, ViewMode::Fit] {
+            assert_eq!(parse_push(&push_message(Pushed::View(key, mode))), Some(Pushed::View(key, mode)));
+        }
+    }
+    for key in qlite::settings::PAGE_WHEELS {
+        for on in [true, false] {
+            assert_eq!(parse_push(&push_message(Pushed::PageWheel(key, on))), Some(Pushed::PageWheel(key, on)));
+        }
+    }
+    for bad in ["wheel:image=true", "wheel:pdf=yes", "wheel:pdf", "theme:dark"] {
+        assert_eq!(parse_push(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn a_viewer_never_saves_a_page_wheel_switch() {
+    assert_eq!(parse_save("wheel:pdf=true"), None);
+}

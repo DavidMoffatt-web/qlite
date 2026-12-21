@@ -113,6 +113,21 @@ pub fn same_folder(a: &Path, b: &Path) -> bool {
     norm(a) == norm(b)
 }
 
+/// `dir` as the kernel names it (`\Device\HarddiskVolume3\Program Files\qlite`), the form a
+/// process image path takes when it is read without opening the process. `device` gives the
+/// device a drive (`C:`) stands for; a share (`\\server\share`) is under `\Device\Mup`.
+/// None for a path in neither form.
+pub fn nt_folder(dir: &Path, device: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let dir = dir.to_string_lossy().replace('/', "\\");
+    let dir = dir.trim_end_matches('\\');
+    let dir = dir.strip_prefix(r"\\?\UNC\").map(|rest| format!(r"\\{rest}")).unwrap_or_else(|| dir.strip_prefix(r"\\?\").unwrap_or(dir).to_string());
+    if let Some(share) = dir.strip_prefix(r"\\") {
+        return Some(format!(r"\Device\Mup\{share}"));
+    }
+    let drive = dir.get(..2).filter(|d| d.ends_with(':') && d.as_bytes()[0].is_ascii_alphabetic())?;
+    Some(format!("{}{}", device(drive)?.trim_end_matches('\\'), &dir[2..]))
+}
+
 /// Updates the copy that `exe` (this program's path, taken before anything moves) is, from
 /// `source`.
 pub fn install(exe: &Path, source: &mut dyn ReleaseSource, front: &mut dyn FrontEnd) -> Outcome {

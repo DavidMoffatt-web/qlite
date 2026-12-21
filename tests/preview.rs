@@ -308,6 +308,50 @@ mod fill_fit {
     }
 
     #[test]
+    fn with_page_wheel_on_a_notch_in_fit_turns_one_page() {
+        let mut p = preview(ViewMode::Fit);
+        p.set_page_wheel(true);
+        p.navigate(Nav::Wheel(-1));
+        assert_eq!(p.viewport().scroll_y, 692);
+        p.navigate(Nav::Wheel(-2));
+        assert_eq!(p.viewport().scroll_y, 3 * 692, "two notches at once, two pages");
+        p.navigate(Nav::Wheel(1));
+        assert_eq!(p.viewport().scroll_y, 2 * 692);
+        p.navigate(Nav::Wheel(-40));
+        assert_eq!(p.viewport().scroll_y, 5 * 692, "a fast spin turns at most three pages");
+        p.navigate(Nav::LineDown);
+        p.navigate(Nav::Wheel(1));
+        assert_eq!(p.viewport().scroll_y, 5 * 692, "back to the top of the page first");
+    }
+
+    #[test]
+    fn with_page_wheel_on_a_page_taller_than_the_window_is_shown_whole_before_the_next() {
+        // Fill: pages 1312 tall in a 700 tall window, tops every 1320; a window step is 660.
+        let mut p = preview(ViewMode::Fill);
+        p.set_page_wheel(true);
+        p.navigate(Nav::Wheel(-1));
+        assert_eq!(p.viewport().scroll_y, 620, "the page's end at the window's bottom");
+        p.navigate(Nav::Wheel(-1));
+        assert_eq!(p.viewport().scroll_y, 1320, "then the next page's top");
+        p.navigate(Nav::Wheel(1));
+        assert_eq!(p.viewport().scroll_y, 620, "up onto a tall page shows its end");
+        p.navigate(Nav::Wheel(1));
+        assert_eq!(p.viewport().scroll_y, 0);
+    }
+
+    #[test]
+    fn page_wheel_is_off_by_default_and_after_a_swap() {
+        let mut p = preview(ViewMode::Fit);
+        p.navigate(Nav::Wheel(-1));
+        assert_eq!(p.viewport().scroll_y, 120, "three lines");
+        p.set_page_wheel(true);
+        p.swap(Box::new(PagedDocument::new(PageStack::new(vec![(600.0, 800.0); 10]), Pages)));
+        p.paint(1000, 700, &FixedMeasure);
+        p.navigate(Nav::Wheel(-1));
+        assert_eq!(p.viewport().scroll_y, 120, "the window sets it again for each file");
+    }
+
+    #[test]
     fn a_drag_from_the_toggle_selects_nothing() {
         let mut p = preview(ViewMode::Fill);
         p.press(1000 - 50, 12, false, &FixedMeasure);

@@ -269,13 +269,16 @@ fn a_settings_file_beside_the_exe_makes_qlite_portable() {
     let (exe_dir, appdata) = (dir.path().join("usb"), dir.path().join("appdata"));
     std::fs::create_dir_all(&exe_dir).unwrap();
     let roaming = appdata.join("qlite").join("settings.toml");
-    assert_eq!(choose_path(Some(&exe_dir), Some(&appdata)), Some(roaming.clone()));
+    let any = |_: &std::path::Path| true;
+    assert_eq!(choose_path(Some(&exe_dir), Some(&appdata), &any), Some(roaming.clone()));
     std::fs::write(exe_dir.join("settings.toml"), "").unwrap();
-    assert_eq!(choose_path(Some(&exe_dir), Some(&appdata)), Some(exe_dir.join("settings.toml")));
+    assert_eq!(choose_path(Some(&exe_dir), Some(&appdata), &any), Some(exe_dir.join("settings.toml")));
+    // One the check refuses (another user's, on a Shared host) is passed over.
+    assert_eq!(choose_path(Some(&exe_dir), Some(&appdata), &|_| false), Some(roaming.clone()));
     // A folder of that name is not a settings file.
     let other = dir.path().join("other");
     std::fs::create_dir_all(other.join("settings.toml")).unwrap();
-    assert_eq!(choose_path(Some(&other), Some(&appdata)), Some(roaming));
+    assert_eq!(choose_path(Some(&other), Some(&appdata), &any), Some(roaming));
 }
 
 #[test]
@@ -474,6 +477,9 @@ fn every_setting_round_trips_through_its_edit() {
     for (key, mode) in qlite::settings::VIEWS {
         s.set_view_mode(key, if *mode == ViewMode::Fill { ViewMode::Fit } else { ViewMode::Fill });
     }
+    for key in qlite::settings::PAGE_WHEELS {
+        s.set_wheel_turns_pages(key, true);
+    }
     s.autoplay = false;
     s.volume = 35;
     s.program_hash = true;
@@ -487,6 +493,9 @@ fn every_setting_round_trips_through_its_edit() {
     s.sandbox = false;
     s.trusted_servers = vec!["fs01".into(), "files.corp.local".into()];
     s.container = false;
+    s.container_only = true;
+    s.shield = true;
+    s.thumbnails = false;
     s.update_check = false;
     s.update_channel = qlite::update::Channel::Test;
     s.window = Some(LEFT);
@@ -822,4 +831,56 @@ fn admin_file_says_why_it_is_ignored() {
     assert_eq!(Ignored::Unreadable("it couldn't be read (x)".into()).reason(), "it couldn't be read (x)");
     assert!(AdminFileState::Missing.status().contains("none set"));
     assert!(AdminFileState::Honoured(String::new()).status().contains("in use"));
+}
+
+#[test]
+fn a_file_beside_a_locked_down_exe_must_be_locked_down_too() {
+    use qlite::settings::{beside_exe_usable, BesideExe, NotUsed, Seen};
+    const ME: &str = "S-1-5-21-1-2-3-1001";
+    const SOMEONE: &str = "S-1-5-21-1-2-3-1002";
+    const ADMINS: &str = "S-1-5-32-544";
+    let item = |owner: Option<&'static str>, others: Option<bool>, reparse: bool, links: u32| BesideExe {
+        seen: Seen { owner, reparse, links },
+        others_may_change: others,
+    };
+    let program_files = Some(item(Some("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"), Some(false), false, 1));
+    let my_usb = Some(item(Some(ME), Some(false), false, 1));
+    let open_folder = Some(item(Some(ADMINS), Some(true), false, 1));
+    // An administrator's or my own file, closed to others: used.
+    assert_eq!(beside_exe_usable(item(Some(ADMINS), Some(false), false, 1), program_files, Some(ME)), Ok(()));
+    assert_eq!(beside_exe_usable(item(Some(ME), Some(false), false, 1), program_files, Some(ME)), Ok(()));
+    assert_eq!(beside_exe_usable(item(Some(ME), Some(false), false, 1), my_usb, Some(ME)), Ok(()));
+    // Another user's file, or one others may change, beside an exe they can't change: not used.
+    assert_eq!(beside_exe_usable(item(Some(SOMEONE), Some(false), false, 1), program_files, Some(ME)), Err(NotUsed::Others));
+    assert_eq!(beside_exe_usable(item(Some(ADMINS), Some(true), false, 1), program_files, Some(ME)), Err(NotUsed::Others));
+    assert_eq!(beside_exe_usable(item(None, None, false, 1), program_files, Some(ME)), Err(NotUsed::Others));
+    assert_eq!(beside_exe_usable(item(Some(SOMEONE), Some(false), false, 1), my_usb, Some(ME)), Err(NotUsed::Others));
+    // Where others may change qlite.exe itself (or it couldn't be seen), refusing gains nothing.
+    assert_eq!(beside_exe_usable(item(Some(SOMEONE), Some(true), false, 1), open_folder, Some(ME)), Ok(()));
+    assert_eq!(beside_exe_usable(item(Some(SOMEONE), Some(true), false, 1), None, Some(ME)), Ok(()));
+    // A link or a second name of a file is never used.
+    assert_eq!(beside_exe_usable(item(Some(ME), Some(false), true, 1), my_usb, Some(ME)), Err(NotUsed::Link));
+    assert_eq!(beside_exe_usable(item(Some(ME), Some(false), false, 2), open_folder, Some(ME)), Err(NotUsed::Link));
+}
+
+#[test]
+fn the_wheel_turns_pages_only_where_switched_on() {
+    let s = Settings::parse("[wheel_turns_pages]\npptx = true\ntiff = false\nimage = true\n");
+    assert!(s.settings.wheel_turns_pages("pptx"));
+    assert!(!s.settings.wheel_turns_pages("pdf"), "off by default");
+    assert!(!s.settings.wheel_turns_pages("tiff"));
+    assert!(!s.settings.wheel_turns_pages("image"), "pictures have no pages");
+    let bad = Settings::parse("[wheel_turns_pages]\npdf = yes\n");
+    assert!(!bad.settings.wheel_turns_pages("pdf"));
+    assert_eq!(bad.problems.len(), 1, "{:?}", bad.problems);
+    // Switched on in any order, the settings compare equal.
+    let (mut a, mut b) = (Settings::default(), Settings::default());
+    a.set_wheel_turns_pages("pdf", true);
+    a.set_wheel_turns_pages("tiff", true);
+    b.set_wheel_turns_pages("tiff", true);
+    b.set_wheel_turns_pages("pdf", true);
+    assert_eq!(a, b);
+    b.set_wheel_turns_pages("pdf", false);
+    b.set_wheel_turns_pages("tiff", false);
+    assert_eq!(b, Settings::default());
 }

@@ -27,6 +27,9 @@ pub enum Kind {
     Low,
     /// A normal process (with the sandbox on, it lowers itself once started).
     Plain,
+    /// None: `[security] container_only` is on and the container can't be used, so the file
+    /// isn't opened. A Viewer at low integrity shows a card saying why, without reading it.
+    Refused,
 }
 
 impl Kind {
@@ -35,6 +38,7 @@ impl Kind {
             Kind::Contained => "contained",
             Kind::Low => "low",
             Kind::Plain => "plain",
+            Kind::Refused => "refused",
         }
     }
 }
@@ -50,6 +54,8 @@ pub enum Reason {
     ContainerGaveUp,
     /// The settings ask for the container, and it works.
     Wanted,
+    /// `[security] container_only`: nothing opens the file outside the container.
+    ContainerOnly,
     /// The settings' text can't be handed to a Viewer in the container (unreadable, or too long).
     SettingsNotPassed,
     /// Starting the Viewer in the container failed.
@@ -65,6 +71,7 @@ impl Reason {
             Reason::ContainerOff => "container off",
             Reason::ContainerGaveUp => "container gave up",
             Reason::Wanted => "wanted",
+            Reason::ContainerOnly => "container only",
             Reason::SettingsNotPassed => "settings can't be passed to the container",
             Reason::ContainerStartFailed => "container start failed",
             Reason::LowStartFailed => "low start failed",
@@ -83,6 +90,8 @@ impl Reason {
 pub struct Plan {
     pub kind: Kind,
     pub reason: Reason,
+    /// `[security] container_only`: a failed container start falls back to [`Kind::Refused`].
+    pub strict: bool,
 }
 
 /// The security settings as the Helper last read them, and whether the container still works.
@@ -92,6 +101,9 @@ pub struct Security {
     pub sandbox: bool,
     /// `[security] container`.
     pub container: bool,
+    /// `[security] container_only`: the container or nothing (whatever `sandbox` and
+    /// `container` say).
+    pub container_only: bool,
     /// False once a Viewer in the container failed to start, until the settings are read again.
     pub container_works: bool,
 }
@@ -99,12 +111,14 @@ pub struct Security {
 /// The kind of Viewer to start next.
 pub fn plan(s: Security) -> Plan {
     let (kind, reason) = match s {
+        Security { container_only: true, container_works: true, .. } => (Kind::Contained, Reason::ContainerOnly),
+        Security { container_only: true, .. } => (Kind::Refused, Reason::ContainerGaveUp),
         Security { sandbox: false, .. } => (Kind::Plain, Reason::SandboxOff),
         Security { container: false, .. } => (Kind::Low, Reason::ContainerOff),
         Security { container_works: false, .. } => (Kind::Low, Reason::ContainerGaveUp),
         _ => (Kind::Contained, Reason::Wanted),
     };
-    Plan { kind, reason }
+    Plan { kind, reason, strict: s.container_only }
 }
 
 impl Plan {
@@ -112,18 +126,109 @@ impl Plan {
     /// or None when there is none left.
     pub fn fallback(self, why: Reason) -> Option<Plan> {
         let kind = match self.kind {
+            Kind::Contained if self.strict => Kind::Refused,
             Kind::Contained => Kind::Low,
             Kind::Low => Kind::Plain,
-            Kind::Plain => return None,
+            Kind::Plain | Kind::Refused => return None,
         };
-        Some(Plan { kind, reason: why })
+        Some(Plan { kind, reason: why, strict: self.strict })
     }
 }
 
 /// Whether a running Viewer of kind `running` may take a file the plan shows in a Viewer of
 /// kind `wanted`. Only containment matters: a plain Viewer lowers itself when the sandbox is on.
+/// Nothing takes a file the plan refuses: a fresh Viewer shows the refusal.
 pub fn fits(running: Kind, wanted: Kind) -> bool {
-    (running == Kind::Contained) == (wanted == Kind::Contained)
+    wanted != Kind::Refused && (running == Kind::Contained) == (wanted == Kind::Contained)
+}
+
+/// Why a Viewer started by `plan` runs outside the AppContainer, in words for its shield's
+/// hint; `why_not` is why the container isn't used when it was given up on. None for a
+/// Viewer in the container.
+pub fn outside_text(plan: Plan, why_not: Option<String>) -> Option<String> {
+    let gave_up = || why_not.clone().unwrap_or_else(|| "the AppContainer couldn't start".to_string());
+    Some(match plan.reason {
+        Reason::Wanted | Reason::ContainerOnly if plan.kind == Kind::Contained => return None,
+        Reason::SandboxOff => "the safety lock (Settings, Advanced) is turned off".to_string(),
+        Reason::ContainerOff => "the AppContainer is turned off in the settings file ([security] container = false)".to_string(),
+        Reason::LowStartFailed => "a locked-down preview couldn't be started".to_string(),
+        _ => gave_up(),
+    })
+}
+
+/// Whether a Viewer in the container that ended with `code` failed to load, so later previews
+/// stop using the container: why, in words, or None. `ran` is whether its own code started
+/// (it signals that before reading any file). A Viewer that ran can't have failed to load,
+/// and code a file smuggled into it must not push later previews out of the sandbox by
+/// faking a load failure's exit code.
+pub fn load_failure(code: u32, ran: bool) -> Option<&'static str> {
+    if ran {
+        return None;
+    }
+    load_failure_text(code)
+}
+
+/// What a Windows exit code means for a Viewer in the container that ended while loading
+/// (see `win::container::note_exit`), in words for the user. None for any other code.
+pub fn load_failure_text(code: u32) -> Option<&'static str> {
+    match code {
+        0xC000_0022 => Some("the Viewer stopped while loading: a file it needs can't be read from the AppContainer (access denied, 0xC0000022)"),
+        0xC000_0135 => Some("the Viewer stopped while loading: a DLL it needs wasn't found (0xC0000135)"),
+        0xC000_0142 => Some("the Viewer stopped while loading: a DLL failed to start, often a remote-desktop or security add-in (0xC0000142)"),
+        _ => None,
+    }
+}
+
+/// ALL APPLICATION PACKAGES: every AppContainer.
+pub const ALL_PACKAGES_SID: &str = "S-1-15-2-1";
+/// Read and execute on a file: what a Viewer in the container needs on qlite.exe and
+/// pdfium.dll to load them.
+pub const READ_EXECUTE: u32 = 0x0012_00A9;
+
+/// Whether a file's permission list (`None`: no list, anyone may do anything) lets a process
+/// in the AppContainer `container_sid` read and run it. Windows checks such a process twice:
+/// as its user, and as a package, where only entries for ALL APPLICATION PACKAGES or the
+/// container itself count (Everyone or Users don't). The first check is the user's own rights
+/// and always passes for qlite's files; this is the second. Without it, a Viewer started there
+/// ends before it can open anything (STATUS_ACCESS_DENIED), as in a folder made with its own
+/// list that leaves packages out.
+pub fn packages_may_run<'a>(aces: Option<impl IntoIterator<Item = crate::settings::Ace<'a>>>, container_sid: &str) -> bool {
+    let Some(aces) = aces else { return true };
+    let (mut allowed, mut denied) = (0u32, 0u32);
+    for a in aces {
+        if a.inherit_only || !(a.sid == ALL_PACKAGES_SID || a.sid.eq_ignore_ascii_case(container_sid)) {
+            continue;
+        }
+        let mask = specific_file_rights(a.mask);
+        if a.allow {
+            allowed |= mask;
+        } else {
+            denied |= mask;
+        }
+    }
+    allowed & !denied & READ_EXECUTE == READ_EXECUTE
+}
+
+/// A file access mask with its generic rights spelled out as the file rights they stand for.
+fn specific_file_rights(mask: u32) -> u32 {
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    const GENERIC_EXECUTE: u32 = 0x2000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    let mut out = mask & 0x0FFF_FFFF;
+    if mask & GENERIC_ALL != 0 {
+        out |= 0x001F_01FF;
+    }
+    if mask & GENERIC_READ != 0 {
+        out |= 0x0012_0089;
+    }
+    if mask & GENERIC_WRITE != 0 {
+        out |= 0x0012_0116;
+    }
+    if mask & GENERIC_EXECUTE != 0 {
+        out |= 0x0012_00A0;
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -154,6 +259,11 @@ pub struct Launch {
     pub ready: Option<usize>,
     /// The debug log, append only (a sandboxed Viewer can't open it).
     pub log: Option<usize>,
+    /// An event the Viewer sets as its own code starts, then closes: a Viewer that set it
+    /// loaded (see [`load_failure`]).
+    pub started: Option<usize>,
+    /// Why this Viewer runs outside the AppContainer ([`outside_text`]), for its shield's hint.
+    pub outside: Option<String>,
 }
 
 /// One of the handles a [`Launch`] carries.
@@ -162,6 +272,7 @@ pub enum Handle {
     File,
     Ready,
     Log,
+    Started,
 }
 
 impl Launch {
@@ -184,13 +295,16 @@ impl Launch {
         if let Some(t) = &self.admin_text {
             field('a', t);
         }
-        for (key, h) in [('f', self.file), ('r', self.ready), ('l', self.log)] {
+        for (key, h) in [('f', self.file), ('r', self.ready), ('l', self.log), ('t', self.started)] {
             if let Some(h) = h {
                 field(key, &h.to_string());
             }
         }
         if let Some(e) = self.file_error {
             field('e', &e.to_string());
+        }
+        if let Some(o) = &self.outside {
+            field('o', o);
         }
         (out.encode_utf16().count() <= MAX_LEN && !out.contains('\0')).then(|| out.into())
     }
@@ -214,7 +328,9 @@ impl Launch {
                 'f' => launch.file = handle(),
                 'r' => launch.ready = handle(),
                 'l' => launch.log = handle(),
+                't' => launch.started = handle(),
                 'e' => launch.file_error = text.parse().ok(),
+                'o' => launch.outside = Some(text.to_owned()),
                 _ => {}
             }
         }
@@ -235,7 +351,7 @@ pub fn given() -> &'static Launch {
 
 /// The handle given for `which`, once: later calls get None, so it is never owned twice.
 pub fn take_handle(which: Handle) -> Option<usize> {
-    static TAKEN: Mutex<[bool; 3]> = Mutex::new([false; 3]);
+    static TAKEN: Mutex<[bool; 4]> = Mutex::new([false; 4]);
     let i = which as usize;
     let mut taken = TAKEN.lock().unwrap_or_else(|p| p.into_inner());
     if std::mem::replace(&mut taken[i], true) {
@@ -246,6 +362,7 @@ pub fn take_handle(which: Handle) -> Option<usize> {
         Handle::File => g.file,
         Handle::Ready => g.ready,
         Handle::Log => g.log,
+        Handle::Started => g.started,
     }
 }
 
@@ -254,15 +371,57 @@ mod tests {
     use super::*;
 
     fn sec(sandbox: bool, container: bool, container_works: bool) -> Security {
-        Security { sandbox, container, container_works }
+        Security { sandbox, container, container_only: false, container_works }
+    }
+
+    fn only(container_works: bool) -> Security {
+        Security { sandbox: false, container: false, container_only: true, container_works }
+    }
+
+    #[test]
+    fn container_only_is_the_container_or_a_refusal() {
+        assert_eq!(plan(only(true)), Plan { kind: Kind::Contained, reason: Reason::ContainerOnly, strict: true });
+        assert_eq!(plan(only(false)).kind, Kind::Refused);
+        let refused = plan(only(true)).fallback(Reason::ContainerStartFailed).unwrap();
+        assert_eq!(refused, Plan { kind: Kind::Refused, reason: Reason::ContainerStartFailed, strict: true });
+        assert_eq!(refused.fallback(Reason::LowStartFailed), None);
+        // A running Viewer never takes a refused file, whatever it is.
+        for k in [Kind::Contained, Kind::Low, Kind::Plain, Kind::Refused] {
+            assert!(!fits(k, Kind::Refused), "{k:?}");
+        }
+    }
+
+    #[test]
+    fn outside_says_why_or_nothing_when_contained() {
+        assert_eq!(outside_text(plan(sec(true, true, true)), None), None);
+        assert_eq!(outside_text(plan(only(true)), None), None);
+        assert!(outside_text(plan(sec(false, true, true)), None).unwrap().contains("safety lock"));
+        assert!(outside_text(plan(sec(true, false, true)), None).unwrap().contains("turned off"));
+        let gave_up = plan(sec(true, true, false));
+        assert_eq!(outside_text(gave_up, Some("x can't read".into())).as_deref(), Some("x can't read"));
+    }
+
+    #[test]
+    fn load_failures_are_named() {
+        assert!(load_failure_text(0xC000_0022).unwrap().contains("can't be read"));
+        assert!(load_failure_text(0xC000_0142).is_some());
+        assert_eq!(load_failure_text(0xC000_0005), None);
+    }
+
+    #[test]
+    fn a_viewer_whose_own_code_ran_never_counts_as_failing_to_load() {
+        assert!(load_failure(0xC000_0142, false).is_some());
+        assert_eq!(load_failure(0xC000_0142, true), None);
+        assert_eq!(load_failure(0xC000_0022, true), None);
+        assert_eq!(load_failure(0xC000_0005, false), None);
     }
 
     #[test]
     fn plan_by_settings() {
-        assert_eq!(plan(sec(false, true, true)), Plan { kind: Kind::Plain, reason: Reason::SandboxOff });
-        assert_eq!(plan(sec(true, false, true)), Plan { kind: Kind::Low, reason: Reason::ContainerOff });
-        assert_eq!(plan(sec(true, true, false)), Plan { kind: Kind::Low, reason: Reason::ContainerGaveUp });
-        assert_eq!(plan(sec(true, true, true)), Plan { kind: Kind::Contained, reason: Reason::Wanted });
+        assert_eq!(plan(sec(false, true, true)), Plan { kind: Kind::Plain, reason: Reason::SandboxOff, strict: false });
+        assert_eq!(plan(sec(true, false, true)), Plan { kind: Kind::Low, reason: Reason::ContainerOff, strict: false });
+        assert_eq!(plan(sec(true, true, false)), Plan { kind: Kind::Low, reason: Reason::ContainerGaveUp, strict: false });
+        assert_eq!(plan(sec(true, true, true)), Plan { kind: Kind::Contained, reason: Reason::Wanted, strict: false });
         assert_eq!(plan(Security::default()).kind, Kind::Plain);
     }
 
@@ -270,9 +429,9 @@ mod tests {
     fn fallbacks_go_down_one_kind() {
         let p = plan(sec(true, true, true));
         let low = p.fallback(Reason::SettingsNotPassed).unwrap();
-        assert_eq!(low, Plan { kind: Kind::Low, reason: Reason::SettingsNotPassed });
+        assert_eq!(low, Plan { kind: Kind::Low, reason: Reason::SettingsNotPassed, strict: false });
         assert_eq!(low.fallback(Reason::LowStartFailed).unwrap().kind, Kind::Plain);
-        assert_eq!(Plan { kind: Kind::Plain, reason: Reason::SandboxOff }.fallback(Reason::LowStartFailed), None);
+        assert_eq!(Plan { kind: Kind::Plain, reason: Reason::SandboxOff, strict: false }.fallback(Reason::LowStartFailed), None);
     }
 
     #[test]
@@ -312,6 +471,8 @@ mod tests {
             file_error: Some(2),
             ready: Some(8),
             log: None,
+            started: Some(0x2c),
+            outside: Some("the AppContainer is turned off: 12:3;".into()),
         };
         assert_eq!(Launch::decode(&l.encode().unwrap()), l);
         assert_eq!(Launch::decode(&Launch::default().encode().unwrap()), Launch::default());

@@ -409,3 +409,14 @@ fn the_slider_is_cubed_so_equal_steps_sound_equal() {
     assert!((media::gain(50) - 0.125).abs() < 1e-6);
     assert_eq!(media::gain(200), 1.0);
 }
+
+#[test]
+fn only_windows_media_files_need_run_time_code() {
+    use qlite::documents::media::needs_run_time_code;
+    use std::path::Path;
+    assert!(needs_run_time_code(Path::new(r"C:\clips\old.wmv")));
+    assert!(needs_run_time_code(Path::new(r"C:\clips\OLD.WMV")));
+    for other in ["clip.mp4", "song.mp3", "wmv", "notes.wmv.txt", "photo.jpg"] {
+        assert!(!needs_run_time_code(Path::new(other)), "{other}");
+    }
+}

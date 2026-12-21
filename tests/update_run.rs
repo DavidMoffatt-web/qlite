@@ -237,3 +237,14 @@ fn a_program_is_a_file_that_starts_with_mz() {
     }
     assert_eq!(program_at(&dir.join("missing")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
 }
+
+#[test]
+fn nt_folder_names_a_folder_as_the_kernel_does() {
+    let device = |d: &str| (d.eq_ignore_ascii_case("C:")).then(|| r"\Device\HarddiskVolume3".to_string());
+    assert_eq!(run::nt_folder(Path::new(r"C:\Program Files\qlite\"), device).as_deref(), Some(r"\Device\HarddiskVolume3\Program Files\qlite"));
+    assert_eq!(run::nt_folder(Path::new(r"\\?\C:\Program Files\qlite"), device).as_deref(), Some(r"\Device\HarddiskVolume3\Program Files\qlite"));
+    assert_eq!(run::nt_folder(Path::new(r"\\srv\apps\qlite"), device).as_deref(), Some(r"\Device\Mup\srv\apps\qlite"));
+    assert_eq!(run::nt_folder(Path::new(r"\\?\UNC\srv\apps\qlite"), device).as_deref(), Some(r"\Device\Mup\srv\apps\qlite"));
+    assert_eq!(run::nt_folder(Path::new(r"D:\qlite"), device), None);
+    assert!(same_folder(Path::new(&run::nt_folder(Path::new(r"c:\program files\QLITE"), device).unwrap()), Path::new(r"\Device\HarddiskVolume3\Program Files\qlite")));
+}

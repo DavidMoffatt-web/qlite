@@ -62,6 +62,8 @@ impl Gdi {
                 Family::Sans => w!("Segoe UI"),
                 Family::Serif => w!("Cambria"),
                 Family::Mono => w!("Consolas"),
+                Family::Icons => w!("Segoe MDL2 Assets"),
+                Family::FluentIcons => w!("Segoe Fluent Icons"),
                 // A font file's own face, loaded for this process while its preview is open.
                 Family::Loaded(id) => match qlite::documents::font::face_name(id) {
                     Some(name) => {

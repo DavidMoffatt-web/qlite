@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 
-use qlite::file_managers::{by_class, by_exe, window_text_path, ExeCache, FileManager, Switches};
+use qlite::file_managers::{by_class, by_exe, window_text_path, ExeCache, FileManager, Switches, XAML_ITEMS_VIEW};
 use qlite::helper::{Focus, Selection};
 use windows::{
     core::{PCWSTR, PWSTR},
@@ -12,7 +12,7 @@ use windows::{
         Foundation::{CloseHandle, HWND, LPARAM, WPARAM},
         System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
         UI::WindowsAndMessaging::{
-            FindWindowExW, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, SendMessageTimeoutW, SMTO_ABORTIFHUNG,
+            FindWindowExW, GetClassNameW, GetParent, GetWindowTextW, GetWindowThreadProcessId, SendMessageTimeoutW, SMTO_ABORTIFHUNG,
             WM_COMMAND,
         },
     },
@@ -142,11 +142,30 @@ fn image_name(pid: u32) -> Option<String> {
 pub fn focus(fg: HWND, focused: HWND) -> (Focus, String, String) {
     let (fg_class, focus_class) = (class_of(fg), class_of(focused));
     let manager = manager(fg, &fg_class);
-    let focus = Focus::inside(manager, &focus_class, || match manager {
+    // Explorer's Home and Gallery draw their list with XAML: the focus sits in a XAML
+    // island's input window inside the shell view.
+    let items_class = if focus_class == XAML_INPUT_CLASS && below_shell_view(fg, focused) { XAML_ITEMS_VIEW } else { &focus_class };
+    let focus = Focus::inside(manager, items_class, || match manager {
         Some(FileManager::Everything) => everything_results(fg).is_some(),
         _ => copy_path::caret_showing(fg),
     });
     (focus, fg_class, focus_class)
+}
+
+/// The window a XAML island takes keyboard input in.
+const XAML_INPUT_CLASS: &str = "InputSiteWindowClass";
+/// The shell's folder view, which holds the items list (classic or XAML).
+const SHELL_VIEW_CLASS: &str = "SHELLDLL_DefView";
+
+/// Is `focused` inside a shell folder view below the top-level window `fg`?
+fn below_shell_view(fg: HWND, mut focused: HWND) -> bool {
+    while !focused.0.is_null() && focused != fg {
+        if class_of(focused) == SHELL_VIEW_CLASS {
+            return true;
+        }
+        focused = unsafe { GetParent(focused) }.unwrap_or_default();
+    }
+    false
 }
 
 /// Everything's hidden "result list has the focus" window, a child of its search window.

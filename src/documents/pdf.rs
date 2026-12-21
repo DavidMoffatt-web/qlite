@@ -143,9 +143,16 @@ fn pdfium(ctx: &OpenContext) -> Result<&'static Pdfium, String> {
     if let Some(p) = PDFIUM.with(|c| c.get().copied()) {
         return Ok(p);
     }
-    let lib = match &ctx.pdfium {
-        Some(p) => p.clone(),
-        None => exe_dir().join(Pdfium::pdfium_platform_library_name()),
+    // The copy beside qlite.exe is checked first and held until it is loaded: on a Shared
+    // host another user may be able to add files to that folder. One given with `--pdfium`
+    // is the user's own choice.
+    let (lib, _held) = match &ctx.pdfium {
+        Some(p) => (p.clone(), None),
+        None => {
+            let lib = exe_dir().join(Pdfium::pdfium_platform_library_name());
+            let held = (ctx.host.platform.hold_beside_exe)(&lib).map_err(|e| format!("Could not load {}: {e}", lib.display()))?;
+            (lib, Some(held))
+        }
     };
     let bindings = Pdfium::bind_to_library(&lib).map_err(|e| format!("Could not load {}: {e}", lib.display()))?;
     // Leaked once: it lives as long as the Viewer.

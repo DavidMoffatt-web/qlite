@@ -828,3 +828,17 @@ fn startup_program_reads_the_quoted_path_or_the_bare_one() {
     assert_eq!(startup_program("  "), None);
     assert_eq!(startup_program("\"C:\\no-end"), None);
 }
+
+#[test]
+fn explorers_xaml_list_on_home_keeps_plain_space_and_still_follows_arrows() {
+    use qlite::file_managers::XAML_ITEMS_VIEW;
+    use qlite::helper::{hook_wants, keep_from_app, Key, Modifiers};
+    let home = shell_focus("CabinetWClass", XAML_ITEMS_VIEW);
+    // Home drops the selection on Space before qlite reads it, so Explorer never sees it.
+    assert!(keep_from_app(Key::Space, true, false, home));
+    assert!(keep_from_app(Key::Space, true, true, home), "space_to_app is for other apps");
+    assert!(!keep_from_app(Key::Arrow, true, false, home));
+    for key in [Key::Space, Key::Arrow, Key::Click, Key::Escape] {
+        assert!(hook_wants(key, Modifiers::default(), home), "{key:?}");
+    }
+}

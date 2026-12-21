@@ -4,6 +4,7 @@ pub mod debug;
 mod admin_update;
 mod admin_watch;
 mod admin_window;
+mod caption;
 mod container;
 mod copy_out;
 mod copy_path;
@@ -19,6 +20,7 @@ mod instance;
 mod low_spawn;
 mod media;
 mod mfplat;
+mod open_file;
 mod package;
 mod paint;
 mod photo_child;
@@ -57,6 +59,8 @@ pub fn run(role: Role) {
     // What the Helper handed this process, read (and its variable cleared) before anything
     // here starts another process.
     qlite::launch::given();
+    // A settings file beside qlite.exe is checked before it is used (`trust::open_beside_exe`).
+    qlite::settings::check_beside_exe_with(trust::check_beside_exe);
     // DLLs loaded at run time by bare name come from System32 only, never from the exe's or
     // the current folder (DLL planting). pdfium.dll is loaded by its full path, so it is
     // unaffected.
@@ -86,6 +90,18 @@ pub fn run(role: Role) {
     if let Role::DecodePhoto(input) = &role {
         sandbox::decoder();
         photo_child::serve(input);
+        return;
+    }
+    // A throwaway player likewise: it plays the one file its Viewer sends it, then ends.
+    if let Role::PlayMedia = &role {
+        PLAYER.store(true, Ordering::Relaxed);
+        sandbox::player();
+        cap_memory(qlite::handover::PLAYER_MEMORY_CAP);
+        media::serve_player();
+        // Media Foundation's threads may hold an orderly exit up: the process just ends.
+        unsafe {
+            let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
+        }
         return;
     }
     platform::install();
@@ -126,6 +142,10 @@ pub fn run(role: Role) {
         },
         debug_on,
     );
+    if let Some(why) = qlite::settings::portable_file_ignored() {
+        let file = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(qlite::settings::PORTABLE_FILE))).unwrap_or_default();
+        debug::emit(|| Event::BesideExeIgnored { file: &file, reason: why.reason() });
+    }
     // Logged by `load_settings` too, but debug mode wasn't on yet for that first read.
     for name in &loaded.unknown_locks {
         debug::emit(|| Event::AdminLockUnknown { name });
@@ -151,7 +171,7 @@ pub fn run(role: Role) {
         }
         Role::Settings { updated_from } => settings_window::run(updated_from.as_deref()),
         Role::AdminSettings => settings_window::run_admin(),
-        Role::DecodePhoto(_) | Role::AdminUpdate(_) | Role::AdminWindow | Role::Remote(_) | Role::CopyOut(_) => {}
+        Role::DecodePhoto(_) | Role::PlayMedia | Role::AdminUpdate(_) | Role::AdminWindow | Role::Remote(_) | Role::CopyOut(_) => {}
     }
 }
 
@@ -170,6 +190,8 @@ fn admin_start() -> bool {
 }
 
 static TRACE_ON: AtomicBool = AtomicBool::new(false);
+/// Set in the throwaway media player (`--play-media`).
+static PLAYER: AtomicBool = AtomicBool::new(false);
 static T0: OnceLock<Instant> = OnceLock::new();
 
 pub fn start_time() -> Instant {
@@ -184,6 +206,11 @@ pub fn set_trace(on: bool) {
 /// with --bench/--trace),
 /// and a `trace` record to the debug log in debug mode.
 pub fn trace(msg: &str) {
+    // The throwaway player has no log: its lines go to its Viewer's.
+    if PLAYER.load(Ordering::Relaxed) {
+        qlite::media_pipe::child_note(msg);
+        return;
+    }
     debug::emit(|| Event::Trace { step: msg });
     if !TRACE_ON.load(Ordering::Relaxed) {
         return;

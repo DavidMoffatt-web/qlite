@@ -95,6 +95,9 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 /// waiting to move over.
 static SWAPPED: AtomicBool = AtomicBool::new(false);
 
+/// The run under way is the test copy's.
+static TEST_RUN: AtomicBool = AtomicBool::new(false);
+
 fn busy() -> bool {
     BUSY.load(Ordering::Relaxed)
 }
@@ -177,8 +180,11 @@ pub fn run() {
         build(main, hinst);
         layout(main, dpi);
         refresh(main);
-        let dir = folder().map_or_else(|| "?".to_string(), |d| d.display().to_string());
-        say(main, &format!("qlite {} is installed in {dir}.", update::CURRENT));
+        // The main copy's own version: this window may be the test copy's.
+        let main_dir = folder();
+        let version = main_dir.as_ref().and_then(|d| admin_update::file_version(&d.join("qlite.exe"))).map_or_else(|| "?".to_string(), |v| v.to_string());
+        let dir = main_dir.map_or_else(|| "?".to_string(), |d| d.display().to_string());
+        say(main, &format!("qlite {version} is installed in {dir}."));
         if !super::trust::elevated() {
             say(main, "This window isn't running as administrator, so it can't change that folder. Close it and open qlite.exe with Run as administrator.");
         } else if !locked() {
@@ -431,6 +437,23 @@ fn save_test_users(main: HWND) {
     fill_test(main);
 }
 
+/// After the test copy is made or changed: writes the test users list again, unchanged, so
+/// every user's qlite looks at it now. A listed user's qlite only moves when it starts or the
+/// administrator's file changes, and a list saved before the test copy existed had nowhere to
+/// move them to.
+fn nudge_test_users(main: HWND) {
+    let AdminFileState::Honoured(admin) = super::trust::read_admin_file() else { return };
+    let names = qlite::test_copy::users(&admin);
+    if names.is_empty() {
+        return;
+    }
+    let change = qlite::settings::Edit::Set { section: "admin", key: "test_users", value: qlite::test_copy::users_value(&names) };
+    match save_admin_file(&[change]) {
+        Ok(()) => say(main, &format!("Test users ({}) move to the test copy once their previews close.", names.join(", "))),
+        Err(why) => say(main, &why),
+    }
+}
+
 fn save_test_channel(main: HWND) {
     let sel = unsafe { SendMessageW(item(main, ID_TESTCHANNEL), CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 };
     let Some((channel, name)) = usize::try_from(sel).ok().and_then(|i| TEST_CHANNELS.get(i)) else { return };
@@ -528,6 +551,7 @@ fn start(main: HWND, args: AdminUpdate) {
     if BUSY.swap(true, Ordering::Relaxed) {
         return;
     }
+    TEST_RUN.store(args.test, Ordering::Relaxed);
     refresh(main);
     say(main, "");
     let hwnd = main.0 as isize;
@@ -599,7 +623,11 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             WM_DONE => {
                 BUSY.store(false, Ordering::Relaxed);
                 if (wparam.0 as i32) == update::exit::OK {
-                    SWAPPED.store(true, Ordering::Relaxed);
+                    if TEST_RUN.load(Ordering::Relaxed) {
+                        nudge_test_users(hwnd);
+                    } else {
+                        SWAPPED.store(true, Ordering::Relaxed);
+                    }
                 }
                 show_users(hwnd);
                 show_test(hwnd);
@@ -678,53 +706,95 @@ fn show_users(main: HWND) {
 
 /// One entry per signed-in session running qlite from `dir` (its tray, previews or settings
 /// window), by the session's user name. A process whose file has been renamed to `.old` runs
-/// the version an update replaced. Only an elevated window can see other users' processes.
+/// the version an update replaced.
+///
+/// The list comes from the Terminal Services process list, which names every session's
+/// processes. A process's file is read from its handle where Windows gives one; another
+/// standard user's process gives none even to an elevated window (its access list names only
+/// that user and SYSTEM), so its file is then read by process id, which needs no handle.
 fn running_users(dir: &std::path::Path) -> Vec<update::Running> {
     use windows::Win32::{
         Foundation::CloseHandle,
         System::{
-            Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
-            RemoteDesktop::ProcessIdToSessionId,
+            RemoteDesktop::{WTSEnumerateProcessesW, WTSFreeMemory, WTS_CURRENT_SERVER_HANDLE, WTS_PROCESS_INFOW},
             Threading::{GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
         },
     };
+    let device = |drive: &str| {
+        let mut buf = [0u16; 512];
+        let n = unsafe { windows::Win32::Storage::FileSystem::QueryDosDeviceW(PCWSTR(wide(drive).as_ptr()), Some(&mut buf)) } as usize;
+        // The first of the NUL-separated names is the current one.
+        let first = buf[..n.min(buf.len())].split(|&c| c == 0).next().unwrap_or(&[]);
+        (!first.is_empty()).then(|| String::from_utf16_lossy(first))
+    };
+    let nt_dir = update::run::nt_folder(dir, device);
     // (session, on old files)
     let mut seen: Vec<(u32, bool)> = Vec::new();
     unsafe {
         let me = GetCurrentProcessId();
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return Vec::new() };
-        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut more = Process32FirstW(snap, &mut entry).is_ok();
-        while more {
-            let name = String::from_utf16_lossy(&entry.szExeFile[..entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(0)]);
-            let pid = entry.th32ProcessID;
-            if pid != me && name.to_ascii_lowercase().starts_with("qlite") {
-                if let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+        let mut list: *mut WTS_PROCESS_INFOW = std::ptr::null_mut();
+        let mut count = 0u32;
+        if WTSEnumerateProcessesW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut list, &mut count).is_err() || list.is_null() {
+            return Vec::new();
+        }
+        for p in std::slice::from_raw_parts(list, count as usize) {
+            let name = if p.pProcessName.is_null() { String::new() } else { p.pProcessName.to_string().unwrap_or_default() };
+            if p.ProcessId == me || !name.to_ascii_lowercase().starts_with("qlite") {
+                continue;
+            }
+            let path = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.ProcessId) {
+                Ok(process) => {
                     let mut buf = [0u16; 1024];
                     let mut len = buf.len() as u32;
                     let path = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len)
                         .ok()
-                        .map(|()| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])));
+                        .map(|()| (PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])), false));
                     let _ = CloseHandle(process);
-                    let mut session = 0u32;
-                    if let Some(path) = path.filter(|p| p.parent().is_some_and(|d| update::run::same_folder(d, dir))) {
-                        if ProcessIdToSessionId(pid, &mut session).is_ok() {
-                            let old = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("old"));
-                            match seen.iter_mut().find(|(s, _)| *s == session) {
-                                Some(entry) => entry.1 |= old,
-                                None => seen.push((session, old)),
-                            }
-                        }
-                    }
+                    path
                 }
+                Err(_) => image_by_id(p.ProcessId).map(|p| (PathBuf::from(p), true)),
+            };
+            let Some((path, nt)) = path else { continue };
+            let ours = path.parent().is_some_and(|folder| match (nt, &nt_dir) {
+                (false, _) => update::run::same_folder(folder, dir),
+                (true, Some(kernel)) => update::run::same_folder(folder, std::path::Path::new(kernel)),
+                (true, None) => false,
+            });
+            if !ours {
+                continue;
             }
-            more = Process32NextW(snap, &mut entry).is_ok();
+            let old = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("old"));
+            match seen.iter_mut().find(|(s, _)| *s == p.SessionId) {
+                Some(entry) => entry.1 |= old,
+                None => seen.push((p.SessionId, old)),
+            }
         }
-        let _ = CloseHandle(snap);
+        WTSFreeMemory(list.cast());
     }
     let mut users: Vec<update::Running> = seen.into_iter().map(|(session, on_old)| update::Running { user: session_user(session), on_old }).collect();
     users.sort_by(|a, b| a.user.to_lowercase().cmp(&b.user.to_lowercase()));
     users
+}
+
+/// The file process `pid` runs, as the kernel names it (`\Device\HarddiskVolume3\...`), read
+/// by process id (SystemProcessIdInformation), which works where opening the process doesn't.
+fn image_by_id(pid: u32) -> Option<String> {
+    use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
+    use windows::Win32::Foundation::UNICODE_STRING;
+    #[repr(C)]
+    struct ProcessIdInformation {
+        process_id: usize,
+        image_name: UNICODE_STRING,
+    }
+    const SYSTEM_PROCESS_ID_INFORMATION: SYSTEM_INFORMATION_CLASS = SYSTEM_INFORMATION_CLASS(88);
+    let mut buf = [0u16; 1024];
+    let mut info = ProcessIdInformation {
+        process_id: pid as usize,
+        image_name: UNICODE_STRING { Length: 0, MaximumLength: (buf.len() * 2) as u16, Buffer: windows::core::PWSTR(buf.as_mut_ptr()) },
+    };
+    let status = unsafe { NtQuerySystemInformation(SYSTEM_PROCESS_ID_INFORMATION, std::ptr::from_mut(&mut info).cast(), std::mem::size_of::<ProcessIdInformation>() as u32, std::ptr::null_mut()) };
+    let len = usize::from(info.image_name.Length) / 2;
+    (status.is_ok() && len > 0 && len <= buf.len()).then(|| String::from_utf16_lossy(&buf[..len]))
 }
 
 /// The user signed in to `session`, or "session N" if Windows won't say.

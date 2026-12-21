@@ -71,6 +71,9 @@ pub mod pdf;
 pub mod picture_decoding;
 pub mod pictures;
 pub mod pin_button;
+pub mod title_bar;
+pub mod thumb_strip;
+pub mod shield;
 pub mod platform;
 pub mod ppt;
 pub mod program;
@@ -217,6 +220,27 @@ pub trait Document {
     /// top is at or above the window's top). `None` for other documents.
     fn page_at(&self, _vp: &Viewport) -> Option<usize> {
         None
+    }
+
+    /// For a stack of pages: how many there are. `None` for other documents.
+    fn page_count(&self) -> Option<usize> {
+        None
+    }
+
+    /// For a stack of pages: page `page`'s width and height, in any unit (only the shape
+    /// counts), for its thumbnail. `None` for other documents and past the last page.
+    fn page_shape(&self, _page: usize) -> Option<(f32, f32)> {
+        None
+    }
+
+    /// For a stack of pages: draws page `page` shrunk to `rect` (window pixels), for the
+    /// strip of page thumbnails. Other documents draw nothing.
+    fn draw_thumbnail(&mut self, _f: &mut Frame, _page: usize, _rect: Rect, _m: &dyn Measure) {}
+
+    /// Whether each thumbnail costs a whole page's decode (a TIFF can't decode smaller): the
+    /// strip then waits until the preview has stayed open a moment, and draws one per paint.
+    fn thumbnails_costly(&self) -> bool {
+        false
     }
 
     /// For a stack of pages: the scroll position that puts page `page` at the top of the

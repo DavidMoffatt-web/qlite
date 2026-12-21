@@ -78,3 +78,13 @@ fn a_pinned_file_that_was_moved_or_deleted_says_so() {
     let t = texts(&mut doc);
     assert!(t.contains("gone.xlsx") && t.contains("moved or deleted"), "{t}");
 }
+
+#[test]
+fn a_refused_file_says_why_and_reads_nothing() {
+    let card = file_card::refused(std::path::Path::new(r"C:\nowhere\secret.pdf"), "apps in an AppContainer can't read qlite.exe.");
+    let _ = card;
+    let text = file_card::refused_text("apps in an AppContainer can't read qlite.exe.");
+    assert!(text.starts_with("Not opened"));
+    assert!(text.ends_with("can't read qlite.exe."));
+    assert!(!file_card::refused_text("").contains(": ."));
+}

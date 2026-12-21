@@ -230,3 +230,11 @@ mod remembered_app {
         assert_eq!(cache.recall(u32::MAX, Switches::from_bits(u16::MAX >> 1)), None, "the 16th switch counts");
     }
 }
+
+#[test]
+fn explorers_xaml_list_is_an_items_view_but_a_bare_xaml_box_is_not() {
+    use qlite::file_managers::XAML_ITEMS_VIEW;
+    assert_eq!(focus_on(FileManager::Explorer, XAML_ITEMS_VIEW, || false), FocusOn::XamlItems);
+    // The address and search boxes: a XAML input window outside the shell view.
+    assert_eq!(focus_on(FileManager::Explorer, "InputSiteWindowClass", || false), FocusOn::Other);
+}

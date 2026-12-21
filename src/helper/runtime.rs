@@ -104,6 +104,8 @@ pub trait Tray {
     fn save_setting(&mut self, change: &Change);
     /// Tells every open Preview the Fill/Fit choice for `key` is now `mode`.
     fn push_view(&mut self, key: &'static str, mode: ViewMode);
+    /// Tells every open Preview that page-at-a-time wheel is on or off for `key`.
+    fn push_page_wheel(&mut self, key: &'static str, on: bool);
     /// Removes the icon and stops the Helper.
     fn exit(&mut self);
 }
@@ -259,6 +261,7 @@ impl<P: Ports> Runtime<P> {
             Action::SetDebug(on) => self.ports.set_debug(on),
             Action::ShowTheme(choice) => self.ports.show_theme(choice),
             Action::PushView(key, mode) => self.ports.push_view(key, mode),
+            Action::PushPageWheel(key, on) => self.ports.push_page_wheel(key, on),
             Action::Exit => self.ports.exit(),
             Action::RaisePinned(path) => return Some(Event::PinnedChecked(self.ports.raise_pinned(&path))),
             Action::Forget => self.ports.forget(),

@@ -88,6 +88,13 @@ fn each_window_takes_only_its_own_tags() {
 }
 
 #[test]
+fn player_requests_go_to_the_broker_only() {
+    let player = qlite::handover::player_request(42, 4, 8);
+    assert!(matches!(read(Window::DecoderBroker, qlite::handover::SPAWN_PLAYER, Some(&player)), Some(Request::SpawnPlayer(_))));
+    assert!(helper(qlite::handover::SPAWN_PLAYER, Some(&player)).is_none());
+}
+
+#[test]
 fn decoder_requests_refuse_pseudo_handles() {
     assert!(read(Window::DecoderBroker, SPAWN_DECODER, Some("42|-1|-1|")).is_none());
 }

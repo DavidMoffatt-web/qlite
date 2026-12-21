@@ -12,7 +12,7 @@
 //! everything, margins and gaps included, so content positions are exactly proportional to
 //! zoom and [`Viewport::zoom_at`](super::Viewport::zoom_at) keeps the point under the cursor still.
 
-use std::{ops::Range, sync::Arc};
+use std::{cell::Cell, ops::Range, sync::Arc};
 
 use super::{theme, Bitmap, Color, Document, Frame, Item, Measure, Rect, Selectable, Size, Steps, TextStyle, ViewMode, Viewport, Wrapped};
 
@@ -24,6 +24,18 @@ pub const MARGIN: i32 = 8;
 pub fn steps(vp: &Viewport) -> Steps {
     let line = ((40.0 * vp.scale).round() as i32).max(1);
     Steps { line_x: line, line_y: line, page_y: (vp.height - line).max(line), wheel_y: 3 * line }
+}
+
+thread_local! {
+    /// Whether the "3 / 12" label is drawn over the pages: not while the Preview shows it in
+    /// its own title bar (see [`set_label`]).
+    static LABEL: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Draw the page label over the pages (`true`, as hosted Previews do) or leave it to the
+/// title bar (`false`). For this thread's documents.
+pub fn set_label(on: bool) {
+    LABEL.with(|l| l.set(on));
 }
 
 /// Draws the "3 / 12" page label in the window's top-left corner on `bg`. It does not zoom
@@ -328,6 +340,8 @@ pub trait PageSource {
     const TEXT: bool = true;
     /// The settings key for its Fill/Fit choice (see [`Document::view_key`]).
     const VIEW_KEY: &'static str;
+    /// Whether a page thumbnail costs as much as decoding the whole page.
+    const COSTLY_THUMBNAILS: bool = false;
 
     /// Draws page `placed.index` at `placed.rect`, `scale` device pixels per page unit.
     fn draw_page(&mut self, f: &mut Frame, placed: &PlacedPage, scale: f64, window: Size, m: &dyn Measure);
@@ -387,6 +401,32 @@ impl<S: PageSource> Document for PagedDocument<S> {
         self.stack.page_scroll(vp, page)
     }
 
+    fn page_count(&self) -> Option<usize> {
+        Some(self.stack.len())
+    }
+
+    fn thumbnails_costly(&self) -> bool {
+        S::COSTLY_THUMBNAILS
+    }
+
+    fn page_shape(&self, page: usize) -> Option<(f32, f32)> {
+        self.stack.sizes.get(page).copied()
+    }
+
+    fn draw_thumbnail(&mut self, f: &mut Frame, page: usize, rect: Rect, m: &dyn Measure) {
+        let Some(&(pw, _)) = self.stack.sizes.get(page) else { return };
+        if pw <= 0.0 || rect.w <= 0 || rect.h <= 0 {
+            return;
+        }
+        // Drawn as the page alone in a window its own size, so tiled formats render it whole
+        // (and cache it like any tile, under the format's own budget), then moved into place.
+        let placed = PlacedPage { index: page, rect: Rect::new(0, 0, rect.w, rect.h) };
+        let mut t = Frame::new(f.background, Size { width: rect.w, height: rect.h }, f.steps);
+        self.source.draw_page(&mut t, &placed, rect.w as f64 / pw as f64, Size { width: rect.w, height: rect.h }, m);
+        t.shift(rect.x, rect.y);
+        f.items.extend(t.items);
+    }
+
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
         let layout = self.stack.layout(vp);
         // Under and between the pages and behind the label: the theme's surround.
@@ -413,7 +453,9 @@ impl<S: PageSource> Document for PagedDocument<S> {
             self.source.draw_page(&mut f, placed, layout.scale, window, m);
         }
         self.source.end_frame();
-        label(&mut f, vp, &layout, self.stack.len(), bg);
+        if LABEL.with(Cell::get) {
+            label(&mut f, vp, &layout, self.stack.len(), bg);
+        }
         f
     }
 }

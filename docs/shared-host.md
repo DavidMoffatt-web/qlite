@@ -125,6 +125,7 @@ greyed out. A tab whose settings are all locked says "These settings are set by 
 | `apps` | Other file managers (Everything, FilePilot, One Commander, QuickLook apps) and Space in them | File managers |
 | `keys` | The preview key | General |
 | `view` | Theme, and Fill or Fit per kind of file | General |
+| `wheel_turns_pages` | Whether a wheel notch turns a whole page, per kind of paged file | General |
 | `sheet` | Spreadsheet and CSV row and column limits | Advanced |
 | `security` | The preview sandbox, and the servers pictures may load from | Advanced |
 | `debug` | Debug logging | Advanced |

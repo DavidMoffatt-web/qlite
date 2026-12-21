@@ -50,6 +50,7 @@ use windows::{
         UI::{Accessibility::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
 };
+use windows::Win32::System::Ole::{ReleaseStgMedium, CF_HDROP};
 
 use super::{copy_path, debug, file_managers, instance as win_instance, quicklook_pipe, self_watch, tray};
 
@@ -88,7 +89,7 @@ fn apply_hook_settings(k: &qlite::settings::HookKeys) {
 fn reload_settings() {
     std::thread::spawn(|| {
         let loaded = super::load_settings();
-        set_sandbox(loaded.settings.sandbox, loaded.settings.container);
+        set_sandbox(&loaded.settings);
         super::container::set_trusted(loaded.settings.trusted_servers.clone());
         post(Event::SettingsLoaded(loaded));
     });
@@ -99,12 +100,16 @@ static SANDBOX: AtomicBool = AtomicBool::new(false);
 /// `[security] container`, as last read: Viewers are then started in an AppContainer
 /// (`container`), with the sandbox on.
 static CONTAINER: AtomicBool = AtomicBool::new(false);
+/// `[security] container_only`, as last read: the container or nothing.
+static CONTAINER_ONLY: AtomicBool = AtomicBool::new(false);
 
-fn set_sandbox(on: bool, container: bool) {
+fn set_sandbox(settings: &qlite::settings::Settings) {
+    let (on, container, only) = (settings.sandbox, settings.container, settings.container_only);
     SANDBOX.store(on, Ordering::Relaxed);
     CONTAINER.store(container, Ordering::Relaxed);
+    CONTAINER_ONLY.store(only, Ordering::Relaxed);
     super::container::reset();
-    if on && container {
+    if (on && container) || only {
         super::container::prepare();
     }
 }
@@ -114,6 +119,7 @@ fn launch_plan() -> Plan {
     launch::plan(Security {
         sandbox: SANDBOX.load(Ordering::Relaxed),
         container: CONTAINER.load(Ordering::Relaxed),
+        container_only: CONTAINER_ONLY.load(Ordering::Relaxed),
         container_works: super::container::usable(),
     })
 }
@@ -198,6 +204,12 @@ fn admin_changed() {
     super::test_copy::check(exit_for_restart);
 }
 
+/// The administrator's file written again unchanged: only the test users list is looked at
+/// again (one held read; nothing starts unless this user is due to move).
+fn admin_touched() {
+    super::test_copy::check(exit_for_restart);
+}
+
 fn exit_for_restart() {
     post(Event::Tray(TrayCommand::Exit));
 }
@@ -238,7 +250,7 @@ pub fn run() {
     // Settings are read at start, and again when the settings window saves (a Viewer reads
     // its own on open). The key is needed before the hook goes in.
     let loaded = super::load_settings();
-    set_sandbox(loaded.settings.sandbox, loaded.settings.container);
+    set_sandbox(&loaded.settings);
     super::container::set_trusted(loaded.settings.trusted_servers.clone());
     // Older versions left the log folder writable at low integrity; one check once it isn't.
     super::sandbox::restore_folder();
@@ -295,7 +307,7 @@ pub fn run() {
                 // On a shared host with a test copy: move to the copy this user belongs on.
                 super::test_copy::check(exit_for_restart);
                 // And the administrator's settings file, so its changes reach this user live.
-                super::admin_watch::start(admin_changed);
+                super::admin_watch::start(admin_changed, admin_touched);
                 h
             }
             Err(e) => {
@@ -405,7 +417,9 @@ extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             // Copy text from a Viewer in an AppContainer.
             Some(Request::CopyText(text)) => super::viewer::clipboard(hwnd, &text),
-            Some(Request::SpawnDecoder(_) | Request::File(_)) | None => false,
+            // The title bar's Open: only the file this Helper handed that Preview.
+            Some(Request::OpenFile(req)) => super::open_file::requested(req),
+            Some(Request::SpawnDecoder(_) | Request::SpawnPlayer(_) | Request::File(_)) | None => false,
         };
         return LRESULT(handled as isize);
     }
@@ -473,15 +487,44 @@ struct Watched {
     pid: u32,
     process: HANDLE,
     kind: Kind,
+    ran: Ran,
+}
+
+/// Whether a Viewer's own code started (so it can't have failed to load).
+#[derive(Clone, Copy)]
+enum Ran {
+    /// The event it sets as its code starts (one the Helper started in the container).
+    Event(HANDLE),
+    /// It has a window, so it ran.
+    Yes,
+    /// Not known and not needed (not in the container).
+    Unknown,
+}
+
+impl Watched {
+    fn ran(&self) -> bool {
+        match self.ran {
+            Ran::Event(h) => (unsafe { WaitForSingleObject(h, 0) }) == WAIT_OBJECT_0,
+            Ran::Yes => true,
+            Ran::Unknown => false,
+        }
+    }
+
+    fn close(self) {
+        unsafe {
+            let _ = CloseHandle(self.process);
+            if let Ran::Event(h) = self.ran {
+                let _ = CloseHandle(h);
+            }
+        }
+    }
 }
 
 impl Win32 {
     /// Watches this Viewer process from now on (and stops watching the previous one).
-    fn watch(&mut self, pid: u32, process: HANDLE, kind: Kind) {
-        if let Some(old) = self.viewer.replace(Watched { pid, process, kind }) {
-            unsafe {
-                let _ = CloseHandle(old.process);
-            }
+    fn watch(&mut self, pid: u32, process: HANDLE, kind: Kind, ran: Ran) {
+        if let Some(old) = self.viewer.replace(Watched { pid, process, kind, ran }) {
+            old.close();
         }
     }
 
@@ -505,7 +548,7 @@ impl Win32 {
         base: &Launch,
         texts: Option<&(String, Option<String>)>,
         path: &Path,
-    ) -> Result<(u32, HANDLE), (Reason, String)> {
+    ) -> Result<(u32, HANDLE, Ran), (Reason, String)> {
         // Held from making the inheritable handles (the log's, and the container's) until the
         // Viewer exists and they are closed.
         let spawning = super::low_spawn::spawn_lock();
@@ -519,9 +562,10 @@ impl Win32 {
                 let child = cmd.spawn().map_err(|e| (Reason::LowStartFailed, e.to_string()))?;
                 drop(spawning);
                 // Keep only the process handle (std already closed the thread handle).
-                Ok((child.id(), HANDLE(child.into_raw_handle())))
+                Ok((child.id(), HANDLE(child.into_raw_handle()), Ran::Unknown))
             }
-            Kind::Low | Kind::Contained => {
+            // A refusal is shown by a Viewer at low integrity that never opens the file.
+            Kind::Low | Kind::Contained | Kind::Refused => {
                 // A sandboxed Viewer can't open the debug log itself: it is given a handle
                 // that may only append.
                 let log = debug::for_viewer();
@@ -533,6 +577,7 @@ impl Win32 {
                             launch.settings_text = Some(user.clone());
                             launch.admin_text = admin.clone();
                             super::container::start(exe, args, launch, path, log, self.ready_event)
+                                .map(|(child, ran)| (child, ran.map_or(Ran::Unknown, Ran::Event)))
                         }
                         None => Err((Reason::SettingsNotPassed, "settings file unreadable".to_string())),
                     }
@@ -540,6 +585,7 @@ impl Win32 {
                     match launch.encode() {
                         Some(value) => {
                             super::low_spawn::start(exe, args, &[(launch::ENV, value.as_os_str())], None, log, false)
+                                .map(|child| (child, Ran::Unknown))
                                 .map_err(|e| (Reason::LowStartFailed, e))
                         }
                         None => Err((Reason::LowStartFailed, "launch value too long".to_string())),
@@ -551,7 +597,7 @@ impl Win32 {
                     }
                 }
                 drop(spawning);
-                started.map(|child| (child.pid, child.process))
+                started.map(|(child, ran)| (child.pid, child.process, ran))
             }
         }
     }
@@ -568,21 +614,21 @@ impl Win32 {
         let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
         if let Ok(h) = unsafe { OpenProcess(access, false, pid) } {
             let kind = if super::container::is_contained_process(h) { Kind::Contained } else { Kind::Low };
-            self.watch(pid, h, kind);
+            self.watch(pid, h, kind, Ran::Yes);
         }
     }
 
     /// The watched Viewer ended: its exit code, and stop watching it.
     fn viewer_exited(&mut self) -> Option<u32> {
-        let Watched { pid, process: h, kind } = self.viewer.take()?;
+        let watched = self.viewer.take()?;
+        let Watched { pid, process: h, kind, .. } = watched;
         let mut code = 0u32;
         let read = unsafe { GetExitCodeProcess(h, &mut code) }.is_ok();
-        unsafe {
-            let _ = CloseHandle(h);
-        }
+        let ran = watched.ran();
+        watched.close();
         let code = read.then_some(code);
         if let Some(c) = code.filter(|_| kind == Kind::Contained) {
-            if super::container::note_exit(c) {
+            if super::container::note_exit(c, ran) {
                 let error = format!("{c:#x}");
                 debug::emit(|| DebugEvent::ContainerError { step: "exit", error: &error });
             }
@@ -645,9 +691,7 @@ impl Inbox for Win32 {
             // the ready event, rather than spin; with only the inbox left, stop.
             debug::emit(|| DebugEvent::WaitFailed { result: r.0 });
             if let Some(w) = self.viewer.take() {
-                unsafe {
-                    let _ = CloseHandle(w.process);
-                }
+                w.close();
                 return Wake::ViewerExited(None);
             }
             if self.ready_event.take().is_none() {
@@ -794,9 +838,22 @@ impl ViewerProcess for Win32 {
         let mut plan = Some(launch_plan());
         // Read before the spawn lock is taken (a roaming profile can be slow).
         let texts = plan.filter(|p| p.kind == Kind::Contained).and_then(|_| container_texts(base.settings_path.as_deref()));
+        // Why the last try failed, for a refusal card.
+        let mut last_error: Option<String> = None;
         while let Some(p) = plan {
-            match self.start_kind(p, &exe, &args, &base, texts.as_ref(), path) {
-                Ok((pid, process)) => {
+            let refused_line;
+            let refused_args: Vec<&std::ffi::OsStr>;
+            let args: &[&std::ffi::OsStr] = if p.kind == Kind::Refused {
+                let why = last_error.clone().or_else(super::container::why_not).unwrap_or_default();
+                refused_line = qlite::cli::viewer_args_refused(path, false, Some(&why), debug::on());
+                refused_args = refused_line.iter().map(|a| a.as_os_str()).collect();
+                &refused_args
+            } else {
+                &args
+            };
+            let base = Launch { outside: launch::outside_text(p, last_error.clone().or_else(super::container::why_not)), ..base.clone() };
+            match self.start_kind(p, &exe, args, &base, texts.as_ref(), path) {
+                Ok((pid, process, ran)) => {
                     debug::emit(|| DebugEvent::ViewerSpawn {
                         viewer_pid: pid,
                         file: path,
@@ -809,10 +866,15 @@ impl ViewerProcess for Win32 {
                         super::container::note_started();
                     }
                     super::copy_out::note_shown(pid, path);
-                    self.watch(pid, process, p.kind);
+                    // A refusal card runs at low integrity: hand-overs treat it as such.
+                    self.watch(pid, process, if p.kind == Kind::Refused { Kind::Low } else { p.kind }, ran);
                     return;
                 }
                 Err((why, error)) => {
+                    last_error = Some(match why {
+                        Reason::SettingsNotPassed => format!("qlite's settings couldn't be handed to the Viewer ({error})"),
+                        _ => error.clone(),
+                    });
                     let error = format!("{}: {error}", why.name());
                     match p.kind {
                         Kind::Contained => debug::emit(|| DebugEvent::ContainerError { step: "start", error: &error }),
@@ -822,7 +884,7 @@ impl ViewerProcess for Win32 {
                     // either, so later previews plan low integrity (and hand-overs fit) until
                     // the settings are read again.
                     if why.gives_up_container() {
-                        super::container::give_up();
+                        super::container::give_up(last_error.clone().unwrap_or_default());
                     }
                     plan = p.fallback(why);
                 }
@@ -848,10 +910,8 @@ impl ViewerProcess for Win32 {
     }
 
     fn forget(&mut self) {
-        if let Some(Watched { process: h, .. }) = self.viewer.take() {
-            unsafe {
-                let _ = CloseHandle(h);
-            }
+        if let Some(w) = self.viewer.take() {
+            w.close();
         }
     }
 
@@ -907,11 +967,10 @@ impl Tray for Win32 {
         }
     }
     fn push_view(&mut self, key: &'static str, mode: qlite::documents::ViewMode) {
-        let Some(data) = qlite::handover::save_message(&qlite::settings::Change::View(key, mode)) else { return };
-        let data = std::path::Path::new(&data);
-        for hwnd in open_previews() {
-            win_instance::send(hwnd, VIEW, Some(data));
-        }
+        push(qlite::handover::Pushed::View(key, mode));
+    }
+    fn push_page_wheel(&mut self, key: &'static str, on: bool) {
+        push(qlite::handover::Pushed::PageWheel(key, on));
     }
     fn set_theme(&mut self, choice: Choice) {
         // The administrator's theme stays.
@@ -923,6 +982,15 @@ impl Tray for Win32 {
     }
     fn exit(&mut self) {
         tray::quit();
+    }
+}
+
+/// Tells every open Preview about a changed view setting.
+fn push(pushed: qlite::handover::Pushed) {
+    let data = qlite::handover::push_message(pushed);
+    let data = std::path::Path::new(&data);
+    for hwnd in open_previews() {
+        win_instance::send(hwnd, VIEW, Some(data));
     }
 }
 
@@ -1197,9 +1265,39 @@ unsafe fn selection_if_focused(disp: &IDispatch, focus: HWND) -> Option<Selectio
     };
     Some(match items.GetCount().unwrap_or(0) {
         0 => Selection::Nothing,
-        1 => items.GetItemAt(0).ok().and_then(|i| file_path(&i)).map_or(Selection::Nothing, Selection::One),
+        1 => items
+            .GetItemAt(0)
+            .ok()
+            .and_then(|i| file_path(&i))
+            .or_else(|| dropped_file(&fv))
+            .map_or(Selection::Nothing, Selection::One),
         _ => Selection::Many,
     })
+}
+
+/// The file behind a selected item that has no file system path of its own, such as a file
+/// in the Recent list or a folder under Quick access on Explorer's Home page (those items
+/// belong to Home, not to the folder that holds the file). Explorer hands such items to
+/// other apps as a dropped file when they are dragged, so the selection's data object
+/// gives the path the same way. Only asked when the plain path lookup found nothing.
+unsafe fn dropped_file(fv: &IFolderView2) -> Option<PathBuf> {
+    let data: IDataObject = fv.Items(SVGIO_SELECTION).ok()?;
+    let format = FORMATETC {
+        cfFormat: CF_HDROP.0,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    };
+    let mut medium = data.GetData(&format).ok()?;
+    let drop = HDROP(medium.u.hGlobal.0);
+    let path = (DragQueryFileW(drop, u32::MAX, None) == 1).then(|| {
+        let mut buf = vec![0u16; DragQueryFileW(drop, 0, None) as usize + 1];
+        let n = DragQueryFileW(drop, 0, Some(&mut buf)) as usize;
+        PathBuf::from(String::from_utf16_lossy(&buf[..n]))
+    });
+    ReleaseStgMedium(&mut medium);
+    path.filter(|p| p.is_absolute())
 }
 
 unsafe fn file_path(item: &IShellItem) -> Option<PathBuf> {

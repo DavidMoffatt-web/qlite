@@ -163,6 +163,10 @@ pub fn switch(name: &str) -> Option<&'static TypeSwitch> {
 pub const VIEWS: &[(&str, ViewMode)] =
     &[("pdf", ViewMode::Fill), ("pptx", ViewMode::Fit), ("tiff", ViewMode::Fill), ("image", ViewMode::Fit)];
 
+/// Paged documents whose wheel can turn whole pages (see `[wheel_turns_pages]`), by
+/// [view key](crate::documents::Document::view_key). Off for each until the user turns it on.
+pub const PAGE_WHEELS: &[&str] = &["pdf", "pptx", "tiff"];
+
 /// What a fresh settings file says. Parsing it gives [`Settings::default`].
 pub const DEFAULT_FILE: &str = r#"# qlite settings. Settings in the tray menu edits this file for you and applies changes at
 # once. Edited by hand, changes apply to the next Preview (file types: the next time the
@@ -223,6 +227,17 @@ pdf = "fill"
 pptx = "fit"
 tiff = "fill"   # multi-page TIFF scans and faxes
 image = "fit"   # single pictures; fill scrolls a tall screenshot at window width
+# A strip of page thumbnails on the left of PDFs, slide decks and multi-page TIFFs (when the
+# window is wide enough); click one to go to that page. T in a Preview hides or shows it.
+thumbnails = true
+
+[wheel_turns_pages]
+# true: one mouse wheel notch goes to the next or previous page, as Page Down does in Fit.
+# A page taller than the window (Fill, or zoomed in) scrolls a window at a time to its end
+# first, so nothing is skipped. false scrolls a few lines per notch.
+pdf = false     # PDFs and Illustrator .ai
+pptx = false    # PowerPoint and OpenDocument slides
+tiff = false    # multi-page TIFF scans and faxes
 
 [media]
 # Audio and video start playing as soon as the Preview opens; false shows a video's first
@@ -294,6 +309,12 @@ trusted_servers = []
 # other files, use the network or end your programs. If the container can't start, the
 # Preview opens as before. Needs sandbox = true. Applies to the next Preview.
 container = true
+# Only ever open a file in the AppContainer: if it can't start, the Preview says why
+# (for example a qlite folder AppContainers can't read) and doesn't open the file.
+container_only = false
+# A shield in each Preview's title bar: green while the Preview runs in the AppContainer,
+# grey and crossed out while it doesn't (hover it for why). Off by default.
+shield = false
 
 [updates]
 # Look for a newer qlite when the settings window opens: one plain request to github.com,
@@ -330,6 +351,8 @@ pub struct Settings {
     pub debug: bool,
     /// Fill/Fit choices that differ from [`VIEWS`]' defaults, by view key.
     pub views: Vec<(&'static str, ViewMode)>,
+    /// Keys from [`PAGE_WHEELS`] whose wheel turns whole pages (none by default).
+    pub page_wheels: Vec<&'static str>,
     /// Light, dark, or as Windows is.
     pub theme: Choice,
     /// Whether a Viewer locks itself down before it opens a file.
@@ -340,6 +363,15 @@ pub struct Settings {
     /// Whether the Helper starts Viewers in an AppContainer (on by default):
     /// they then read only the file they show, given to them as a handle.
     pub container: bool,
+    /// Whether a file opens only in the AppContainer: if that can't start, the Preview says
+    /// why instead of opening the file outside it (off by default).
+    pub container_only: bool,
+    /// Whether each Preview's title bar shows the shield saying if it runs in the
+    /// AppContainer (off by default; an administrator may turn it on for everyone).
+    pub shield: bool,
+    /// Whether paged files (PDF, slides, multi-page TIFF) show a strip of page thumbnails on
+    /// the left. T in a Preview switches it.
+    pub thumbnails: bool,
     /// Whether audio and video start playing as soon as they open.
     pub autoplay: bool,
     /// How loud audio and video play, 0 to [`MAX_VOLUME`].
@@ -370,10 +402,14 @@ impl Default for Settings {
             window: None,
             debug: false,
             views: Vec::new(),
+            page_wheels: Vec::new(),
             theme: Choice::System,
             sandbox: true,
             trusted_servers: Vec::new(),
             container: true,
+            container_only: false,
+            shield: false,
+            thumbnails: true,
             autoplay: true,
             volume: MAX_VOLUME,
             program_hash: false,
@@ -421,6 +457,23 @@ impl Settings {
         let set = self.views.iter().find(|(k, _)| *k == key);
         let default = VIEWS.iter().find(|(k, _)| *k == key);
         set.or(default).map_or(ViewMode::Fill, |(_, m)| *m)
+    }
+
+    /// Whether a wheel notch turns a whole page in documents with view key `key`.
+    pub fn wheel_turns_pages(&self, key: &str) -> bool {
+        self.page_wheels.contains(&key)
+    }
+
+    /// Turns page-at-a-time wheel on or off for `key` (a key from [`PAGE_WHEELS`]; others
+    /// are ignored).
+    pub fn set_wheel_turns_pages(&mut self, key: &str, on: bool) {
+        let Some(&key) = PAGE_WHEELS.iter().find(|k| **k == key) else { return };
+        self.page_wheels.retain(|k| *k != key);
+        if on {
+            self.page_wheels.push(key);
+            // In the list's order, so equal settings compare equal however they were set.
+            self.page_wheels.sort_by_key(|k| PAGE_WHEELS.iter().position(|p| p == k));
+        }
     }
 
     /// Records `mode` for `key`, as the file would after saving [`Change::View`].
@@ -554,6 +607,8 @@ enum Keys {
     Types,
     /// Every key in [`VIEWS`].
     Views,
+    /// Every key in [`PAGE_WHEELS`].
+    PageWheels,
     /// Every opt-in file manager's switch ([`crate::file_managers::Spec::setting`]).
     Apps,
 }
@@ -564,6 +619,7 @@ impl Keys {
             Keys::One(k) => k == key,
             Keys::Types => TYPES.contains(&key),
             Keys::Views => VIEWS.iter().any(|(k, _)| *k == key),
+            Keys::PageWheels => PAGE_WHEELS.contains(&key),
             Keys::Apps => FileManager::from_setting(key).is_some(),
         }
     }
@@ -573,6 +629,7 @@ impl Keys {
             Keys::One(k) => vec![k],
             Keys::Types => TYPES.to_vec(),
             Keys::Views => VIEWS.iter().map(|(k, _)| *k).collect(),
+            Keys::PageWheels => PAGE_WHEELS.to_vec(),
             Keys::Apps => file_managers::ALL.iter().filter_map(|m| spec(*m).setting).collect(),
         }
     }
@@ -685,6 +742,16 @@ const FIELDS: &[Field] = &[
             Ok(())
         },
     },
+    flag!("view", "thumbnails", thumbnails),
+    Field {
+        section: "wheel_turns_pages",
+        keys: Keys::PageWheels,
+        write: |s, k| s.wheel_turns_pages(k).to_string(),
+        read: |s, k, v| {
+            s.set_wheel_turns_pages(k, want_bool(v)?);
+            Ok(())
+        },
+    },
     flag!("media", "autoplay", autoplay),
     Field {
         section: "media",
@@ -730,6 +797,8 @@ const FIELDS: &[Field] = &[
         },
     },
     flag!("security", "container", container),
+    flag!("security", "container_only", container_only),
+    flag!("security", "shield", shield),
     flag!("updates", "check", update_check),
     Field {
         section: "updates",
@@ -767,15 +836,39 @@ pub fn default_path() -> Option<PathBuf> {
             return Some(p.clone());
         }
         let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
-        choose_path(exe_dir.as_deref(), std::env::var_os("APPDATA").map(PathBuf::from).as_deref())
+        let usable = |p: &Path| match BESIDE_EXE_CHECK.get() {
+            Some(check) => check(p).map_err(|why| *PORTABLE_IGNORED.lock().unwrap_or_else(|e| e.into_inner()) = Some(why)).is_ok(),
+            None => true,
+        };
+        choose_path(exe_dir.as_deref(), std::env::var_os("APPDATA").map(PathBuf::from).as_deref(), &usable)
     })
     .clone()
 }
 
-/// [`default_path`], given qlite.exe's folder and `%APPDATA%`.
-pub fn choose_path(exe_dir: Option<&Path>, appdata: Option<&Path>) -> Option<PathBuf> {
+/// [`default_path`], given qlite.exe's folder, `%APPDATA%`, and whether a settings file beside
+/// qlite.exe may be used (see [`beside_exe_usable`]).
+pub fn choose_path(exe_dir: Option<&Path>, appdata: Option<&Path>, usable: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     let beside = exe_dir.map(|d| d.join(PORTABLE_FILE));
-    beside.filter(|p| p.is_file()).or_else(|| appdata.map(|d| d.join("qlite").join("settings.toml")))
+    beside.filter(|p| p.is_file() && usable(p)).or_else(|| appdata.map(|d| d.join("qlite").join("settings.toml")))
+}
+
+/// How [`default_path`] asks whether the settings file beside qlite.exe may be used; set once
+/// at start by the Windows side (`win::trust::check_beside_exe`). Unset (tests, other
+/// systems), any such file is used.
+static BESIDE_EXE_CHECK: std::sync::OnceLock<fn(&Path) -> Result<(), NotUsed>> = std::sync::OnceLock::new();
+
+/// Why [`default_path`] passed over a settings file beside qlite.exe, if it did.
+static PORTABLE_IGNORED: std::sync::Mutex<Option<NotUsed>> = std::sync::Mutex::new(None);
+
+/// Sets how [`default_path`] checks a settings file beside qlite.exe. Call before it is first
+/// asked; a second call does nothing.
+pub fn check_beside_exe_with(check: fn(&Path) -> Result<(), NotUsed>) {
+    let _ = BESIDE_EXE_CHECK.set(check);
+}
+
+/// Why a settings file beside qlite.exe was passed over, if one was (for the debug log).
+pub fn portable_file_ignored() -> Option<NotUsed> {
+    *PORTABLE_IGNORED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The settings file's name beside qlite.exe that makes qlite portable.
@@ -859,6 +952,64 @@ impl Seen<'_> {
     pub fn trusted(&self) -> bool {
         self.plain() && admin_owner_allowed(self.owner)
     }
+}
+
+/// What was seen of qlite.exe, or of a file beside it, for [`beside_exe_usable`].
+#[derive(Clone, Copy, Debug)]
+pub struct BesideExe<'a> {
+    pub seen: Seen<'a>,
+    /// Whether other users' permissions let them change it ([`others_may_change`]); None when
+    /// they couldn't be read.
+    pub others_may_change: Option<bool>,
+}
+
+impl BesideExe<'_> {
+    /// Owned by `user` or an administrator, and other users can't change it.
+    fn closed_to_others(&self, user: Option<&str>) -> bool {
+        let own = matches!((self.seen.owner, user), (Some(o), Some(u)) if o.eq_ignore_ascii_case(u));
+        (own || admin_owner_allowed(self.seen.owner)) && self.others_may_change == Some(false)
+    }
+}
+
+/// Why a file beside qlite.exe isn't used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotUsed {
+    /// It is a link, junction or one of several names of a file.
+    Link,
+    /// Someone other than this user or an administrator owns it, or other users may change
+    /// it, while qlite.exe itself is closed to them.
+    Others,
+    /// It couldn't be opened to be checked.
+    Unreadable,
+}
+
+impl NotUsed {
+    pub fn reason(self) -> &'static str {
+        match self {
+            NotUsed::Link => "it is a link or a second name of another file",
+            NotUsed::Others => "it isn't yours or an administrator's, or other users can change it, and they can't change qlite.exe",
+            NotUsed::Unreadable => "it couldn't be opened to check who owns it",
+        }
+    }
+}
+
+/// Whether `file` beside qlite.exe (the portable `settings.toml`, `pdfium.dll`) may be used,
+/// given what was seen of qlite.exe itself (`exe`; None if it couldn't be) and this user's
+/// SID. On a Shared host the exe's folder can be one other users may add files to without
+/// being able to change qlite.exe: a file one of them put there could turn the sandbox off, or
+/// be a DLL that runs as every user. So when qlite.exe is closed to other users (this user's
+/// or an administrator's, and their permissions can't change it), a file beside it must be
+/// too. When it isn't (a USB stick, a folder everyone may change), whoever could plant the
+/// file could replace qlite.exe as well, so the file is used as before. A link is never used.
+pub fn beside_exe_usable(file: BesideExe, exe: Option<BesideExe>, user: Option<&str>) -> Result<(), NotUsed> {
+    if !file.seen.plain() {
+        return Err(NotUsed::Link);
+    }
+    let exe_closed = exe.is_some_and(|exe| exe.closed_to_others(user));
+    if exe_closed && !file.closed_to_others(user) {
+        return Err(NotUsed::Others);
+    }
+    Ok(())
 }
 
 /// One entry of a file's or folder's permission list, as [`others_may_change`] reads it.
@@ -1331,6 +1482,8 @@ pub enum Change {
     Theme(Choice),
     /// The volume last set on an audio or video Preview's slider (0 to [`MAX_VOLUME`]).
     Volume(u8),
+    /// Page thumbnails shown or hidden with T.
+    Thumbnails(bool),
 }
 
 impl Change {
@@ -1341,6 +1494,7 @@ impl Change {
             Change::View(key, mode) => vec![Edit::Set { section: "view", key, value: quoted(mode.name()) }],
             Change::Theme(choice) => vec![Edit::Set { section: "view", key: "theme", value: quoted(choice.name()) }],
             Change::Volume(v) => vec![Edit::Set { section: "media", key: "volume", value: v.min(MAX_VOLUME).to_string() }],
+            Change::Thumbnails(on) => vec![Edit::Set { section: "view", key: "thumbnails", value: on.to_string() }],
         }
     }
 
@@ -1510,7 +1664,8 @@ fn strip_comment(line: &str) -> &str {
     line
 }
 
-fn parse_bool(v: &str) -> Option<bool> {
+/// `true` or `false`, as the settings file writes a switch.
+pub fn parse_bool(v: &str) -> Option<bool> {
     match v {
         "true" => Some(true),
         "false" => Some(false),
