@@ -667,15 +667,14 @@ unsafe fn dismiss(hwnd: HWND) {
         let _ = DestroyWindow(hwnd);
         return;
     }
-    // Placement is remembered as it would be on exit.
-    STATE.with(|s| {
-        if let Some(v) = s.borrow_mut().as_mut() {
-            if v.shown.remembers_place() && !hosted() {
-                placement::save(hwnd);
-            }
+    // Placement is remembered as it would be on exit (saved below).
+    let keep = STATE.with(|s| {
+        s.borrow_mut().as_mut().is_some_and(|v| {
+            let keep = v.shown.remembers_place() && !hosted();
             v.shown.retire();
             v.hidden = true;
-        }
+            keep
+        })
     });
     let _ = ShowWindow(hwnd, SW_HIDE);
     host_closed();
@@ -687,6 +686,11 @@ unsafe fn dismiss(hwnd: HWND) {
     // The Helper may not know: the close can come from this window's own key.
     if let Some(helper) = win_instance::helper_window() {
         win_instance::send(helper, handover::RETIRED, None);
+    }
+    // Last, and with the state free: while the Helper is told, a file it hands over can arrive
+    // here and be shown.
+    if keep {
+        placement::save(hwnd);
     }
     trace("retired");
 }
@@ -1097,13 +1101,19 @@ fn zoom(hwnd: HWND, notches: i32, x: i32, y: i32) {
 /// else the document decides (an email's attachment name scrolls to that attachment, a grid
 /// selects the cell, or with `shift` extends the selection to it).
 fn click(hwnd: HWND, x: i32, y: i32, shift: bool) {
-    let switched = STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().press(x, y, shift, &v.gdi)));
+    let repaint = STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().press(x, y, shift, &v.gdi)));
+    pressed(hwnd, repaint);
+}
+
+/// After a press in the Preview, with or without Ctrl: saves a Fill/Fit choice it made, opens
+/// the file again if it was on "Show all", or repaints if the press asked for it.
+fn pressed(hwnd: HWND, repaint: bool) {
     save_view_change();
     if STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().take_show_all())) {
         show_all(hwnd);
         return;
     }
-    if switched {
+    if repaint {
         unsafe {
             let _ = InvalidateRect(hwnd, None, false);
         }
@@ -1257,10 +1267,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 if wparam.0 & MK_CONTROL != 0 {
                     // Ctrl+drag moves the content, even over text and cells.
                     let repaint = STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().ctrl_press(x, y, &v.gdi)));
-                    save_view_change();
-                    if repaint {
-                        let _ = InvalidateRect(hwnd, None, false);
-                    }
+                    pressed(hwnd, repaint);
                 } else {
                     click(hwnd, x, y, wparam.0 & MK_SHIFT != 0);
                 }

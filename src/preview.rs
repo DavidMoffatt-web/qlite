@@ -121,6 +121,8 @@ pub struct Preview {
     hover: Over,
     /// The last press was on the toggle or the Pin button: a drag from there selects nothing.
     pressed_toggle: bool,
+    /// The last press was on an audio or video player: a quick second one is a click too.
+    pressed_player: bool,
     /// A wheel notch turns a whole page (`[wheel_turns_pages]`), for documents with pages.
     page_wheel: bool,
     /// A Fill/Fit choice the user made that the window has not saved yet.
@@ -166,6 +168,7 @@ impl Preview {
             wants_all: false,
             hover: Over::Nothing,
             pressed_toggle: false,
+            pressed_player: false,
             page_wheel: false,
             view_change: None,
             pan: None,
@@ -202,6 +205,7 @@ impl Preview {
         self.asking_all = false;
         self.wants_all = false;
         self.swapped = true;
+        self.pressed_player = false;
         // The window sets it again for a document with pages.
         self.page_wheel = false;
         self.vp = self.vp.scrolled(0, 0).zoomed(1.0);
@@ -537,6 +541,8 @@ impl Preview {
     /// [`over_pin`](Self::over_pin) first and pins or unpins itself.
     pub fn press(&mut self, x: i32, y: i32, extend: bool, measure: &dyn Measure) -> bool {
         self.pressed_toggle = false;
+        // Taken before the click: one that opens a player (a row of an archive) isn't on it yet.
+        self.pressed_player = self.doc.stop_before_exit();
         if self.over_pin(x, y) || self.over_shield(x, y) || self.over_open(x, y) {
             self.pressed_toggle = true;
             return false;
@@ -589,6 +595,7 @@ impl Preview {
         if self.over_button(x, y) {
             return self.press(x, y, false, measure);
         }
+        self.pressed_player = self.doc.stop_before_exit();
         // A row of an archive's listing: Ctrl+click picks it.
         if self.doc.clickable_at(&self.vp, measure, x, y) {
             return self.click_with(x, y, true, false, measure);
@@ -696,8 +703,8 @@ impl Preview {
         self.doc.take_volume()
     }
 
-    /// A double-click at client point (`x`, `y`): selects the word there. True when the window
-    /// repaints.
+    /// A double-click at client point (`x`, `y`): selects the word there, or on an audio or
+    /// video player is a second click. True when the window repaints.
     pub fn double_click(&mut self, x: i32, y: i32, measure: &dyn Measure) -> bool {
         // The second click of a quick double-click on the toggle.
         if let Some(mode) = self.toggle.hit(x, y) {
@@ -713,6 +720,10 @@ impl Preview {
         }
         if self.over_pin(x, y) || self.over_shield(x, y) || self.show_all.hit(x, y).is_some() {
             return false;
+        }
+        if self.pressed_player {
+            // Play, pause and the speaker answer every click, however quick.
+            return self.click_with(x, y, false, false, measure);
         }
         self.selection.double_click(self.doc.as_mut(), &self.vp, x, y, measure)
     }

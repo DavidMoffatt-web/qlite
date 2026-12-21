@@ -203,6 +203,15 @@ fn the_button_says_the_cost_and_a_click_asks_for_every_part() {
 }
 
 #[test]
+fn a_ctrl_click_on_the_button_is_a_click() {
+    let mut p = Preview::new(Box::new(Capped(AllCost::About(30 << 20))));
+    let (f, _) = p.paint(800, 600, &FixedMeasure);
+    let (x, y) = find(&f, "Show all, may use").unwrap();
+    assert!(p.ctrl_press(x, y, &FixedMeasure));
+    assert!(p.take_show_all());
+}
+
+#[test]
 fn over_200_mb_a_click_asks_first_and_cancel_puts_the_button_back() {
     let mut p = Preview::new(Box::new(Capped(AllCost::About(900 << 20))));
     let (f, _) = p.paint(800, 600, &FixedMeasure);

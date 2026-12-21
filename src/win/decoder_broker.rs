@@ -4,7 +4,7 @@
 //! makes the two pipes and asks the Helper, which starts `qlite.exe --decode-photo...` at low
 //! integrity on those pipes and gives the Viewer a handle that can only end or wait for it.
 //!
-//! At most `MAX_RUNNING` decoders run at once, for all Viewers together.
+//! At most `MAX_PHOTOS` decoders and `MAX_PLAYERS` players run at once, for all Viewers together.
 //!
 //! The Helper's end is a message-only window on a thread of its own, so a slow process start
 //! never holds up the keyboard hook.
@@ -117,27 +117,36 @@ unsafe fn is_pipe(handle: HANDLE) -> bool {
     GetFileType(handle) == FILE_TYPE_PIPE
 }
 
-/// Most decoders the broker keeps running at once, for all Viewers together. A Viewer uses
+/// Most photo decoders the broker keeps running at once, for all Viewers together. A Viewer uses
 /// one at a time, or two while a document's pictures decode beside its main photo; each
 /// decoder may take up to its own memory cap, so a Viewer taken over can't ask for dozens and
 /// fill a shared host's memory.
-const MAX_RUNNING: usize = 4;
+const MAX_PHOTOS: usize = 4;
 
-/// The decoders started and maybe still running (process handles as numbers). Only the
+/// Most players at once, counted apart from the decoders so that videos left open never keep a
+/// photo from showing: one for each pinned window and the live Preview, and one more for the
+/// next file, which opens before the one it replaces is let go.
+const MAX_PLAYERS: usize = qlite::handover::MAX_PINNED + 2;
+
+/// The decoders and players started and maybe still running (process handles as numbers). Only the
 /// broker's thread touches it.
-static RUNNING: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+static RUNNING: std::sync::Mutex<Vec<(isize, Started)>> = std::sync::Mutex::new(Vec::new());
 
-/// Forgets decoders that have exited; whether there is room for one more.
-unsafe fn room_for_one() -> bool {
+/// Forgets processes that have exited; whether there is room for one more of `what`.
+unsafe fn room_for_one(what: Started) -> bool {
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-    running.retain(|&h| {
+    running.retain(|&(h, _)| {
         let gone = WaitForSingleObject(HANDLE(h as *mut _), 0) != WAIT_TIMEOUT;
         if gone {
             let _ = CloseHandle(HANDLE(h as *mut _));
         }
         !gone
     });
-    running.len() < MAX_RUNNING
+    let most = match what {
+        Started::Photo => MAX_PHOTOS,
+        Started::Player => MAX_PLAYERS,
+    };
+    running.iter().filter(|(_, w)| *w == what).count() < most
 }
 
 /// What the broker starts on a Viewer's pipes.
@@ -153,7 +162,7 @@ enum Started {
 
 /// Starts a decoder on the Viewer's pipe ends; the decoder's handle in the Viewer, or None.
 unsafe fn serve(r: &qlite::handover::DecoderRequest, what: Started) -> Option<isize> {
-    if !room_for_one() {
+    if !room_for_one(what) {
         return None;
     }
     let viewer = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, false, r.pid).ok()?;
@@ -226,7 +235,7 @@ unsafe fn serve(r: &qlite::handover::DecoderRequest, what: Started) -> Option<is
             let _ = TerminateProcess(started.process, 1);
         }
         // Kept until it has exited, to count it (see `room_for_one`).
-        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(started.process.0 as isize);
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push((started.process.0 as isize, what));
         given.ok().map(|()| theirs.0 as isize)
     })();
     let _ = CloseHandle(viewer);

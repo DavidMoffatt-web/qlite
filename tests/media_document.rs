@@ -11,6 +11,7 @@ use qlite::documents::{
     platform::PORTABLE,
     Bitmap, Document, FixedMeasure, Item, OpenContext, Viewport,
 };
+use qlite::preview::Preview;
 use support::{media_engine::SimEngine, TempDir};
 
 fn vp() -> Viewport {
@@ -73,6 +74,38 @@ fn the_button_plays_and_pauses_and_a_finished_file_starts_again() {
     doc.click(&vp(), &FixedMeasure, x, y);
     settle(&mut doc);
     assert_eq!(e.steps(), [Step::Start(Some(Duration::ZERO))]);
+}
+
+/// Windows reports a quick second click as a double-click.
+#[test]
+fn a_quick_second_click_on_play_or_the_speaker_counts() {
+    let (e, doc) = playing("song.mp3", false, 60);
+    let mut p = Preview::new(doc);
+    p.paint(800, 600, &FixedMeasure);
+    let mid = |r: documents::Rect| (r.x + r.w / 2, r.y + r.h / 2);
+    let (x, y) = mid(layout(&vp(), true).button);
+    p.press(x, y, false, &FixedMeasure);
+    p.paint(800, 600, &FixedMeasure);
+    assert!(p.double_click(x, y, &FixedMeasure));
+    p.paint(800, 600, &FixedMeasure);
+    assert_eq!(e.steps(), [Step::Pause, Step::Start(None)]);
+    let (x, y) = mid(layout(&vp(), true).speaker);
+    p.press(x, y, false, &FixedMeasure);
+    p.paint(800, 600, &FixedMeasure);
+    assert!(p.double_click(x, y, &FixedMeasure));
+    p.paint(800, 600, &FixedMeasure);
+    assert_eq!(e.steps(), [Step::Volume(0), Step::Volume(100)]);
+}
+
+/// Double-clicking an archive's row opens the video in it; the second click must not pause it.
+#[test]
+fn a_second_click_from_before_the_player_opened_leaves_it_playing() {
+    let (e, doc) = playing("clip.mp4", true, 60);
+    let mut p = Preview::new(doc);
+    p.paint(800, 600, &FixedMeasure);
+    assert!(!p.double_click(400, 200, &FixedMeasure));
+    p.paint(800, 600, &FixedMeasure);
+    assert_eq!(e.steps(), []);
 }
 
 #[test]
