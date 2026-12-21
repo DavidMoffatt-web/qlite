@@ -24,7 +24,7 @@ use std::{
 
 use qlite::cli::AdminUpdate;
 use qlite::settings::AdminFileState;
-use qlite::update;
+use qlite::update::{self, admin_words::Place};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -541,8 +541,8 @@ impl Say for ToWindow {
         }
     }
 
-    fn window(&self) -> bool {
-        true
+    fn place(&self) -> Place {
+        Place::Window
     }
 }
 

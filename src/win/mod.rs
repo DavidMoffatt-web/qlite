@@ -175,8 +175,8 @@ pub fn run(role: Role) {
     }
 }
 
-/// Whether this plain start is an administrator's elevated one of a shared copy (a folder
-/// the same user can't change without elevation). Not a Helper restarting itself, which is
+/// Whether this plain start is an administrator's elevated one of a shared copy (see
+/// `qlite::update::offer`). Not a Helper restarting itself, which is
 /// never elevated anyway, and not an explicit `--helper`: that is a startup entry, which runs
 /// elevated at sign-in for an administrator when UAC is off, and must start the tray then.
 /// One token query for everyone else.
@@ -185,8 +185,7 @@ fn admin_start() -> bool {
     if qlite::cli::restart_flag(&args) || args.iter().any(|a| a == "--helper") || !trust::elevated() {
         return false;
     }
-    let shared = std::env::current_exe().ok().and_then(|exe| qlite::update::run::copy_dir(&exe).and_then(trust::shared_folder));
-    shared == Some(true)
+    update::this_copy(false).starts_admin_window()
 }
 
 static TRACE_ON: AtomicBool = AtomicBool::new(false);

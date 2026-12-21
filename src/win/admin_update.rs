@@ -18,6 +18,7 @@ use std::{
 };
 
 use qlite::cli::AdminUpdate;
+use qlite::update::admin_words::{as_admin, Place, Run};
 use qlite::update::run::{self, FrontEnd, LocalZip, Outcome, Progress, ReleaseSource};
 use qlite::update::{self, exit, LogEntry};
 use windows::Win32::{
@@ -29,9 +30,8 @@ use windows::Win32::{
 /// Where a run's lines go: a console, or the administrator's update window.
 pub trait Say {
     fn line(&self, text: &str);
-    /// The window: its buttons stand in for the command line's flags in what is said.
-    fn window(&self) -> bool {
-        false
+    fn place(&self) -> Place {
+        Place::Console
     }
 }
 
@@ -174,12 +174,12 @@ fn log_target(exe_dir: Option<&std::path::Path>) -> Option<(std::path::PathBuf, 
 
 /// Shows a run's progress on the console (or in the window, which also closes this
 /// session's Previews just before the swap, as Update now does: a Preview runs from the old
-/// files).
-struct Console<'a>(&'a dyn Say);
+/// files). With the version of the copy being updated, which may not be this program's.
+struct Console<'a>(&'a dyn Say, Option<update::Version>);
 
 impl FrontEnd for Console<'_> {
     fn before_swap(&mut self) {
-        if self.0.window() {
+        if self.0.place() == Place::Window {
             for hwnd in super::instance::viewer_window().into_iter().chain(super::instance::pinned_windows()) {
                 super::instance::close(hwnd);
             }
@@ -189,7 +189,7 @@ impl FrontEnd for Console<'_> {
     fn progress(&mut self, step: Progress) {
         let out = self.0;
         match step {
-            Progress::Folder(dir) => out.line(&format!("qlite {} in {}", update::CURRENT, dir.display())),
+            Progress::Folder(dir) => out.line(&format!("qlite {} in {}", self.1.map_or_else(|| "?".to_string(), |v| v.to_string()), dir.display())),
             Progress::AskingLatest => out.line("Asking GitHub for the latest release..."),
             Progress::Latest(v) => out.line(&format!("The latest release is qlite {v}.")),
             Progress::CheckingZip(zip) => out.line(&format!("Checking {} against its SHA256SUMS.txt...", zip.display())),
@@ -243,7 +243,7 @@ fn target(out: &dyn Say, args: &AdminUpdate) -> Option<std::path::PathBuf> {
     }
     out.line(&format!("Making the test copy in {} from {}...", test.display(), main.display()));
     if let Err(e) = make_test_copy(&main, &test) {
-        out.line(&format!("Couldn't make the test copy: {e}. {}", run_as_admin(out)));
+        out.line(&format!("Couldn't make the test copy: {e}. {}", as_admin(out.place())));
         return None;
     }
     Some(exe)
@@ -318,11 +318,14 @@ fn product_version(words: &[u16]) -> Option<String> {
 
 /// The run, and what it ended in on the console. Returns the outcome and the log's source.
 fn steps(out: &dyn Say, args: &AdminUpdate, exe: &std::path::Path, installed: Option<update::Version>) -> (Outcome, String) {
-    let mut console = Console(out);
+    let mut console = Console(out, installed);
+    let dir = run::copy_dir(exe).map_or_else(String::new, |d| d.display().to_string());
+    let words = Run { place: out.place(), test: args.test, rollback: args.rollback, dir: &dir, installed };
+    let say = |outcome: &Outcome| words.lines(outcome).iter().for_each(|line| out.line(line));
     if args.rollback {
         let source = run::copy_dir(exe).map_or_else(|| "?".to_string(), |d| d.display().to_string());
         let outcome = run::rollback(exe, &mut console);
-        say_rollback(out, &outcome);
+        say(&outcome);
         return (outcome, source);
     }
     let channel = if args.test {
@@ -337,69 +340,8 @@ fn steps(out: &dyn Say, args: &AdminUpdate, exe: &std::path::Path, installed: Op
         None => Box::new(super::update::GitHub { known: None, channel }),
     };
     let outcome = run::install_over(exe, installed, source.as_mut(), &mut console);
-    say_install(out, &outcome, run::copy_dir(exe));
+    say(&outcome);
     (outcome, source.name())
-}
-
-fn say_install(out: &dyn Say, outcome: &Outcome, dir: Option<&std::path::Path>) {
-    let dir = dir.map_or_else(String::new, |d| d.display().to_string());
-    match outcome {
-        Outcome::NotQliteCopy => out.line("Can't find qlite.exe's folder, or this copy isn't named qlite.exe, so it can't be updated."),
-        Outcome::NoRelease { why, .. } | Outcome::Failed { why, .. } => out.line(&format!("Not installed: {why}")),
-        Outcome::UpToDate(v) => out.line(&format!("qlite {v} is already installed: nothing to do.")),
-        Outcome::Older(v) => {
-            out.line(&format!("Not installed: the latest release on GitHub, qlite {v}, is older than the {} installed here.", update::CURRENT));
-            out.line(if out.window() {
-                "To go back on purpose, use Roll back or Install from zip with that release."
-            } else {
-                "To go back on purpose, use --admin-update --rollback or --admin-update <zip of that release>."
-            });
-        }
-        Outcome::NotWritable { .. } => out.line(&format!("Can't write to {dir}. {}", run_as_admin(out))),
-        Outcome::Installed { to, left_alone } => {
-            out.line(&format!("Done. qlite {to} is in {dir}."));
-            for note in left_alone {
-                out.line(&format!("Note: {note}."));
-            }
-            out.line(if out.window() {
-                "The previous version is kept as qlite.exe.old and pdfium.dll.old; Roll back goes back to it."
-            } else {
-                "The previous version is kept as qlite.exe.old and pdfium.dll.old; --admin-update --rollback goes back to it."
-            });
-            out.line("Running copies move over by themselves once their previews are closed.");
-        }
-        Outcome::NoPrevious(_) | Outcome::RolledBack => {}
-    }
-}
-
-fn say_rollback(out: &dyn Say, outcome: &Outcome) {
-    match outcome {
-        Outcome::NotQliteCopy => out.line("Can't find qlite.exe's folder, or this copy isn't named qlite.exe, so it can't be rolled back."),
-        Outcome::RolledBack => {
-            out.line("Done. qlite.exe and pdfium.dll are the previous version again.");
-            out.line(if out.window() {
-                "What you rolled back from is kept as .old; Roll back again returns to it."
-            } else {
-                "What you rolled back from is kept as .old; --admin-update --rollback again returns to it."
-            });
-            out.line("Running copies move over by themselves once their previews are closed.");
-        }
-        Outcome::NoPrevious(why) => out.line(&format!("Nothing to roll back to: {why}.")),
-        Outcome::NotWritable { .. } => {
-            let dir = this_copy().map_or_else(String::new, |d| d.display().to_string());
-            out.line(&format!("Can't write to {dir}. {}", run_as_admin(out)));
-        }
-        Outcome::Failed { why, .. } => out.line(&format!("Not rolled back: {why}")),
-        _ => {}
-    }
-}
-
-fn run_as_admin(out: &dyn Say) -> &'static str {
-    if out.window() {
-        "Close this window and open it again with Run as administrator."
-    } else {
-        "Run this from an administrator command prompt."
-    }
 }
 
 /// This exe's folder, if the exe is a `qlite.exe` (the only name the swap replaces).

@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod admin_words;
+pub mod offer;
 pub mod run;
 
 /// Where `releases/latest` redirects to the newest published release.

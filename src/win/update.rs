@@ -19,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use qlite::update::offer::{Copy, Rights};
 use qlite::update::run::{self, FrontEnd, Progress, ReleaseSource};
 use qlite::update::{self, Channel, Files, Version};
 use windows::{
@@ -75,9 +76,17 @@ pub enum Outcome {
     Failed(String),
 }
 
-/// Whether this is a Microsoft Store (MSIX) copy, which the Store updates.
-pub fn packaged() -> bool {
-    super::package::packaged()
+/// The facts that decide who updates this copy (`qlite::update::offer`). Two token queries and
+/// one read of the folder's permissions; no file is made.
+pub fn this_copy(checks_off: bool) -> Copy {
+    let rights = match () {
+        () if super::trust::elevated() => Rights::Elevated,
+        () if super::trust::can_elevate() => Rights::CanElevate,
+        () => Rights::Everyday,
+    };
+    let store = super::package::packaged();
+    let shared = !store && std::env::current_exe().ok().and_then(|exe| run::copy_dir(&exe).and_then(super::trust::shared_folder)) == Some(true);
+    Copy { store, shared, rights, checks_off }
 }
 
 /// Opens `url` in the user's browser.

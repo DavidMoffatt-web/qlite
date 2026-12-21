@@ -49,8 +49,8 @@ Previews and the tray never go online.
 
 If there is a newer release, the About tab offers **Update now**. It downloads the release zip and
 its `SHA256SUMS.txt`, refuses the zip unless the checksum matches, and replaces only `qlite.exe`,
-`pdfium.dll` and the two text files. It needs a folder you can write to; otherwise the About tab
-links the release page.
+`pdfium.dll` and the two text files. It needs a folder you can write to; on a shared copy,
+the About tab says your administrator updates it instead.
 
 To switch the check off, untick **Check for updates when Settings opens** on the About tab, or set:
 

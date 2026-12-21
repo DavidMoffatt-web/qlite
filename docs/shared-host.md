@@ -49,8 +49,9 @@ Windows** item, and the box in the settings window, show ticked and greyed with 
 so users don't add an entry of their own. A user who already had one can still untick it. Two entries
 would do no harm (the second qlite sees the first and exits), but one is enough.
 
-On a copy users can't write to, **Update now** in the settings window can't update qlite, so you'll
-usually want the update check off for everyone (next step). You update it yourself (step 5).
+On a copy users can't write to, the settings window doesn't offer them **Update now**: the About tab
+says their administrator updates it. You'll usually want the update check off for everyone as well
+(next step). You update it yourself (step 5).
 
 ## 4. Settings for everyone
 

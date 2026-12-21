@@ -26,6 +26,7 @@ use qlite::handover::RELOAD_SETTINGS;
 use qlite::helper::{startup_command, Modifiers, ISSUES_URL};
 use qlite::hotkey::Hotkey;
 use qlite::settings::{AdminFile, Settings, PAGE_WHEELS, SWITCHES};
+use qlite::update::offer::{self, Offer, Updater};
 use qlite::update::{self as upd, Channel, Version};
 use windows::{
     core::{w, PCWSTR},
@@ -152,7 +153,6 @@ fn opt_in_apps() -> impl Iterator<Item = FileManager> {
 
 const ADMIN_NOTE: &str = "Some settings are set by your administrator.";
 const ALL_ADMIN_NOTE: &str = "These settings are set by your administrator.";
-const MANAGED: &str = "Updates are managed by your administrator.";
 
 const KEY_HINT: &str = "Click the box, then press a key such as Ctrl+Space or F3.";
 const KEY_LISTENING: &str = "Press the key or combination you want (Tab leaves the box).";
@@ -228,18 +228,13 @@ struct About {
     /// The newest published version, once a check has found it.
     latest: Option<Version>,
     busy: Busy,
-    /// A Microsoft Store copy: the Store updates it.
-    packaged: bool,
+    /// Who updates this copy, and whether it checks at all.
+    offer: Offer,
     /// Update now found qlite's folder or name not one it can replace.
     cant_update: bool,
     /// The version this window's qlite was just updated from, until the open-time check
     /// has reported.
     updated_from: Option<Version>,
-    /// The administrator turned update checks off: nothing here goes online.
-    managed: bool,
-    /// A shared copy (its folder isn't the user's to change) and a user who is an
-    /// administrator: "Update for everyone" opens the elevated update window.
-    for_everyone: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -294,11 +289,12 @@ pub fn run(updated_from: Option<&str>) {
         let path = qlite::settings::default_path();
         let loaded = super::load_settings();
         let (saved, locked) = (loaded.settings, loaded.locked);
-        let managed = locked.contains(&("updates", "check")) && !saved.update_check;
+        let checks_off = locked.contains(&("updates", "check")) && !saved.update_check;
         let startup_saved = tray::startup_on();
         let everyone_starts = !startup_saved && tray::machine_startup().is_some();
         let check_on_open = saved.update_check;
-        let for_everyone = everyone_offer();
+        // Asked once, as the window opens.
+        let offer = update::this_copy(checks_off).offer();
 
         let Some((main, dpi)) = open_main(hinst, CLASS, w!("qlite settings"), saved.theme) else { return };
 
@@ -319,7 +315,7 @@ pub fn run(updated_from: Option<&str>) {
             font: HFONT::default(),
             dpi,
             loading: true,
-            about: About { latest: None, busy: Busy::Idle, packaged: update::packaged(), cant_update: false, updated_from: None, managed, for_everyone },
+            about: About { latest: None, busy: Busy::Idle, offer, cant_update: false, updated_from: None },
             locked_ids: lock_ids(&locked),
             locked,
         };
@@ -666,9 +662,8 @@ unsafe fn build(hinst: HINSTANCE) {
         }
         // An administrator on a shared copy: in Update now's place (Check now's too, when checks
         // are off), since a user's own update can't change a shared folder.
-        let (managed, everyone) = with(|s| (s.about.managed, s.about.for_everyone)).unwrap_or_default();
-        if everyone {
-            let x = if managed { 22 } else { 142 };
+        if let Some(offer) = with(|s| s.about.offer).filter(|o| o.updater == Updater::ThisAdministrator) {
+            let x = if offer.checks { 142 } else { 22 };
             let b = button(about, ID_FOREVERYONE, "Administer for everyone...", (x, 118, 190, 28));
             // The UAC shield on the button (BCM_SETSHIELD): it asks for administrator rights.
             SendMessageW(b, 0x160C, WPARAM(0), LPARAM(1));
@@ -1213,7 +1208,7 @@ fn command(hwnd: HWND, id: i32, code: u32) {
         // A new channel asks again at once, so the line says what that channel offers.
         ID_CHANNEL if code == CBN_SELCHANGE => {
             changed();
-            if !with(|s| s.loading || s.about.busy != Busy::Idle || s.about.packaged || s.admin.is_some()).unwrap_or(true) {
+            if !with(|s| s.loading || s.about.busy != Busy::Idle || s.admin.is_some()).unwrap_or(true) {
                 about_check();
             }
         }
@@ -1340,24 +1335,23 @@ fn about_refresh() {
     if is_admin() {
         return;
     }
-    let Some((latest, busy, packaged, cant, managed)) = with(|s| (s.about.latest, s.about.busy, s.about.packaged, s.about.cant_update, s.about.managed)) else { return };
-    let everyone = with(|s| s.about.for_everyone).unwrap_or(false);
-    if managed {
-        for id in [ID_CHECKNOW, ID_UPDATENOW, ID_UPDNOTE, ID_UPDCHECK, ID_CHANNEL, ID_CHANNELLABEL] {
-            show(id, false);
-        }
-        return;
-    }
-    // A user's own update can't change a shared copy: the administrator's button stands in.
-    let available = latest.is_some_and(upd::is_newer) && !cant && !everyone;
-    let idle = busy == Busy::Idle;
+    let Some((latest, busy, offer, cant)) = with(|s| (s.about.latest, s.about.busy, s.about.offer, s.about.cant_update)) else { return };
     for id in [ID_CHECKNOW, ID_UPDCHECK, ID_CHANNEL, ID_CHANNELLABEL] {
-        show(id, !packaged);
+        show(id, offer.checks);
     }
-    show(ID_UPDATENOW, !packaged && available);
-    show(ID_UPDNOTE, !packaged && available);
+    let update_now = offer.update_now(latest.is_some_and(upd::is_newer), cant);
+    // In Update now's place for a user who can't update a shared copy.
+    let ask = offer.checks && offer.updater == Updater::AnAdministrator;
+    show(ID_UPDATENOW, update_now);
+    show(ID_UPDNOTE, update_now || ask);
+    let idle = busy == Busy::Idle;
     let pending = unapplied();
-    set_text(item(ID_UPDNOTE), if pending { "Apply or cancel your changes first." } else { "Open previews will close." });
+    let note = match () {
+        () if ask => offer::ASK,
+        () if pending => "Apply or cancel your changes first.",
+        () => "Open previews will close.",
+    };
+    set_text(item(ID_UPDNOTE), note);
     enable(ID_CHECKNOW, idle);
     enable(ID_UPDATENOW, idle && !pending);
     enable(ID_UPDCHECK, busy != Busy::Updating);
@@ -1372,12 +1366,15 @@ fn shown_channel() -> Channel {
 
 /// Sets the About tab up when the window opens, checking at once if the setting says to.
 fn about_start(check_on_open: bool, updated_from: Option<Version>) {
-    if managed() {
-        about_status(MANAGED, false);
-        set_text(item(ID_NETNOTE), "Your administrator has turned update checks off, so qlite doesn't use the network.");
-        about_refresh();
-    } else if with(|s| s.about.packaged).unwrap_or(false) {
-        about_status("Updates come from the Microsoft Store.", false);
+    let Some(offer) = with(|s| s.about.offer) else { return };
+    if let Some(line) = offer.standing() {
+        about_status(line, false);
+        let network = if offer.updater == Updater::Store {
+            "This copy never uses the network. The Microsoft Store updates it."
+        } else {
+            "Your administrator has turned update checks off, so qlite doesn't use the network."
+        };
+        set_text(item(ID_NETNOTE), network);
         about_refresh();
     } else if check_on_open {
         with(|s| s.about.updated_from = updated_from);
@@ -1391,24 +1388,13 @@ fn about_start(check_on_open: bool, updated_from: Option<Version>) {
     }
 }
 
-/// Whether to offer "Update for everyone": not a Store copy, a user who is an administrator
-/// (rights held back until a UAC prompt), and a copy in a folder that user can't change
-/// without elevation. Asked once as the window opens; no file is made.
-fn everyone_offer() -> bool {
-    if update::packaged() || !super::trust::can_elevate() {
-        return false;
-    }
-    let shared = std::env::current_exe().ok().and_then(|exe| upd::run::copy_dir(&exe).and_then(super::trust::shared_folder));
-    shared == Some(true)
-}
-
-/// Whether the administrator's file turned update checks off.
-fn managed() -> bool {
-    with(|s| s.about.managed).unwrap_or(false)
+/// Whether this copy checks for updates.
+fn checks() -> bool {
+    with(|s| s.about.offer.checks).unwrap_or(false)
 }
 
 fn about_check() {
-    if managed() {
+    if !checks() {
         return;
     }
     let Some(main) = with(|s| {
@@ -1437,7 +1423,7 @@ fn about_checked(result: Result<Version, String>) {
 }
 
 fn about_update() {
-    if managed() {
+    if !checks() {
         return;
     }
     let Some((main, latest)) = with(|s| (s.main, s.about.latest)) else { return };
@@ -1628,7 +1614,7 @@ pub fn run_admin() {
             font: HFONT::default(),
             dpi,
             loading: true,
-            about: About { latest: None, busy: Busy::Idle, packaged: false, cant_update: false, updated_from: None, managed: false, for_everyone: false },
+            about: About { latest: None, busy: Busy::Idle, offer: Offer { updater: Updater::User, checks: false }, cant_update: false, updated_from: None },
             locked_ids: Vec::new(),
             locked: Vec::new(),
             admin: Some(Admin { before, key_free: false, lock_shown: [false; 5], lock_now: [false; 5], page: 0 }),
