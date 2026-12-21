@@ -41,6 +41,10 @@ pub enum Press {
     SaveView(&'static str, ViewMode),
     /// Open the file again with every part (see [`ShownFile::show_all`](crate::shown::ShownFile::show_all)).
     ShowAll,
+    /// A file inside the shown one was opened, or left again: repaint, with that document's
+    /// saved view (see [`ShownFile::apply_view_settings`](crate::shown::ShownFile::apply_view_settings))
+    /// and its name as the title.
+    NewFront,
 }
 
 impl Press {
@@ -101,6 +105,9 @@ pub struct Preview {
     tabs: TabStrip,
     painted: bool,
     swapped: bool,
+    /// Another document came to the front since the last paint (a file opened from an archive,
+    /// or Back): its thumbnails wait like a new file's.
+    new_front: bool,
     /// The Preview selection (text or cells), see [`select`](crate::documents::select).
     selection: Selection,
     /// Pin, Open, the shield, Fill / Fit, "Show all" and the thumbnail strip. With the window's
@@ -140,6 +147,7 @@ impl Preview {
             tabs: TabStrip::default(),
             painted: false,
             swapped: false,
+            new_front: false,
             selection: Selection::None,
             buttons: Buttons::default(),
             thumbnails: false,
@@ -421,14 +429,28 @@ impl Preview {
                 true
             }
             Some(_) => false,
-            None => match self.doc.click_with(&self.vp, measure, x, y, ctrl, shift) {
-                Some(vp) => {
-                    self.vp = vp;
-                    true
+            None => {
+                let before = self.doc.inside_path();
+                let to = self.doc.click_with(&self.vp, measure, x, y, ctrl, shift);
+                if self.doc.inside_path() != before {
+                    self.front_moved();
                 }
-                None => false,
-            },
+                self.vp = to.unwrap_or(self.vp);
+                to.is_some()
+            }
         }
+    }
+
+    /// The click opened a file from an archive, or went back: nothing of the document that
+    /// was in front is left.
+    fn front_moved(&mut self) {
+        self.buttons.strip.clear();
+        self.buttons.forget_question();
+        self.selection.clear();
+        self.text_lines = None;
+        // The second click of a quick double-click on Back isn't one on the listing's row there.
+        self.pressed_player = false;
+        self.new_front = true;
     }
 
     /// A left press at client point (`x`, `y`), and what it asks of the window. A button answers
@@ -448,14 +470,16 @@ impl Preview {
         if let Some(hit) = button {
             return if click == Click::Double && !hit.takes_second_click() { Press::Nothing } else { self.press_button(hit) };
         }
-        Press::repaint_if(match click {
+        let repaint = match click {
             Click::Plain => self.press_content(x, y, false, measure),
             Click::Shift => self.press_content(x, y, true, measure),
             Click::Ctrl => self.ctrl_press_content(x, y, measure),
             // Play, pause and the speaker answer every click, however quick.
             Click::Double if self.pressed_player => self.click_with(x, y, false, false, measure),
             Click::Double => self.selection.double_click(self.doc.as_mut(), &self.vp, x, y, measure),
-        })
+        };
+        // Still set from a press before it if nothing was painted between: said twice is harmless.
+        if repaint && self.new_front { Press::NewFront } else { Press::repaint_if(repaint) }
     }
 
     fn press_button(&mut self, hit: Hit) -> Press {
@@ -467,7 +491,17 @@ impl Preview {
             Hit::View(None) => self.toggle_view(),
             Hit::Strip(page) => Press::repaint_if(page.is_some_and(|p| self.go_to_page(p))),
             Hit::ShowAll(hit) => match self.doc.show_all() {
-                Some(cost) if self.buttons.press_show_all(hit, cost) => Press::ShowAll,
+                Some(cost) if self.buttons.press_show_all(hit, cost) => {
+                    // A file open from an archive opens again in its place; any other is the
+                    // window's to open.
+                    if self.doc.show_all_here() {
+                        self.selection.clear();
+                        self.text_lines = None;
+                        Press::Repaint
+                    } else {
+                        Press::ShowAll
+                    }
+                }
                 _ => Press::Repaint,
             },
         }
@@ -700,7 +734,7 @@ impl Preview {
         self.buttons.draw_over_content(&mut frame, &self.vp, view, self.doc.show_all(), bottom, measure);
         // Thumbnails are left blank in a first paint (of the window or of a new file), so the
         // page shows as soon as it would without them.
-        let first = !self.painted || self.swapped;
+        let first = !self.painted || self.swapped || self.new_front;
         if first || self.shown_at.is_none() {
             self.shown_at = Some(std::time::Instant::now());
         }
@@ -749,6 +783,7 @@ impl Preview {
         };
         self.painted = true;
         self.swapped = false;
+        self.new_front = false;
         (frame, kind)
     }
 }

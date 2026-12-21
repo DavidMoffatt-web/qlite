@@ -152,6 +152,14 @@ impl Document for ProgramDocument {
         "program"
     }
 
+    fn front(&self) -> Option<&dyn Document> {
+        Some(self.inner.as_ref())
+    }
+
+    fn front_mut(&mut self) -> Option<&mut dyn Document> {
+        Some(self.inner.as_mut())
+    }
+
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
         let mut changed = false;
         if let Some(t) = answered(&mut self.pending) {
@@ -194,7 +202,7 @@ impl Document for ProgramDocument {
         frame
     }
 
-    fn click(&mut self, vp: &Viewport, _m: &dyn Measure, x: i32, y: i32) -> Option<Viewport> {
+    fn click_with(&mut self, vp: &Viewport, _m: &dyn Measure, x: i32, y: i32, _ctrl: bool, _shift: bool) -> Option<Viewport> {
         let link = self.links.iter().find(|(r, _)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom())?.1;
         match (link, &self.program.hash) {
             (Link::Copy, Hash::Done { hex, .. }) => {
@@ -213,18 +221,6 @@ impl Document for ProgramDocument {
             _ => return None,
         }
         Some(vp.clone())
-    }
-
-    fn busy(&self) -> bool {
-        self.inner.busy()
-    }
-
-    fn capped(&self) -> bool {
-        self.inner.capped()
-    }
-
-    fn show_all(&self) -> Option<crate::documents::show_all::AllCost> {
-        self.inner.show_all()
     }
 }
 

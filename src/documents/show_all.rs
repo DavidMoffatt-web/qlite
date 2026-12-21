@@ -10,7 +10,7 @@
 //!
 //! The button is drawn into the frame like the Pin button: no child window, nothing to load.
 
-use super::{Align, Color, Document, Frame, Measure, Rect, Selectable, TextStyle, Viewport};
+use super::{Align, Color, Document, Frame, Measure, Rect, TextStyle, Viewport};
 
 /// "Show all" asks first when it may use more than this.
 pub const ASK_OVER: u64 = 200 << 20;
@@ -97,12 +97,16 @@ impl Document for Offering {
         self.doc.kind()
     }
 
-    fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
-        self.doc.view(vp, m)
+    fn front(&self) -> Option<&dyn Document> {
+        Some(self.doc.as_ref())
     }
 
-    fn selectable(&mut self) -> Selectable<'_> {
-        self.doc.selectable()
+    fn front_mut(&mut self) -> Option<&mut dyn Document> {
+        Some(self.doc.as_mut())
+    }
+
+    fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
+        self.doc.view(vp, m)
     }
 
     fn show_all(&self) -> Option<AllCost> {

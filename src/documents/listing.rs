@@ -46,7 +46,7 @@ use super::{
     file_card::{self, date_text, size_text},
     platform::Host,
     locale::CivilTime,
-    theme, Align, Color, Document, Frame, Measure, OpenContext, Rect, Selectable, Size, Steps, TextStyle, Viewport,
+    theme, Align, Color, Document, Frame, Measure, OpenContext, Rect, Size, Steps, TextStyle, Viewport,
 };
 use crate::handover::CopyOutcome;
 use crate::host_frame::mix;
@@ -481,7 +481,7 @@ struct Listing {
     /// The file being previewed in the listing's place.
     inside: Option<Inside>,
     /// This preview's folder for copied-out files.
-    temp: Option<PathBuf>,
+    temp: Option<OwnFolder>,
     /// Files copied out so far, for their names.
     copies: usize,
     /// Rows picked with Ctrl or Shift+click for "Copy to...", by [`Row::key`] (row numbers
@@ -576,27 +576,83 @@ pub const COPY_CAP: u64 = 4 << 30;
 impl Drop for Listing {
     fn drop(&mut self) {
         self.shared.stop.store(true, Relaxed);
-        self.close_inside();
-        // A copy still under way removes its staging folder (and then this one) when done.
+        // The open file and its copy go before the folder they are in.
+        self.inside = None;
+        // A copy still under way removes its staging folder (and then this listing's) when done.
         if let Some(job) = &self.copy {
             job.gone.store(true, Relaxed);
-        }
-        // Only its own folder, and only once empty: never a recursive delete.
-        if let Some(t) = &self.temp {
-            let _ = std::fs::remove_dir(t);
         }
     }
 }
 
 /// A file from the archive, previewed in the listing's place.
 struct Inside {
+    /// Let go before `copy`, which it may have mapped.
     doc: Box<dyn Document>,
-    /// The copy it was opened from, deleted when it closes.
-    file: PathBuf,
-    /// Where the listing was scrolled, to go back to.
-    back: Viewport,
+    copy: Option<TempCopy>,
+    /// Which file of the archive it is.
+    at: Place,
     /// The Back button, as last drawn.
     button: Rect,
+}
+
+/// A file open from an archive's listing, enough to open it again.
+struct Place {
+    /// Its path inside the archive, and its name.
+    path: String,
+    name: String,
+    /// Where the listing was scrolled, to go back to.
+    back: Viewport,
+    /// "Show all" was chosen on it.
+    all: bool,
+}
+
+/// The copy a file was opened from, in a folder of its own: both are deleted when it closes.
+struct TempCopy(PathBuf);
+
+impl Drop for TempCopy {
+    fn drop(&mut self) {
+        if std::fs::remove_file(&self.0).is_ok() {
+            if let Some(folder) = self.0.parent() {
+                let _ = std::fs::remove_dir(folder);
+            }
+        }
+    }
+}
+
+/// A listing's own folder for copied-out files, removed with it: only once empty, never a
+/// recursive delete.
+struct OwnFolder(PathBuf);
+
+impl Drop for OwnFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+/// What was open from inside a file, kept while the file is opened again
+/// ([`Document::take_inside`], [`Document::put_inside`]).
+pub struct Kept(Keep);
+
+enum Keep {
+    /// The open document itself: the archive hasn't changed (its window was just pinned), so a
+    /// video plays on and nothing is copied out twice.
+    Open { inside: Inside, temp: Option<OwnFolder>, copies: usize },
+    /// Only which file it was (and which file inside that): it is read again.
+    Again { at: Place, inner: Option<Box<Kept>> },
+}
+
+impl Kept {
+    /// Lets the document and its copy go: the file is to be read again (it changed, or F5).
+    pub fn again(self) -> Kept {
+        match self.0 {
+            Keep::Open { mut inside, .. } => {
+                let inner = inside.doc.take_inside().map(|k| Box::new(k.again()));
+                Kept(Keep::Again { at: inside.at, inner })
+            }
+            Keep::Again { .. } => self,
+        }
+    }
 }
 
 impl Listing {
@@ -636,19 +692,6 @@ impl Listing {
         }
     }
 
-    /// Closes the file being previewed, if any, and deletes its copy.
-    fn close_inside(&mut self) {
-        if let Some(inside) = self.inside.take() {
-            // The document (and any map of the file) goes first, then the file it was opened from.
-            drop(inside.doc);
-            if std::fs::remove_file(&inside.file).is_ok() {
-                if let Some(folder) = inside.file.parent() {
-                    let _ = std::fs::remove_dir(folder);
-                }
-            }
-        }
-    }
-
     /// The row shown at window height `y`, if any.
     fn row_at(&self, vp: &Viewport, m: &dyn Measure, y: i32) -> Option<usize> {
         let Layout { row_h, top, .. } = self.layout(vp, m);
@@ -666,8 +709,10 @@ impl Listing {
 
     /// A folder of this preview's own in the temporary folder, made on first use.
     fn temp_dir(&mut self) -> Result<PathBuf, String> {
-        if let Some(t) = &self.temp {
-            return Ok(t.clone());
+        // A copy of an earlier listing's, still under way when that was let go, may have
+        // removed the folder since.
+        if let Some(t) = self.temp.as_ref().filter(|t| t.0.is_dir()) {
+            return Ok(t.0.clone());
         }
         static N: AtomicUsize = AtomicUsize::new(0);
         let mut err = None;
@@ -675,7 +720,7 @@ impl Listing {
             let dir = std::env::temp_dir().join(format!("qlite-archive-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
             match std::fs::create_dir(&dir) {
                 Ok(()) => {
-                    self.temp = Some(dir.clone());
+                    self.temp = Some(OwnFolder(dir.clone()));
                     return Ok(dir);
                 }
                 Err(e) => err = Some(e),
@@ -684,23 +729,22 @@ impl Listing {
         Err(format!("Couldn't copy the file out: {}", err.map(|e| e.to_string()).unwrap_or_default()))
     }
 
-    /// Copies file row `at` out and opens it in the listing's place. A file that can't be
+    /// Copies the file at `at` out and opens it in the listing's place. A file that can't be
     /// copied opens as its File card, saying why.
-    fn open_inside(&mut self, at: usize, vp: &Viewport) {
-        let row = &self.rows[at];
-        let (name, path) = (row.name.clone(), row.path.clone());
+    fn open_inside(&mut self, at: Place) {
+        let Place { path, name, .. } = &at;
         self.copies += 1;
         let result = self.temp_dir().and_then(|dir| {
             // Each copy in a folder of its own, under (a safe form of) its own name, so a File
             // card or a window title shows the name it has in the archive.
             let folder = dir.join(self.copies.to_string());
             std::fs::create_dir(&folder).map_err(|e| format!("Couldn't copy the file out: {e}"))?;
-            let file = folder.join(safe_name(&name));
+            let file = folder.join(safe_name(name));
             // create_new: never write over (or later delete) a file this preview did not make.
             let f = File::options().write(true).create_new(true).open(&file).map_err(|e| format!("Couldn't copy the file out: {e}"))?;
             let mut w = BufWriter::new(f);
             let extract = self.extract.as_ref().ok_or("This archive's files can't be opened")?;
-            let copied = extract_one(extract, &path, &mut w).and_then(|()| w.flush().map_err(|e| format!("Couldn't copy the file out: {e}")));
+            let copied = extract_one(extract, path, &mut w).and_then(|()| w.flush().map_err(|e| format!("Couldn't copy the file out: {e}")));
             drop(w);
             match copied {
                 Ok(()) => Ok(file),
@@ -711,16 +755,47 @@ impl Listing {
                 }
             }
         });
-        let ctx = self.ctx.as_ref().expect("a context wherever files can be copied out");
-        let (doc, file) = match result {
-            Ok(file) => (super::open(&file, ctx), file),
-            Err(reason) => (file_card::not_on_disk(Path::new(&name), &reason), PathBuf::new()),
+        let (doc, copy) = match result {
+            Ok(file) => (self.open_copy(&file, at.all), Some(TempCopy(file))),
+            Err(reason) => (file_card::not_on_disk(Path::new(name), &reason), None),
         };
-        self.inside = Some(Inside { doc, file, back: *vp, button: Rect::new(0, 0, 0, 0) });
+        self.inside = Some(Inside { doc, copy, at, button: Rect::new(0, 0, 0, 0) });
+    }
+
+    /// Opens a copied-out file, every part of it with `all`.
+    fn open_copy(&self, file: &Path, all: bool) -> Box<dyn Document> {
+        let ctx = self.ctx.as_ref().expect("a context wherever files can be copied out");
+        super::open(file, &OpenContext { show_all: all, ..ctx.clone() })
     }
 }
 
 impl Listing {
+    /// A click on a folder's row opens or closes it; on a file's, previews it in the
+    /// listing's place, where the Back button returns to the listing as it was.
+    fn plain_click(&mut self, vp: &Viewport, m: &dyn Measure, x: i32, y: i32) -> Option<Viewport> {
+        if self.bar.is_some_and(|(_, _, bar)| inside(bar, x, y)) {
+            return None;
+        }
+        if self.show_all.is_some_and(|r| inside(r, x, y)) {
+            self.read_all();
+            return Some(*vp);
+        }
+        let at = self.row_at(vp, m, y)?;
+        let row = &self.rows[at];
+        if !row.is_dir {
+            if !self.opens_files() {
+                return None;
+            }
+            let at = Place { path: row.path.clone(), name: row.name.clone(), back: *vp, all: false };
+            self.open_inside(at);
+            return Some(vp.scrolled(0, 0));
+        }
+        let open = !self.opens[at];
+        self.toggled.insert(row.path.clone(), open);
+        self.shown();
+        Some(*vp)
+    }
+
     /// Ctrl+click (`range` false) adds or removes row `at`; Shift+click picks the rows shown
     /// from the last one clicked to `at`.
     fn pick(&mut self, at: usize, range: bool) {
@@ -1073,7 +1148,7 @@ impl Listing {
 
     /// "Show all": reads the source again from the start, on a thread, up to [`ALL_CAP`]
     /// entries, and counts the rest. The rows shown stay until it has read past them.
-    fn show_all(&mut self) {
+    fn read_all(&mut self) {
         let Some(again) = self.again.clone() else { return };
         self.shared.stop.store(true, Relaxed);
         let shared = Arc::new(Shared::default());
@@ -1211,6 +1286,74 @@ impl Document for Listing {
             Some(i) => i.doc.kind(),
             None => self.kind,
         }
+    }
+
+    fn front(&self) -> Option<&dyn Document> {
+        self.inside.as_ref().map(|i| i.doc.as_ref() as &dyn Document)
+    }
+
+    fn front_mut(&mut self) -> Option<&mut dyn Document> {
+        self.inside.as_mut().map(|i| i.doc.as_mut() as &mut dyn Document)
+    }
+
+    /// Opens the file on show again, all of it. With an archive open in this one, that one's
+    /// file is the one on show, so it is asked first.
+    fn show_all_here(&mut self) -> bool {
+        let Some(mut inside) = self.inside.take() else { return false };
+        if !inside.doc.show_all_here() {
+            if let Some(copy) = &inside.copy {
+                let tab = super::active_tab(inside.doc.as_ref());
+                inside.at.all = true;
+                // Dropped first: never two copies of the document at once.
+                inside.doc = file_card::open(&copy.0, Some("Reloading"));
+                inside.doc = self.open_copy(&copy.0, true);
+                if let Some((name, index)) = tab {
+                    super::restore_tab(inside.doc.as_mut(), &name, index);
+                }
+            }
+        }
+        self.inside = Some(inside);
+        true
+    }
+
+    fn inside_path(&self) -> Vec<String> {
+        let Some(inside) = &self.inside else { return Vec::new() };
+        let mut path = vec![inside.at.path.clone()];
+        path.extend(inside.doc.inside_path());
+        path
+    }
+
+    fn take_inside(&mut self) -> Option<Kept> {
+        let inside = self.inside.take()?;
+        Some(Kept(Keep::Open { inside, temp: self.temp.take(), copies: self.copies }))
+    }
+
+    fn put_inside(&mut self, kept: Kept) {
+        if self.extract.is_none() {
+            return;
+        }
+        match kept.0 {
+            Keep::Open { inside, temp, copies } => {
+                self.temp = temp;
+                self.copies = copies;
+                self.inside = Some(inside);
+            }
+            Keep::Again { at, inner } => {
+                self.open_inside(at);
+                if let (Some(inside), Some(inner)) = (&mut self.inside, inner) {
+                    inside.doc.put_inside(*inner);
+                }
+            }
+        }
+    }
+
+    /// The next file opened from the archive plays as loud too.
+    fn take_volume(&mut self) -> Option<u8> {
+        let volume = self.inside.as_mut()?.doc.take_volume()?;
+        if let Some(ctx) = &mut self.ctx {
+            ctx.volume = volume;
+        }
+        Some(volume)
     }
 
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
@@ -1360,45 +1503,20 @@ impl Document for Listing {
         f
     }
 
-    /// A click on a folder's row opens or closes it; on a file's, previews it in the
-    /// listing's place, where the Back button returns to the listing as it was.
-    fn click(&mut self, vp: &Viewport, m: &dyn Measure, x: i32, y: i32) -> Option<Viewport> {
-        if let Some(inside) = &mut self.inside {
-            let b = inside.button;
-            if x >= b.x && x < b.right() && y >= b.y && y < b.bottom() {
-                let back = inside.back;
-                self.close_inside();
-                return Some(back);
-            }
-            return inside.doc.click(vp, m, x, y);
-        }
-        if self.bar.is_some_and(|(_, _, bar)| inside(bar, x, y)) {
-            return None;
-        }
-        if self.show_all.is_some_and(|r| inside(r, x, y)) {
-            self.show_all();
-            return Some(*vp);
-        }
-        let at = self.row_at(vp, m, y)?;
-        let row = &self.rows[at];
-        if !row.is_dir {
-            if !self.opens_files() {
-                return None;
-            }
-            self.open_inside(at, vp);
-            return Some(vp.scrolled(0, 0));
-        }
-        let open = !self.opens[at];
-        self.toggled.insert(row.path.clone(), open);
-        self.shown();
-        Some(*vp)
-    }
-
     /// Ctrl+click picks a row (or drops it), Shift+click picks a run of rows; the bar at the
     /// bottom then offers "Copy to...".
     fn click_with(&mut self, vp: &Viewport, m: &dyn Measure, x: i32, y: i32, ctrl: bool, shift: bool) -> Option<Viewport> {
-        if self.inside.is_some() || !self.opens_files() {
-            return self.click(vp, m, x, y);
+        if let Some(i) = &mut self.inside {
+            if inside(i.button, x, y) {
+                let back = i.at.back;
+                // Its document (and any map of the copy) goes first, then the copy.
+                self.inside = None;
+                return Some(back);
+            }
+            return i.doc.click_with(vp, m, x, y, ctrl, shift);
+        }
+        if !self.opens_files() {
+            return self.plain_click(vp, m, x, y);
         }
         if let Some((copy, clear, bar)) = self.bar {
             if inside(bar, x, y) {
@@ -1415,7 +1533,7 @@ impl Document for Listing {
             }
         }
         if !(ctrl || shift) {
-            return self.click(vp, m, x, y);
+            return self.plain_click(vp, m, x, y);
         }
         let at = self.row_at(vp, m, y)?;
         self.pick(at, shift);
@@ -1423,9 +1541,8 @@ impl Document for Listing {
     }
 
     fn clickable_at(&mut self, vp: &Viewport, m: &dyn Measure, x: i32, y: i32) -> bool {
-        if let Some(inside) = &mut self.inside {
-            let b = inside.button;
-            return (x >= b.x && x < b.right() && y >= b.y && y < b.bottom()) || inside.doc.clickable_at(vp, m, x, y);
+        if let Some(i) = &mut self.inside {
+            return inside(i.button, x, y) || i.doc.clickable_at(vp, m, x, y);
         }
         if self.bar.is_some_and(|(_, _, bar)| inside(bar, x, y)) {
             return true;
@@ -1434,61 +1551,6 @@ impl Document for Listing {
             return true;
         }
         self.row_at(vp, m, y).is_some_and(|at| self.rows[at].is_dir || self.opens_files())
-    }
-
-    fn tabs(&self) -> Vec<String> {
-        self.inside.as_ref().map_or_else(Vec::new, |i| i.doc.tabs())
-    }
-
-    fn active_tab(&self) -> usize {
-        self.inside.as_ref().map_or(0, |i| i.doc.active_tab())
-    }
-
-    fn select_tab(&mut self, index: usize) -> bool {
-        self.inside.as_mut().is_some_and(|i| i.doc.select_tab(index))
-    }
-
-    fn selectable(&mut self) -> Selectable<'_> {
-        match &mut self.inside {
-            Some(i) => i.doc.selectable(),
-            None => Selectable::Text,
-        }
-    }
-
-    fn busy(&self) -> bool {
-        self.inside.as_ref().is_some_and(|i| i.doc.busy())
-    }
-
-    fn capped(&self) -> bool {
-        self.inside.as_ref().is_some_and(|i| i.doc.capped())
-    }
-
-    fn view_key(&self) -> Option<&'static str> {
-        self.inside.as_ref().and_then(|i| i.doc.view_key())
-    }
-
-    fn stop_before_exit(&self) -> bool {
-        self.inside.as_ref().is_some_and(|i| i.doc.stop_before_exit())
-    }
-
-    fn page_at(&self, vp: &Viewport) -> Option<usize> {
-        self.inside.as_ref().and_then(|i| i.doc.page_at(vp))
-    }
-
-    fn page_scroll(&self, vp: &Viewport, page: usize) -> Option<i32> {
-        self.inside.as_ref().and_then(|i| i.doc.page_scroll(vp, page))
-    }
-
-    fn media_key(&mut self, key: super::media::PlayKey) -> bool {
-        self.inside.as_mut().is_some_and(|i| i.doc.media_key(key))
-    }
-
-    fn repaint_after(&self) -> Option<u32> {
-        self.inside.as_ref().and_then(|i| i.doc.repaint_after())
-    }
-
-    fn servers_answered(&mut self, ask: u32, yes: bool) -> bool {
-        self.inside.as_mut().is_some_and(|i| i.doc.servers_answered(ask, yes))
     }
 }
 
@@ -1568,5 +1630,21 @@ mod tests {
         assert_eq!(no_ext.chars().count(), 120);
         let wide = safe_name(&format!("{}.jpg", "é".repeat(200)));
         assert!(wide.ends_with(".jpg") && wide.chars().count() <= 120);
+    }
+}
+
+#[cfg(test)]
+mod wrapped_tests {
+    use super::*;
+    use crate::documents::wrapped::{answers_as_the_probe, Probe};
+
+    #[test]
+    fn a_file_open_from_an_archive_answers_as_it_would_alone() {
+        let ctx = OpenContext::default();
+        let mut l = Listing::blank("zip", "", Host::INLINE, &ctx, None);
+        let at = Place { path: "a/deck.pdf".into(), name: "deck.pdf".into(), back: Viewport::new(1, 1), all: false };
+        l.inside = Some(Inside { doc: Box::new(Probe), copy: None, at, button: Rect::default() });
+        assert_eq!(l.inside_path(), ["a/deck.pdf", "deep.txt"]);
+        answers_as_the_probe(Box::new(l), &[]);
     }
 }

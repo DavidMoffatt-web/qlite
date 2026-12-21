@@ -15,6 +15,7 @@ use crate::{
     documents::{self, file_card, Document, OpenContext},
     handover::{self, Unpin},
     preview::Preview,
+    settings::Settings,
 };
 
 pub struct ShownFile {
@@ -107,15 +108,27 @@ impl ShownFile {
         &self.path
     }
 
-    /// The file's name.
-    pub fn title(&self) -> &str {
-        &self.title
+    /// The file's name, or for a file open from an archive "deck.pptx (in bundle.zip)".
+    pub fn title(&self) -> String {
+        match self.preview.document().inside_path().last() {
+            Some(path) => format!("{} (in {})", path.rsplit(['/', '\\']).next().unwrap_or(path), self.title),
+            None => self.title.clone(),
+        }
+    }
+
+    /// The saved Fill/Fit and wheel choices for the document in front. Called when a file is
+    /// opened or swapped in, and when a click opened one from an archive.
+    pub fn apply_view_settings(&mut self, settings: &Settings) {
+        if let Some(key) = self.preview.document().view_key() {
+            self.preview.set_mode(settings.view_mode(key));
+            self.preview.set_page_wheel(settings.wheel_turns_pages(key));
+        }
     }
 
     /// The window's title bar text.
     pub fn window_title(&self) -> String {
         let pin = if self.pinned { "Pinned: " } else { "" };
-        format!("{pin}{} - qlite", self.title)
+        format!("{pin}{} - qlite", self.title())
     }
 
     pub fn pinned(&self) -> bool {
@@ -146,29 +159,36 @@ impl ShownFile {
     /// was saved). A file that is gone shows a card saying it was moved or deleted.
     /// A workbook stays on the sheet it was on: the sheet of the same name, or else the same
     /// place in the list.
+    ///
+    /// A file open from an archive stays open: it is read again from the archive as it is now.
     pub fn reload(&mut self) {
+        self.reopen(true);
+    }
+
+    /// [`reload`](Self::reload), or with `changed` off only a new hold on a file that is as it
+    /// was: a file open from inside it is then kept as it is, a playing video with it.
+    fn reopen(&mut self, changed: bool) {
         if self.refused.is_some() {
             return;
         }
-        let doc = self.preview.document();
-        let tab = doc.tabs().get(doc.active_tab()).cloned().map(|name| (name, doc.active_tab()));
+        let tab = documents::active_tab(self.preview.document());
+        let inside = self.preview.document_mut().take_inside();
+        let inside = if changed { inside.map(|k| k.again()) } else { inside };
         // Dropped first: a reload never holds two copies of the document at once.
         self.preview.reload(file_card::open(&self.path, Some("Reloading")));
-        let doc = if documents::file_access::exists(&self.path) {
+        let mut doc = if documents::file_access::exists(&self.path) {
             Self::open_doc(&self.path, &self.ctx)
         } else {
             self.ctx.mapped.set(false);
             file_card::moved_or_deleted(&self.path)
         };
-        self.preview.reload(doc);
-        if let Some((name, index)) = tab {
-            let doc = self.preview.document_mut();
-            let tabs = doc.tabs();
-            let at = tabs.iter().position(|t| *t == name).unwrap_or(index);
-            if at != doc.active_tab() && at < tabs.len() {
-                doc.select_tab(at);
-            }
+        if let Some(inside) = inside {
+            doc.put_inside(inside);
         }
+        if let Some((name, index)) = tab {
+            documents::restore_tab(doc.as_mut(), &name, index);
+        }
+        self.preview.reload(doc);
     }
 
     /// "Show all" on a preview that stopped at a cap: opens the file again, keeping the scroll
@@ -195,7 +215,7 @@ impl ShownFile {
         self.ctx.copy_files = true;
         let reloaded = self.ctx.mapped.get();
         if reloaded {
-            self.reload();
+            self.reopen(false);
         }
         Pin::Pinned { reloaded }
     }

@@ -94,6 +94,8 @@ pub mod theme;
 pub mod toggle;
 pub mod torrent;
 pub mod vtext;
+#[cfg(test)]
+mod wrapped;
 pub mod webp;
 pub mod wrap;
 
@@ -134,7 +136,28 @@ static FORMATS: &[Format] = &[
 ];
 
 /// A loaded file, ready to be viewed.
+///
+/// A document that shows another in its place (an archive's listing with a file open from it,
+/// the note about linked pictures, a card that offers "Show all") says which through
+/// [`front`](Self::front) and [`front_mut`](Self::front_mut). Every method it doesn't write
+/// itself is then answered by that document, so a wrapper holds only what it changes. A new
+/// method's default must ask the front document too; the tests in `wrapped.rs` check each.
 pub trait Document {
+    /// The document shown in this one's place, if any.
+    fn front(&self) -> Option<&dyn Document> {
+        None
+    }
+
+    /// [`front`](Self::front), to change it. The two always agree.
+    fn front_mut(&mut self) -> Option<&mut dyn Document> {
+        None
+    }
+
+    /// The part of `vp` the front document gets, for a wrapper that keeps some of the window.
+    fn front_viewport(&self, vp: &Viewport) -> Viewport {
+        *vp
+    }
+
     /// Short stable name of the format ("sheet", "pdf", "file-card"...), for tracing and tests.
     fn kind(&self) -> &'static str;
 
@@ -145,53 +168,60 @@ pub trait Document {
 
     /// Tabs to offer above the content (a workbook's sheets). Empty means no tab strip.
     fn tabs(&self) -> Vec<String> {
-        Vec::new()
+        self.front().map_or(Vec::new(), |d| d.tabs())
     }
 
     /// Index into [`tabs`](Self::tabs) of the tab being shown.
     fn active_tab(&self) -> usize {
-        0
+        self.front().map_or(0, |d| d.active_tab())
     }
 
     /// Switch to another tab. Returns false if the document has no such tab or cannot switch.
-    fn select_tab(&mut self, _index: usize) -> bool {
-        false
+    fn select_tab(&mut self, index: usize) -> bool {
+        self.front_mut().is_some_and(|d| d.select_tab(index))
     }
 
-    /// A click at window point (`x`, `y`) in `vp`, outside any tab strip. Returns where to
-    /// scroll to if the click was on something that moves the view (an email's attachment name).
-    fn click(&mut self, _vp: &Viewport, _measure: &dyn Measure, _x: i32, _y: i32) -> Option<Viewport> {
-        None
+    /// A plain click: [`click_with`](Self::click_with) and no key held. Documents write that one.
+    fn click(&mut self, vp: &Viewport, measure: &dyn Measure, x: i32, y: i32) -> Option<Viewport> {
+        self.click_with(vp, measure, x, y, false, false)
     }
 
-    /// [`click`](Self::click) with Ctrl and/or Shift held (an archive's listing picks rows with
-    /// them). Most documents treat it as a plain click.
-    fn click_with(&mut self, vp: &Viewport, measure: &dyn Measure, x: i32, y: i32, _ctrl: bool, _shift: bool) -> Option<Viewport> {
-        self.click(vp, measure, x, y)
+    /// A click at window point (`x`, `y`) in `vp`, outside any tab strip, with Ctrl and/or
+    /// Shift held or not (an archive's listing picks rows with them; most documents ignore
+    /// them). Returns where to scroll to if the click was on something that moves the view (an
+    /// email's attachment name).
+    fn click_with(&mut self, vp: &Viewport, measure: &dyn Measure, x: i32, y: i32, ctrl: bool, shift: bool) -> Option<Viewport> {
+        let inner = self.front_viewport(vp);
+        let to = self.front_mut()?.click_with(&inner, measure, x, y, ctrl, shift)?;
+        Some(Viewport { width: vp.width, height: vp.height, ..to })
     }
 
     /// True if a click at window point (`x`, `y`) in `vp` does something (an archive listing's
     /// rows), so the mouse shows an arrow there rather than the text I-beam.
-    fn clickable_at(&mut self, _vp: &Viewport, _measure: &dyn Measure, _x: i32, _y: i32) -> bool {
-        false
+    fn clickable_at(&mut self, vp: &Viewport, measure: &dyn Measure, x: i32, y: i32) -> bool {
+        let inner = self.front_viewport(vp);
+        self.front_mut().is_some_and(|d| d.clickable_at(&inner, measure, x, y))
     }
 
     /// What the user can select and copy in it: its text (the default), a grid's cells, or
     /// nothing. The Preview holds the selection (see [`select`]); the document only says this.
     fn selectable(&mut self) -> Selectable<'_> {
-        Selectable::Text
+        match self.front_mut() {
+            Some(d) => d.selectable(),
+            None => Selectable::Text,
+        }
     }
 
     /// True while the document has more to load near the viewport (an email's attachments):
     /// the window paints again soon, and each paint loads a little more.
     fn busy(&self) -> bool {
-        false
+        self.front().is_some_and(|d| d.busy())
     }
 
     /// True if the document shows only part of the file because of a cap (a sheet past its row
     /// limit), so a container can say so.
     fn capped(&self) -> bool {
-        false
+        self.front().is_some_and(|d| d.capped())
     }
 
     /// For a document that stopped short of the end of its file because of a cap (a sheet's
@@ -199,87 +229,135 @@ pub trait Document {
     /// offers "Show all", which opens the file again with [`OpenContext::show_all`]. `None`
     /// when it shows everything, or already shows all it can.
     fn show_all(&self) -> Option<show_all::AllCost> {
-        None
+        self.front().and_then(|d| d.show_all())
+    }
+
+    /// "Show all" was chosen: true if the document opened its capped part again itself (a file
+    /// open from an archive's listing); false leaves it to the Preview, which opens the whole
+    /// file again.
+    fn show_all_here(&mut self) -> bool {
+        self.front_mut().is_some_and(|d| d.show_all_here())
+    }
+
+    /// The path, inside this file, of what is open from it: a file in an archive, then a file
+    /// in that if it is an archive too. Empty when the file itself is on show.
+    fn inside_path(&self) -> Vec<String> {
+        self.front().map_or(Vec::new(), |d| d.inside_path())
+    }
+
+    /// Takes out what is open from inside this file, to put into the same file opened again
+    /// (see [`put_inside`](Self::put_inside)). The document goes back to showing itself.
+    fn take_inside(&mut self) -> Option<listing::Kept> {
+        self.front_mut().and_then(|d| d.take_inside())
+    }
+
+    /// Shows `kept`, from [`take_inside`](Self::take_inside), again. A document that opens
+    /// nothing from inside it lets it go.
+    fn put_inside(&mut self, kept: listing::Kept) {
+        if let Some(d) = self.front_mut() {
+            d.put_inside(kept);
+        }
     }
 
     /// The settings key for this document's Fill/Fit choice ("pdf", "pptx", "tiff", "image"),
     /// or `None` if it has no such choice and the Preview shows no toggle. It honours
     /// [`Viewport::mode`] only when this is `Some`.
     fn view_key(&self) -> Option<&'static str> {
-        None
+        self.front().and_then(|d| d.view_key())
     }
 
     /// True if the document runs something of the system's (an audio or video player) that is
     /// stopped when the document is let go. The Viewer lets every document go before it ends,
     /// and gives one like this a time limit, in case stopping it hangs.
     fn stop_before_exit(&self) -> bool {
-        false
+        self.front().is_some_and(|d| d.stop_before_exit())
     }
 
     /// For a stack of pages: the page at the top of the window in `vp` (the last one whose
     /// top is at or above the window's top). `None` for other documents.
-    fn page_at(&self, _vp: &Viewport) -> Option<usize> {
-        None
+    fn page_at(&self, vp: &Viewport) -> Option<usize> {
+        self.front().and_then(|d| d.page_at(&self.front_viewport(vp)))
     }
 
     /// For a stack of pages: how many there are. `None` for other documents.
     fn page_count(&self) -> Option<usize> {
-        None
+        self.front().and_then(|d| d.page_count())
     }
 
     /// For a stack of pages: page `page`'s width and height, in any unit (only the shape
     /// counts), for its thumbnail. `None` for other documents and past the last page.
-    fn page_shape(&self, _page: usize) -> Option<(f32, f32)> {
-        None
+    fn page_shape(&self, page: usize) -> Option<(f32, f32)> {
+        self.front().and_then(|d| d.page_shape(page))
     }
 
     /// For a stack of pages: draws page `page` shrunk to `rect` (window pixels), for the
     /// strip of page thumbnails. Other documents draw nothing.
-    fn draw_thumbnail(&mut self, _f: &mut Frame, _page: usize, _rect: Rect, _m: &dyn Measure) {}
+    fn draw_thumbnail(&mut self, f: &mut Frame, page: usize, rect: Rect, m: &dyn Measure) {
+        if let Some(d) = self.front_mut() {
+            d.draw_thumbnail(f, page, rect, m);
+        }
+    }
 
     /// Whether each thumbnail costs a whole page's decode (a TIFF can't decode smaller): the
     /// strip then waits until the preview has stayed open a moment, and draws one per paint.
     fn thumbnails_costly(&self) -> bool {
-        false
+        self.front().is_some_and(|d| d.thumbnails_costly())
     }
 
     /// For a stack of pages: the scroll position that puts page `page` at the top of the
     /// window in `vp`'s mode and zoom (its margin showing above it). `None` past the last page.
-    fn page_scroll(&self, _vp: &Viewport, _page: usize) -> Option<i32> {
-        None
+    fn page_scroll(&self, vp: &Viewport, page: usize) -> Option<i32> {
+        self.front().and_then(|d| d.page_scroll(&self.front_viewport(vp), page))
     }
 
     /// Enter, Left or Right while the Preview has the focus, for audio and video. True when
     /// the document took the key (the window repaints); false lets it scroll as usual.
-    fn media_key(&mut self, _key: media::PlayKey) -> bool {
-        false
+    fn media_key(&mut self, key: media::PlayKey) -> bool {
+        self.front_mut().is_some_and(|d| d.media_key(key))
     }
 
     /// The mouse moved to window point (`x`, `y`) in `vp` with the button still down, after
     /// a [`click`](Self::click) the document took (on a media preview's volume slider). True
     /// when the document took the drag (the window repaints); false lets it select as usual.
-    fn drag(&mut self, _vp: &Viewport, _x: i32, _y: i32) -> bool {
-        false
+    fn drag(&mut self, vp: &Viewport, x: i32, y: i32) -> bool {
+        let inner = self.front_viewport(vp);
+        self.front_mut().is_some_and(|d| d.drag(&inner, x, y))
     }
 
     /// A volume set on the document (a media preview's slider or speaker) since the last call,
     /// for the window to save once the mouse button is up. `None` when it hasn't changed.
     fn take_volume(&mut self) -> Option<u8> {
-        None
+        self.front_mut().and_then(|d| d.take_volume())
     }
 
     /// While something changes with no input (an audio file's clock while it plays): the
     /// window paints again after this many milliseconds.
     fn repaint_after(&self) -> Option<u32> {
-        None
+        self.front().and_then(|d| d.repaint_after())
     }
 
     /// The user answered question `ask` about loading pictures from other computers, asked
     /// for this document in the Helper's own window. True if it was this document's question
     /// (the window paints again).
-    fn servers_answered(&mut self, _ask: u32, _yes: bool) -> bool {
-        false
+    fn servers_answered(&mut self, ask: u32, yes: bool) -> bool {
+        self.front_mut().is_some_and(|d| d.servers_answered(ask, yes))
     }
+}
+
+/// Puts a document that was opened again back on the tab it was on, `name` at `index`: the tab
+/// of the same name, or else the same place in the list.
+pub fn restore_tab(doc: &mut dyn Document, name: &str, index: usize) {
+    let tabs = doc.tabs();
+    let at = tabs.iter().position(|t| t == name).unwrap_or(index);
+    if at != doc.active_tab() && at < tabs.len() {
+        doc.select_tab(at);
+    }
+}
+
+/// The tab `doc` is on, for [`restore_tab`].
+pub fn active_tab(doc: &dyn Document) -> Option<(String, usize)> {
+    let at = doc.active_tab();
+    doc.tabs().get(at).cloned().map(|name| (name, at))
 }
 
 /// Settings a document needs when it opens. Filled from the settings file by the Viewer.

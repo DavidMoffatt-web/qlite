@@ -5,7 +5,7 @@
 //! file Microsoft turned the preview pane off for. Hide puts it away for this file.
 //!
 //! The strip wraps the document: the document gets the window less the strip, and every call
-//! outside the strip goes to it unchanged.
+//! outside the strip goes to it unchanged (see [`Document::front`]).
 
 use std::{
     path::Path,
@@ -15,8 +15,7 @@ use std::{
 use super::{
     file_access::Allow,
     linked::{self, Check, Trusted},
-    media::PlayKey,
-    theme, Align, Color, Document, Frame, Item, Measure, OpenContext, Rect, Selectable, Size, TextStyle, Viewport,
+    theme, Align, Color, Document, Frame, Item, Measure, OpenContext, Rect, Size, TextStyle, Viewport,
 };
 
 /// Opens a file with its links judged by the given [`Check`].
@@ -268,6 +267,18 @@ impl LinkStrip {
 }
 
 impl Document for LinkStrip {
+    fn front(&self) -> Option<&dyn Document> {
+        Some(self.inner.as_ref())
+    }
+
+    fn front_mut(&mut self) -> Option<&mut dyn Document> {
+        Some(self.inner.as_mut())
+    }
+
+    fn front_viewport(&self, vp: &Viewport) -> Viewport {
+        self.above(vp)
+    }
+
     fn kind(&self) -> &'static str {
         self.inner.kind()
     }
@@ -289,22 +300,6 @@ impl Document for LinkStrip {
         f
     }
 
-    fn tabs(&self) -> Vec<String> {
-        self.inner.tabs()
-    }
-
-    fn active_tab(&self) -> usize {
-        self.inner.active_tab()
-    }
-
-    fn select_tab(&mut self, index: usize) -> bool {
-        self.inner.select_tab(index)
-    }
-
-    fn click(&mut self, vp: &Viewport, m: &dyn Measure, x: i32, y: i32) -> Option<Viewport> {
-        self.click_with(vp, m, x, y, false, false)
-    }
-
     fn click_with(&mut self, vp: &Viewport, m: &dyn Measure, x: i32, y: i32, ctrl: bool, shift: bool) -> Option<Viewport> {
         let h = self.height(vp);
         if h > 0 && y >= vp.height - h {
@@ -321,55 +316,6 @@ impl Document for LinkStrip {
             return self.button_at(x, y).is_some();
         }
         self.inner.clickable_at(&self.above(vp), m, x, y)
-    }
-
-    fn selectable(&mut self) -> Selectable<'_> {
-        self.inner.selectable()
-    }
-
-    fn busy(&self) -> bool {
-        self.inner.busy()
-    }
-
-    fn capped(&self) -> bool {
-        self.inner.capped()
-    }
-
-    fn show_all(&self) -> Option<crate::documents::show_all::AllCost> {
-        self.inner.show_all()
-    }
-
-    fn view_key(&self) -> Option<&'static str> {
-        self.inner.view_key()
-    }
-
-    fn stop_before_exit(&self) -> bool {
-        self.inner.stop_before_exit()
-    }
-
-    fn page_at(&self, vp: &Viewport) -> Option<usize> {
-        self.inner.page_at(&self.above(vp))
-    }
-
-    fn page_scroll(&self, vp: &Viewport, page: usize) -> Option<i32> {
-        self.inner.page_scroll(&self.above(vp), page)
-    }
-
-    fn media_key(&mut self, key: PlayKey) -> bool {
-        self.inner.media_key(key)
-    }
-
-    fn drag(&mut self, vp: &Viewport, x: i32, y: i32) -> bool {
-        let above = self.above(vp);
-        self.inner.drag(&above, x, y)
-    }
-
-    fn take_volume(&mut self) -> Option<u8> {
-        self.inner.take_volume()
-    }
-
-    fn repaint_after(&self) -> Option<u32> {
-        self.inner.repaint_after()
     }
 
     fn servers_answered(&mut self, ask: u32, yes: bool) -> bool {
@@ -404,7 +350,7 @@ mod tests {
             f.text(Rect::new(0, 0, 100, 20), self.1, TextStyle::default());
             f
         }
-        fn click(&mut self, vp: &Viewport, _m: &dyn Measure, _x: i32, _y: i32) -> Option<Viewport> {
+        fn click_with(&mut self, vp: &Viewport, _m: &dyn Measure, _x: i32, _y: i32, _ctrl: bool, _shift: bool) -> Option<Viewport> {
             *self.0.borrow_mut() += 1;
             Some(*vp)
         }

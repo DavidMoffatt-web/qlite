@@ -278,3 +278,209 @@ fn rows_that_open_or_fold_on_a_click_say_so_for_the_mouse() {
     let (x, y) = spot(&mut doc, BACK);
     assert!(doc.clickable_at(&vp(), &FixedMeasure, x, y), "the Back button");
 }
+
+// ---------------------------------------------------------------------------------------------
+// In a window: what a file does alone, it does when opened from an archive.
+
+use qlite::{
+    documents::{
+        media::{layout, Step},
+        platform::{Platform, PORTABLE},
+        Host,
+    },
+    preview::{Click, Press},
+    settings::Settings,
+    shown::{Pin, ShownFile},
+};
+use support::{media_engine::SimEngine, write_xlsx, write_zip, Cell::*};
+
+const SIZE: (i32, i32) = (900, 700);
+
+fn deck(dir: &TempDir, slides: usize) -> Vec<u8> {
+    let p = dir.join("made.odp");
+    let pages = "<draw:page/>".repeat(slides);
+    let content = format!(
+        r#"<office:document-content xmlns:office="o" xmlns:draw="d"><office:body><office:presentation>{pages}</office:presentation></office:body></office:document-content>"#
+    );
+    write_zip(&p, &[("mimetype", b"application/vnd.oasis.opendocument.presentation"), ("content.xml", content.as_bytes())]);
+    std::fs::read(&p).unwrap()
+}
+
+fn long_sheet(dir: &TempDir) -> Vec<u8> {
+    let p = dir.join("made.xlsx");
+    let rows = |n: usize| (0..n).map(|r| vec![N(r as f64), S("text")]).collect::<Vec<_>>();
+    write_xlsx(&p, &[("Short", rows(3)), ("Long", rows(700))]);
+    std::fs::read(&p).unwrap()
+}
+
+fn shown(p: &std::path::Path) -> ShownFile {
+    let mut s = ShownFile::open(p, OpenContext { host: Host::INLINE, max_rows: 300, ..OpenContext::default() }, false);
+    s.preview_mut().set_thumbnails(true);
+    s
+}
+
+fn paint(s: &mut ShownFile) -> Vec<String> {
+    s.preview_mut().paint(SIZE.0, SIZE.1, &FixedMeasure);
+    s.preview_mut().paint(SIZE.0, SIZE.1, &FixedMeasure).0.texts().into_iter().map(str::to_string).collect()
+}
+
+/// Presses on the text that starts with `name`, as the window does.
+fn press(s: &mut ShownFile, name: &str) -> Press {
+    paint(s);
+    let (f, _) = s.preview_mut().paint(SIZE.0, SIZE.1, &FixedMeasure);
+    let (x, y) = f
+        .items
+        .iter()
+        .find_map(|i| match i {
+            Item::Text { rect, text, .. } if text.starts_with(name) => Some((rect.x + rect.w.min(20) / 2, rect.y + rect.h / 2)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{name} not shown: {:?}", f.texts()));
+    let press = s.preview_mut().press(x, y, Click::Plain, &FixedMeasure);
+    s.preview_mut().release();
+    press
+}
+
+#[test]
+fn slides_in_an_archive_have_thumbnails_a_page_count_and_the_saved_view() {
+    let dir = TempDir::new("inside-deck");
+    let p = dir.join("bundle.zip");
+    write_zip(&p, &[("talks/deck-a.odp", &deck(&dir, 5)), ("notes.txt", b"hi")]);
+    let mut settings = Settings::default();
+    let other = settings.view_mode("pptx").other();
+    settings.set_view_mode("pptx", other);
+    let mut s = shown(&p);
+    assert_eq!(press(&mut s, "deck-a.odp"), Press::NewFront);
+    s.apply_view_settings(&settings);
+    assert_eq!(s.preview().viewport().mode, other);
+    // The page itself first, as for a file alone; its thumbnails in the next paint.
+    s.preview_mut().paint(SIZE.0, SIZE.1, &FixedMeasure);
+    assert!(s.preview().thumbs_pending());
+    paint(&mut s);
+    assert_eq!(s.preview().document().page_count(), Some(5));
+    assert!(s.preview().strip_width() > 0);
+    assert_eq!(press(&mut s, BACK), Press::NewFront);
+    paint(&mut s);
+    assert_eq!(s.preview().strip_width(), 0);
+}
+
+#[test]
+fn the_title_names_the_file_and_its_archive() {
+    let dir = TempDir::new("inside-title");
+    let inner = dir.join("inner.zip");
+    write_zip(&inner, &[("deep/title-note.txt", b"deep")]);
+    let p = dir.join("bundle.zip");
+    write_zip(&p, &[("sub/inner.zip", &std::fs::read(&inner).unwrap())]);
+    let mut s = shown(&p);
+    assert_eq!(s.title(), "bundle.zip");
+    let _ = press(&mut s, "inner.zip");
+    assert_eq!(s.window_title(), "inner.zip (in bundle.zip) - qlite");
+    let _ = press(&mut s, "title-note.txt");
+    assert_eq!(s.title(), "title-note.txt (in bundle.zip)");
+    // Read again, both levels come back.
+    s.reload();
+    assert_eq!(s.title(), "title-note.txt (in bundle.zip)");
+    assert!(paint(&mut s).iter().any(|t| t == "deep"));
+    drop(s);
+    assert_eq!(copies("inner.zip") + copies("title-note.txt"), 0);
+}
+
+#[test]
+fn show_all_on_a_file_in_an_archive_reads_that_file_again() {
+    let dir = TempDir::new("inside-all");
+    let p = dir.join("bundle.zip");
+    write_zip(&p, &[("all-rows.xlsx", &long_sheet(&dir))]);
+    let mut s = shown(&p);
+    let _ = press(&mut s, "all-rows.xlsx");
+    paint(&mut s);
+    assert!(s.preview_mut().document_mut().select_tab(1));
+    paint(&mut s);
+    assert_eq!(press(&mut s, "Show all"), Press::Repaint, "the archive itself isn't opened again");
+    paint(&mut s);
+    let doc = s.preview().document();
+    assert_eq!((doc.kind(), doc.active_tab(), doc.capped()), ("sheet", 1, false));
+    assert_eq!(doc.show_all(), None);
+    assert_eq!(copies("all-rows.xlsx"), 1);
+    // F5 keeps it.
+    s.reload();
+    paint(&mut s);
+    assert!(!s.preview().document().capped());
+    let _ = press(&mut s, BACK);
+    assert_eq!(s.preview().document().kind(), "zip");
+    assert_eq!(copies("all-rows.xlsx"), 0);
+}
+
+#[test]
+fn f5_reads_the_file_from_the_archive_as_it_is_now() {
+    let dir = TempDir::new("inside-f5");
+    let p = dir.join("bundle.zip");
+    write_zip(&p, &[("f5-note.txt", b"before")]);
+    let mut s = shown(&p);
+    let _ = press(&mut s, "f5-note.txt");
+    assert!(s.pin(0) != Pin::Refused, "pinned, so the archive isn't held open");
+    write_zip(&p, &[("f5-note.txt", b"after")]);
+    s.reload();
+    assert!(paint(&mut s).iter().any(|t| t == "after"));
+    // The file left the archive: a card says so, with the way back to the listing.
+    write_zip(&p, &[("other.txt", b"x")]);
+    s.reload();
+    let t = paint(&mut s);
+    assert!(t.iter().any(|t| t.contains("isn't in the archive any more")), "{t:?}");
+    let _ = press(&mut s, BACK);
+    assert!(paint(&mut s).iter().any(|t| t == "other.txt"));
+    // And the archive itself.
+    let _ = press(&mut s, "other.txt");
+    std::fs::remove_file(&p).unwrap();
+    s.reload();
+    assert_eq!((s.preview().document().kind(), s.title()), ("file-card", "bundle.zip".to_string()));
+    assert_eq!(copies("other.txt"), 0);
+}
+
+thread_local! {
+    static PLAYERS: std::cell::RefCell<Vec<SimEngine>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[test]
+fn a_song_in_an_archive_keeps_its_volume_and_plays_on_when_pinned() {
+    static WITH_PLAYER: Platform = Platform {
+        open_media: |_| {
+            let e = SimEngine::new(60, false);
+            PLAYERS.with(|p| p.borrow_mut().push(e.clone()));
+            Ok(Box::new(e))
+        },
+        ..PORTABLE
+    };
+    let dir = TempDir::new("inside-song");
+    let p = dir.join("album.zip");
+    write_zip(&p, &[("song-one.mp3", b"not really"), ("song-two.mp3", b"not really")]);
+    let ctx = OpenContext { host: Host { platform: &WITH_PLAYER, ..Host::INLINE }, ..OpenContext::default() };
+    let mut s = ShownFile::open(&p, ctx, false);
+    let _ = press(&mut s, "song-one.mp3");
+    paint(&mut s);
+    let v = layout(&s.preview().viewport(), true).volume;
+    let y = v.y + v.h / 2;
+    assert_eq!(s.preview_mut().press(v.x + v.w / 4, y, Click::Plain, &FixedMeasure), Press::Repaint);
+    assert!(s.preview_mut().drag(v.x + v.w / 2, y, &FixedMeasure), "the slider follows the mouse");
+    let volume = s.take_volume().expect("the window saves it");
+    assert!((40..=60).contains(&volume), "{volume}");
+
+    assert_eq!(s.pin(0), Pin::Pinned { reloaded: true });
+    paint(&mut s);
+    assert_eq!(s.preview().document().kind(), "audio");
+    assert_eq!(PLAYERS.with(|p| p.borrow().len()), 1, "the same player plays on");
+    assert_eq!(copies("song-one.mp3"), 1);
+
+    let _ = press(&mut s, BACK);
+    assert_eq!(copies("song-one.mp3"), 0);
+    // A second quick click there does nothing, over a row or not.
+    for y in 0..SIZE.1 / 4 {
+        let _ = s.preview_mut().press(20, y * 4, Click::Double, &FixedMeasure);
+        assert_eq!(s.preview().document().kind(), "zip");
+    }
+    let _ = press(&mut s, "song-two.mp3");
+    paint(&mut s);
+    let steps = PLAYERS.with(|p| p.borrow()[1].steps());
+    assert!(steps.contains(&Step::Volume(volume)), "the next song is as loud: {steps:?}");
+    drop(s);
+    assert_eq!(copies("song-two.mp3"), 0);
+}

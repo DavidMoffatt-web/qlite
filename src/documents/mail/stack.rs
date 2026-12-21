@@ -768,7 +768,7 @@ impl Document for MailDocument {
         f
     }
 
-    fn click(&mut self, vp: &Viewport, m: &dyn Measure, x: i32, y: i32) -> Option<Viewport> {
+    fn click_with(&mut self, vp: &Viewport, m: &dyn Measure, x: i32, y: i32, _ctrl: bool, _shift: bool) -> Option<Viewport> {
         let id = self.chips.iter().find(|(r, _)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom()).map(|c| c.1)?;
         // Open everything above the target, and the target, so it lands where it will stay.
         loop {

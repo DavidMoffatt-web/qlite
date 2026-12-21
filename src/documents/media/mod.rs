@@ -652,7 +652,7 @@ impl Document for MediaDoc {
         f
     }
 
-    fn click(&mut self, vp: &Viewport, _m: &dyn Measure, x: i32, y: i32) -> Option<Viewport> {
+    fn click_with(&mut self, vp: &Viewport, _m: &dyn Measure, x: i32, y: i32, _ctrl: bool, _shift: bool) -> Option<Viewport> {
         let l = layout(vp, self.sound);
         let inside = |r: Rect| x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
         self.sync();

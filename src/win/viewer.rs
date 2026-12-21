@@ -315,10 +315,7 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     log_open(false, &shown, opening, args.failed);
     let title = shown.window_title();
     let mut shown = shown;
-    if let Some(key) = shown.preview().document().view_key() {
-        shown.preview_mut().set_mode(settings.view_mode(key));
-        shown.preview_mut().set_page_wheel(settings.wheel_turns_pages(key));
-    }
+    shown.apply_view_settings(&settings);
     shown.preview_mut().set_thumbnails(settings.thumbnails);
     if args.bench {
         // A bench run cannot be pinned: no Pin button.
@@ -419,7 +416,7 @@ fn log_open(swap: bool, shown: &ShownFile, opening: Instant, failed: bool) {
 unsafe fn set_title(hwnd: HWND) {
     STATE.with(|s| {
         if let Some(v) = s.borrow_mut().as_mut() {
-            let (name, open) = (v.shown.title().to_string(), !v.bench && super::open_file::offered(v.shown.path()));
+            let (name, open) = (v.shown.title(), !v.bench && super::open_file::offered(v.shown.path()));
             v.shown.preview_mut().set_title(&name, open);
         }
     });
@@ -483,11 +480,8 @@ fn swap_to(hwnd: HWND, path: &Path) -> bool {
             // The host owns the frame: no Pin button inside it.
             v.shown.preview_mut().set_pinned(None);
         }
-        if let Some(key) = v.shown.preview().document().view_key() {
-            // As last saved: a change in a pinned window or the settings window is sent here.
-            v.shown.preview_mut().set_mode(v.settings.view_mode(key));
-            v.shown.preview_mut().set_page_wheel(v.settings.wheel_turns_pages(key));
-        }
+        // As last saved: a change in a pinned window or the settings window is sent here.
+        v.shown.apply_view_settings(&v.settings);
         log_open(true, &v.shown, opening, false);
         v.swapped_at = Some(opening);
         true
@@ -551,6 +545,17 @@ fn carry_out(hwnd: HWND, press: Press) {
             }
         }
         Press::ShowAll => show_all(hwnd),
+        Press::NewFront => {
+            STATE.with(|s| {
+                if let Some(v) = s.borrow_mut().as_mut() {
+                    v.shown.apply_view_settings(&v.settings);
+                }
+            });
+            unsafe {
+                set_title(hwnd);
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
     }
 }
 
@@ -730,6 +735,8 @@ fn reload(hwnd: HWND) {
         }
     });
     unsafe {
+        // An archive that is gone no longer has a file open from it.
+        set_title(hwnd);
         let _ = InvalidateRect(hwnd, None, false);
     }
 }
@@ -1590,12 +1597,12 @@ unsafe fn paint(hwnd: HWND) {
             let ttfp_ms = v.start.elapsed().as_secs_f64() * 1000.0;
             if v.bench {
                 trace("report");
-                report(v.shown.title(), ttfp_ms);
+                report(&v.shown.title(), ttfp_ms);
                 if v.bench_scroll {
                     trace("scroll");
                     let vp = v.shown.preview().viewport();
                     let times = qlite::bench::scroll_script(v.shown.preview_mut().document_mut(), vp, &v.gdi);
-                    report_scroll(v.shown.title(), times);
+                    report_scroll(&v.shown.title(), times);
                 }
                 let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
             }
