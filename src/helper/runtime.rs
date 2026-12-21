@@ -322,12 +322,20 @@ impl<P: Ports> Runtime<P> {
     fn timers(&mut self) {
         let now = self.ports.now();
         if self.waiting.as_ref().is_some_and(|w| w.1 <= now) {
-            if let Some((Waiting::Show(path), _)) = self.waiting.take() {
-                if self.ports.debug_on() {
-                    self.ports.log(Logged::HandOverGaveUp(&path));
+            match self.waiting.take() {
+                Some((Waiting::Show(path), _)) => {
+                    if self.ports.debug_on() {
+                        self.ports.log(Logged::HandOverGaveUp(&path));
+                    }
+                    self.stale_starting = true;
+                    self.start(&path, false);
                 }
-                self.stale_starting = true;
-                self.start(&path, false);
+                // A Close that waited out the deadline gets one last try, so a Viewer that
+                // came up without its ready signal doesn't stay on screen.
+                Some((Waiting::Close, _)) => {
+                    self.close();
+                }
+                None => {}
             }
         }
         if self.settle_at.is_some_and(|at| at <= now) {
