@@ -1,4 +1,4 @@
 # sha256sum -c format. Update with VERSION when pdfium.dll changes (see .github/workflows/release.yml).
-# Built 2026-12-09 (date of bin/pdfium.dll inside the tgz; tools/vuln_check.py reads it)
-6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489  pdfium-win-x64.tgz
-6cf559f7cfc9b780802a2416494b3b3043f67be8e09b08037a3b35e6a7002f8b  bin/pdfium.dll
+# Built 2026-12-20 (date of bin/pdfium.dll inside the tgz; tools/vuln_check.py reads it)
+b2618ee0062c49b784d42457f8ec9a7fa600f2068f3a3da29abed81966eae6ec  pdfium-win-x64.tgz
+11d98455fb929224ae006ee7ff4166acd8e251a76bd258938e8baf8a4458d710  bin/pdfium.dll
