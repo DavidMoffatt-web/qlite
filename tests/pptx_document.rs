@@ -4,7 +4,7 @@
 mod support;
 
 use qlite::documents::{self, platform::{Platform, PORTABLE}, Bitmap, Host, Brush, Color, Dash, FixedMeasure, Frame, Item, Nav, OpenContext, Pen, Rect, Seg, TextStyle, Vector, ViewMode, Viewport};
-use qlite::preview::Preview;
+use qlite::preview::{Click, Preview};
 use support::{write_zip, TempDir};
 
 const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
@@ -753,7 +753,7 @@ fn copying_in_fit_returns_the_text_that_was_selected() {
     let vp = pv.viewport();
     let f = pv.document_mut().view(&vp.text(), &FixedMeasure);
     let (r, _, _) = find(&f, "Lower");
-    pv.press(r.x + 1, r.y + r.h / 2, false, &FixedMeasure);
+    let _ = pv.press(r.x + 1, r.y + r.h / 2, Click::Plain, &FixedMeasure);
     pv.drag(r.x + r.w - 1, r.y + r.h / 2, &FixedMeasure);
     pv.release();
     assert_eq!(pv.copy(&FixedMeasure).as_deref(), Some("Lower words there"));

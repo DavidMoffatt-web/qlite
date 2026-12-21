@@ -4,7 +4,7 @@
 mod support;
 
 use qlite::documents::{self, FixedMeasure, OpenContext, Viewport};
-use qlite::preview::Preview;
+use qlite::preview::{Click, Press, Preview};
 use support::{write_xlsx, Cell::*, TempDir};
 
 fn grid(rows: usize, cols: usize) -> Vec<Vec<support::Cell<'static>>> {
@@ -490,11 +490,11 @@ fn selecting_cells_and_copying_gives_tab_separated_text() {
     let mut pv = preview(&p);
     assert_eq!(pv.copy(&FixedMeasure), None, "nothing selected yet");
     // Grid metrics at zoom 1: 44 px gutter, 110 px columns, 20 px rows under a 20 px header.
-    assert!(pv.press(50, 25, false, &FixedMeasure)); // A1
+    assert_eq!(pv.press(50, 25, Click::Plain, &FixedMeasure), Press::Repaint); // A1
     assert_eq!(pv.copy(&FixedMeasure).as_deref(), Some("name\r\n"));
-    assert!(pv.press(170, 65, true, &FixedMeasure)); // Shift+click B3
+    assert_eq!(pv.press(170, 65, Click::Shift, &FixedMeasure), Press::Repaint); // Shift+click B3
     assert_eq!(pv.copy(&FixedMeasure).as_deref(), Some("name\tqty\r\napple\t3\r\n\"a\tb\"\t12.5\r\n"));
-    assert!(!pv.press(170, 65, true, &FixedMeasure), "same cell: no repaint");
+    assert_eq!(pv.press(170, 65, Click::Shift, &FixedMeasure), Press::Nothing, "same cell: no repaint");
 }
 
 #[test]
@@ -503,11 +503,11 @@ fn header_clicks_select_whole_rows_and_columns() {
     let p = dir.join("hdr.xlsx");
     write_xlsx(&p, &[("S", grid(4, 3))]);
     let mut pv = preview(&p);
-    pv.press(10, 45, false, &FixedMeasure); // row 2's number
+    let _ = pv.press(10, 45, Click::Plain, &FixedMeasure); // row 2's number
     assert_eq!(pv.copy(&FixedMeasure).as_deref(), Some("100\t101\t102\r\n"));
-    pv.press(170, 5, false, &FixedMeasure); // column B's letter
+    let _ = pv.press(170, 5, Click::Plain, &FixedMeasure); // column B's letter
     assert_eq!(pv.copy(&FixedMeasure).as_deref(), Some("1\r\n101\r\n201\r\n301\r\n"));
-    pv.press(5, 5, false, &FixedMeasure); // the corner
+    let _ = pv.press(5, 5, Click::Plain, &FixedMeasure); // the corner
     assert_eq!(pv.copy(&FixedMeasure).unwrap().lines().count(), 4);
     assert!(!pv.select_all(), "already everything");
 }
@@ -522,7 +522,7 @@ fn switching_sheets_clears_the_selection() {
     assert!(pv.copy(&FixedMeasure).is_some());
     let (_, strip) = documents::view_with_tabs(pv.document_mut(), &Viewport::new(800, 400), &FixedMeasure);
     let r = strip.tab_rect(1).expect("tab B drawn");
-    assert!(pv.press(r.x + r.w / 2, r.y + r.h / 2, false, &FixedMeasure), "switched to B");
+    assert_eq!(pv.press(r.x + r.w / 2, r.y + r.h / 2, Click::Plain, &FixedMeasure), Press::Repaint, "switched to B");
     assert_eq!(pv.document().active_tab(), 1);
     assert_eq!(pv.copy(&FixedMeasure), None);
 }

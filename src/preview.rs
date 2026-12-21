@@ -6,25 +6,47 @@
 //! timing, debug records and the bench report stay in the window.
 
 use crate::documents::select::{Kind, Selection, TextLayer};
-use crate::documents::pin_button::PinButton;
-use crate::documents::shield::{Protection, Shield};
-use crate::documents::show_all::{self, ShowAllBar};
-use crate::documents::title_bar::{Button, Caption, Content, TitleBar};
-use crate::documents::toggle::ViewToggle;
+use crate::documents::shield::Protection;
+use crate::documents::title_bar::Caption;
 use crate::documents::page_stack;
 use crate::documents::thumb_strip::Strip;
 use crate::documents::{theme, Color};
+use crate::preview_buttons::Buttons;
+pub use crate::preview_buttons::Hit;
 use crate::documents::{view_with_tabs, Document, Frame, Measure, Nav, Rect, Size, Steps, TabStrip, ViewMode, Viewport};
 
-/// Which of the buttons drawn over the content the mouse is on.
+/// How the left button was pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Over {
+pub enum Click {
+    Plain,
+    /// Shift held: a selection grows to here.
+    Shift,
+    /// Ctrl held (Shift or not): the drag that follows moves the content.
+    Ctrl,
+    /// The second of two quick clicks.
+    Double,
+}
+
+/// What a press asks the window to do. The Preview has done its own part already.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
     Nothing,
-    Toggle,
+    Repaint,
+    /// Pin or unpin the window.
     Pin,
-    Shield,
+    /// Open the file in its default app.
     Open,
-    ShowAll(show_all::Hit),
+    /// Fill or Fit was chosen: repaint, and save it for this view key.
+    SaveView(&'static str, ViewMode),
+    /// Open the file again with every part (see [`ShownFile::show_all`](crate::shown::ShownFile::show_all)).
+    ShowAll,
+}
+
+impl Press {
+    fn repaint_if(yes: bool) -> Press {
+        if yes { Press::Repaint } else { Press::Nothing }
+    }
 }
 
 /// What the window shows the mouse as over a point of the Preview.
@@ -81,52 +103,22 @@ pub struct Preview {
     swapped: bool,
     /// The Preview selection (text or cells), see [`select`](crate::documents::select).
     selection: Selection,
-    /// The Fill / Fit toggle as last drawn (empty for documents without one).
-    toggle: ViewToggle,
-    /// The Pin button as last drawn (empty when there is none).
-    pin_button: PinButton,
-    /// Whether this window is pinned, or `None` for no Pin button (tests, bench runs).
-    pin: Option<bool>,
-    /// The shield as last drawn (empty when there is none).
-    shield: Shield,
-    /// How this Preview is protected, or `None` for no shield (tests, bench runs).
-    protection: Option<Protection>,
-    /// The window's own title bar, or `None` when the window has Windows' (or none: hosted).
-    /// With one, the Pin, Fill / Fit and shield buttons and the page counter are drawn in it
-    /// instead of over the content, and the content starts below it.
-    caption: Option<Caption>,
-    /// The file's name, for the title bar.
-    title: String,
-    /// Whether the title bar offers Open (in the file's default app).
-    open: bool,
-    /// The title bar as last drawn.
-    title_bar: TitleBar,
+    /// Pin, Open, the shield, Fill / Fit, "Show all" and the thumbnail strip. With the window's
+    /// own title bar the content starts below it, and the page counter is drawn there.
+    buttons: Buttons,
     /// Whether paged documents show page thumbnails (the setting, or T).
     thumbnails: bool,
-    /// The strip of page thumbnails, as last drawn.
-    strip: Strip,
     /// Thumbnails left as blanks last paint, to draw in the next one.
     thumbs_pending: bool,
     /// When the shown file was first painted, and how long until costly thumbnails may start.
     shown_at: Option<std::time::Instant>,
     thumbs_wait: Option<u32>,
-    /// The "Show all" bar as last drawn (empty when the document shows everything).
-    show_all: ShowAllBar,
-    /// "Show all" was clicked on something costly: the bar asks before reading the rest.
-    asking_all: bool,
-    /// "Show all" was chosen: the window opens the file again with every part (see
-    /// [`take_show_all`](Preview::take_show_all)).
-    wants_all: bool,
-    /// Which button the mouse is over, lit while it is.
-    hover: Over,
-    /// The last press was on the toggle or the Pin button: a drag from there selects nothing.
-    pressed_toggle: bool,
+    /// The last press was on a button: a drag from there selects nothing.
+    pressed_button: bool,
     /// The last press was on an audio or video player: a quick second one is a click too.
     pressed_player: bool,
     /// A wheel notch turns a whole page (`[wheel_turns_pages]`), for documents with pages.
     page_wheel: bool,
-    /// A Fill/Fit choice the user made that the window has not saved yet.
-    view_change: Option<(&'static str, ViewMode)>,
     /// The drag under way moves the content instead of selecting.
     pan: Option<Pan>,
     /// Pixels the mouse moves before a press becomes a pan.
@@ -149,28 +141,14 @@ impl Preview {
             painted: false,
             swapped: false,
             selection: Selection::None,
-            toggle: ViewToggle::default(),
-            pin_button: PinButton::default(),
-            pin: None,
-            shield: Shield::default(),
-            protection: None,
-            caption: None,
-            title: String::new(),
-            open: false,
-            title_bar: TitleBar::default(),
+            buttons: Buttons::default(),
             thumbnails: false,
-            strip: Strip::default(),
             thumbs_pending: false,
             shown_at: None,
             thumbs_wait: None,
-            show_all: ShowAllBar::default(),
-            asking_all: false,
-            wants_all: false,
-            hover: Over::Nothing,
-            pressed_toggle: false,
+            pressed_button: false,
             pressed_player: false,
             page_wheel: false,
-            view_change: None,
             pan: None,
             drag_slop: DRAG_SLOP,
             text_lines: None,
@@ -198,12 +176,11 @@ impl Preview {
     /// Shows another file, at the top and at its default fit (zoom 1). The window repaints.
     pub fn swap(&mut self, doc: Box<dyn Document>) {
         self.doc = doc;
-        self.strip.clear();
+        self.buttons.strip.clear();
         self.selection.clear();
         self.pan = None;
         self.text_lines = None;
-        self.asking_all = false;
-        self.wants_all = false;
+        self.buttons.forget_question();
         self.swapped = true;
         self.pressed_player = false;
         // The window sets it again for a document with pages.
@@ -219,29 +196,7 @@ impl Preview {
         self.selection.clear();
         self.pan = None;
         self.text_lines = None;
-        self.asking_all = false;
-        self.wants_all = false;
-    }
-
-    /// True once, after "Show all" was chosen: the window opens the file again with every
-    /// part (see [`ShownFile::show_all`](crate::shown::ShownFile::show_all)).
-    pub fn take_show_all(&mut self) -> bool {
-        std::mem::take(&mut self.wants_all)
-    }
-
-    /// A press on the "Show all" bar: the button reads the rest, or first asks when it may
-    /// use more than [`show_all::ASK_OVER`]; "Cancel" puts the button back.
-    fn press_show_all(&mut self, hit: show_all::Hit) {
-        let Some(cost) = self.doc.show_all() else { return };
-        match hit {
-            show_all::Hit::ShowAll if self.asking_all || !cost.asks() => {
-                self.asking_all = false;
-                self.wants_all = true;
-            }
-            show_all::Hit::ShowAll => self.asking_all = true,
-            show_all::Hit::Cancel => self.asking_all = false,
-            show_all::Hit::Bar => {}
-        }
+        self.buttons.forget_question();
     }
 
     /// Fill or Fit, from the settings, for the document just opened or swapped in. Not a
@@ -256,18 +211,16 @@ impl Preview {
         self.page_wheel = on;
     }
 
-    /// F, or a click on the toggle's other half: switches between Fill and Fit. True when the
-    /// document has the toggle (the window repaints and saves [`take_view_change`](Self::take_view_change)).
-    pub fn toggle_view(&mut self) -> bool {
+    /// F, or a click on Fill / Fit: switches between them, in a document that has them.
+    pub fn toggle_view(&mut self) -> Press {
         self.set_view(self.vp.mode.other())
     }
 
     /// Switches to `mode` at zoom 1, keeping the page at the top of the window in view.
-    /// True when the view changed.
-    fn set_view(&mut self, mode: ViewMode) -> bool {
-        let Some(key) = self.doc.view_key() else { return false };
+    fn set_view(&mut self, mode: ViewMode) -> Press {
+        let Some(key) = self.doc.view_key() else { return Press::Nothing };
         if mode == self.vp.mode {
-            return false;
+            return Press::Nothing;
         }
         let page = self.doc.page_at(&self.vp);
         self.vp = self.vp.zoomed(1.0);
@@ -275,8 +228,7 @@ impl Preview {
         let top = page.and_then(|p| self.doc.page_scroll(&self.vp, p)).unwrap_or(0);
         self.vp = self.vp.scrolled(0, top);
         self.selection = Selection::None;
-        self.view_change = Some((key, mode));
-        true
+        Press::SaveView(key, mode)
     }
 
     /// Scrolls so page `page` is at the top. True when it moved.
@@ -286,29 +238,16 @@ impl Preview {
         std::mem::replace(&mut self.vp, next) != next
     }
 
-    /// The Fill/Fit choice made since the last call, for the window to save (view key, mode).
-    pub fn take_view_change(&mut self) -> Option<(&'static str, ViewMode)> {
-        self.view_change.take()
-    }
-
-    /// True if window point (`x`, `y`) is on the Fill / Fit toggle (the window shows an arrow).
-    pub fn over_toggle(&self, x: i32, y: i32) -> bool {
-        self.toggle.hit(x, y).is_some() || self.bar_hit(x, y) == Some(Button::View)
-    }
-
-    /// The title bar button at content point (`x`, `y`), if any.
-    fn bar_hit(&self, x: i32, y: i32) -> Option<Button> {
-        self.caption.and_then(|_| self.title_bar.hit(x, y))
+    /// The button at content point (`x`, `y`), wherever it is drawn.
+    pub fn button_at(&self, x: i32, y: i32) -> Option<Hit> {
+        self.buttons.at(x, y)
     }
 
     /// Gives the Preview a title bar of its own (`Some`), or leaves the title to Windows or
     /// the host (`None`). With one, every point the window passes is in content coordinates:
     /// window y less the strip's height, so the strip lies at negative y. The window repaints.
     pub fn set_caption(&mut self, caption: Option<Caption>) {
-        self.caption = caption.filter(|c| c.height > 0);
-        if self.caption.is_none() {
-            self.title_bar = TitleBar::default();
-        }
+        self.buttons.set_caption(caption);
     }
 
     /// Shows page thumbnails beside paged documents, or not. The window repaints.
@@ -327,18 +266,18 @@ impl Preview {
     /// The thumbnail strip's width, 0 when there is none: client x less this (and y less
     /// [`caption_height`](Self::caption_height)) is the content's point.
     pub fn strip_width(&self) -> i32 {
-        self.strip.width()
+        self.buttons.strip.width()
     }
 
     /// True if content point (`x`, `y`) is on the thumbnail strip (the wheel scrolls it).
     pub fn over_strip(&self, x: i32, y: i32) -> bool {
-        self.strip.on_strip(x, y)
+        matches!(self.button_at(x, y), Some(Hit::Strip(_)))
     }
 
     /// A wheel turn over the thumbnail strip. True when it moved (the window repaints).
     pub fn wheel_strip(&mut self, notches: i32) -> bool {
         let ui = self.vp.zoomed(1.0);
-        self.strip.wheel(notches, &ui)
+        self.buttons.strip.wheel(notches, &ui)
     }
 
     /// Thumbnails were left blank last paint, to keep it quick: the window paints again once
@@ -354,76 +293,36 @@ impl Preview {
 
     /// The title bar's height, 0 when the Preview has none.
     pub fn caption_height(&self) -> i32 {
-        self.caption.map_or(0, |c| c.height)
+        self.buttons.caption().map_or(0, |c| c.height)
     }
 
     /// The file's name for the title bar, and whether it offers Open. The window repaints.
     pub fn set_title(&mut self, title: &str, open: bool) {
-        self.title = title.to_string();
-        self.open = open;
+        self.buttons.title = title.to_string();
+        self.buttons.open = open;
     }
 
     /// True if content point (`x`, `y`) is on a button of the title bar (the window lets
     /// Windows handle the rest of the strip: dragging, the window menu, double-click).
     pub fn over_title_button(&self, x: i32, y: i32) -> bool {
-        self.bar_hit(x, y).is_some()
-    }
-
-    /// True if content point (`x`, `y`) is on the title bar's Open button: a press there opens
-    /// the file in its default app (the window does that).
-    pub fn over_open(&self, x: i32, y: i32) -> bool {
-        self.open && self.bar_hit(x, y) == Some(Button::Open)
+        self.buttons.in_title_bar(x, y).is_some()
     }
 
     /// Shows the Pin button, saying whether the window is pinned, or hides it (`None`).
     /// The window repaints.
     pub fn set_pinned(&mut self, pinned: Option<bool>) {
-        self.pin = pinned;
+        self.buttons.pin = pinned;
     }
 
     /// Shows the shield saying how this Preview is protected, or hides it (`None`).
     pub fn set_protection(&mut self, protection: Option<Protection>) {
-        self.protection = protection;
-    }
-
-    /// True if window point (`x`, `y`) is on the shield (a press there does nothing).
-    pub fn over_shield(&self, x: i32, y: i32) -> bool {
-        self.protection.is_some() && (self.shield.hit(x, y) || self.bar_hit(x, y) == Some(Button::Shield))
-    }
-
-    /// True if window point (`x`, `y`) is on the Pin button: a press there pins or unpins the
-    /// window (the window does that, see [`press`](Self::press)).
-    pub fn over_pin(&self, x: i32, y: i32) -> bool {
-        self.pin.is_some() && (self.pin_button.hit(x, y) || self.bar_hit(x, y) == Some(Button::Pin))
-    }
-
-    /// True if window point (`x`, `y`) is on a button drawn over the content.
-    fn over_button(&self, x: i32, y: i32) -> bool {
-        self.over_toggle(x, y)
-            || self.over_pin(x, y)
-            || self.over_shield(x, y)
-            || self.over_open(x, y)
-            || self.strip.on_strip(x, y)
-            || self.show_all.hit(x, y).is_some()
+        self.buttons.protection = protection;
     }
 
     /// The mouse moved to (`x`, `y`) with no button down (or left the window: pass -1, -1).
-    /// True when the toggle or the Pin button lights up or dims (the window repaints).
+    /// True when a button lights up or dims (the window repaints).
     pub fn hover(&mut self, x: i32, y: i32) -> bool {
-        let over = if self.over_toggle(x, y) {
-            Over::Toggle
-        } else if self.over_pin(x, y) {
-            Over::Pin
-        } else if self.over_shield(x, y) {
-            Over::Shield
-        } else if self.over_open(x, y) {
-            Over::Open
-        } else if let Some(hit) = self.show_all.hit(x, y) {
-            Over::ShowAll(hit)
-        } else {
-            Over::Nothing
-        };
-        std::mem::replace(&mut self.hover, over) != over
+        self.buttons.hover(x, y)
     }
 
     /// The monitor's DPI scale changed (or is first known). The window repaints.
@@ -532,39 +431,50 @@ impl Preview {
         }
     }
 
-    /// A mouse press at client point (`x`, `y`): a sheet tab or a link as in [`click`](Self::click),
-    /// the start of a pan where [`pans_from`](Self::pans_from) (off the text of a page or picture
-    /// bigger than the window), otherwise the start of a cell or text selection (`extend`: Shift
-    /// held, so the selection grows to here). True when the window repaints.
-    ///
-    /// A press on the Pin button changes nothing here: the window checks
-    /// [`over_pin`](Self::over_pin) first and pins or unpins itself.
-    pub fn press(&mut self, x: i32, y: i32, extend: bool, measure: &dyn Measure) -> bool {
-        self.pressed_toggle = false;
-        // Taken before the click: one that opens a player (a row of an archive) isn't on it yet.
-        self.pressed_player = self.doc.stop_before_exit();
-        if self.over_pin(x, y) || self.over_shield(x, y) || self.over_open(x, y) {
-            self.pressed_toggle = true;
-            return false;
+    /// A left press at client point (`x`, `y`), and what it asks of the window. A button answers
+    /// every kind of click alike, except that most ignore a [second click](Hit::takes_second_click).
+    /// Off the buttons it is a sheet tab or a link as in [`click`](Self::click), the start of a
+    /// pan where [`pans_from`](Self::pans_from) (off the text of a page or picture bigger than
+    /// the window), otherwise the start of a cell or text selection. With Ctrl the pan starts
+    /// over text and cells too; a double-click selects the word,
+    /// or on an audio or video player is a second click.
+    pub fn press(&mut self, x: i32, y: i32, click: Click, measure: &dyn Measure) -> Press {
+        let button = self.button_at(x, y);
+        self.pressed_button = button.is_some();
+        if click != Click::Double {
+            // Taken before the click: one that opens a player (a row of an archive) isn't on it yet.
+            self.pressed_player = self.doc.stop_before_exit();
         }
-        if self.bar_hit(x, y) == Some(Button::View) {
-            self.pressed_toggle = true;
-            return self.toggle_view();
+        if let Some(hit) = button {
+            return if click == Click::Double && !hit.takes_second_click() { Press::Nothing } else { self.press_button(hit) };
         }
-        if self.strip.on_strip(x, y) {
-            self.pressed_toggle = true;
-            return self.strip.hit(x, y).is_some_and(|page| self.go_to_page(page));
+        Press::repaint_if(match click {
+            Click::Plain => self.press_content(x, y, false, measure),
+            Click::Shift => self.press_content(x, y, true, measure),
+            Click::Ctrl => self.ctrl_press_content(x, y, measure),
+            // Play, pause and the speaker answer every click, however quick.
+            Click::Double if self.pressed_player => self.click_with(x, y, false, false, measure),
+            Click::Double => self.selection.double_click(self.doc.as_mut(), &self.vp, x, y, measure),
+        })
+    }
+
+    fn press_button(&mut self, hit: Hit) -> Press {
+        match hit {
+            Hit::Pin => Press::Pin,
+            Hit::Open => Press::Open,
+            Hit::Shield => Press::Nothing,
+            Hit::View(Some(mode)) => self.set_view(mode),
+            Hit::View(None) => self.toggle_view(),
+            Hit::Strip(page) => Press::repaint_if(page.is_some_and(|p| self.go_to_page(p))),
+            Hit::ShowAll(hit) => match self.doc.show_all() {
+                Some(cost) if self.buttons.press_show_all(hit, cost) => Press::ShowAll,
+                _ => Press::Repaint,
+            },
         }
-        if let Some(mode) = self.toggle.hit(x, y) {
-            self.pressed_toggle = true;
-            self.set_view(mode);
-            return true;
-        }
-        if let Some(hit) = self.show_all.hit(x, y) {
-            self.pressed_toggle = true;
-            self.press_show_all(hit);
-            return true;
-        }
+    }
+
+    /// A press off the buttons, `extend` with Shift held. True when the window repaints.
+    fn press_content(&mut self, x: i32, y: i32, extend: bool, measure: &dyn Measure) -> bool {
         if self.tabs.hit(x, y).is_some() || self.tabs.below(y) {
             return self.click(x, y, measure);
         }
@@ -585,17 +495,13 @@ impl Preview {
     /// [`pans_from`](Self::pans_from): the drag that follows moves the content with the mouse,
     /// once it is past the drag threshold. Ends with [`release`](Self::release).
     pub fn pan_press(&mut self, x: i32, y: i32) {
-        self.pressed_toggle = false;
+        self.pressed_button = false;
         self.pan = Some(Pan { from: (x, y), scroll: (self.vp.scroll_x, self.vp.scroll_y), moving: false });
     }
 
-    /// Ctrl+press at (`x`, `y`): the drag that follows moves the content, over text and cells
-    /// too. On the Fill / Fit toggle it is a plain press instead. True when the window repaints.
-    pub fn ctrl_press(&mut self, x: i32, y: i32, measure: &dyn Measure) -> bool {
-        if self.over_button(x, y) {
-            return self.press(x, y, false, measure);
-        }
-        self.pressed_player = self.doc.stop_before_exit();
+    /// A Ctrl+press off the buttons: the drag that follows moves the content, over text and
+    /// cells too. True when the window repaints.
+    fn ctrl_press_content(&mut self, x: i32, y: i32, measure: &dyn Measure) -> bool {
         // A row of an archive's listing: Ctrl+click picks it.
         if self.doc.clickable_at(&self.vp, measure, x, y) {
             return self.click_with(x, y, true, false, measure);
@@ -620,7 +526,7 @@ impl Preview {
     pub fn pans_from(&mut self, x: i32, y: i32, measure: &dyn Measure) -> bool {
         self.doc.view_key().is_some()
             && self.can_pan()
-            && !self.over_button(x, y)
+            && self.button_at(x, y).is_none()
             && !self.on_text(x, y, measure)
     }
 
@@ -650,7 +556,7 @@ impl Preview {
     pub fn pointer(&mut self, x: i32, y: i32, ctrl: bool, measure: &dyn Measure) -> Pointer {
         if self.pan.is_some() {
             Pointer::Grab
-        } else if self.over_button(x, y) || self.doc.clickable_at(&self.vp, measure, x, y) {
+        } else if self.button_at(x, y).is_some() || self.doc.clickable_at(&self.vp, measure, x, y) {
             Pointer::Arrow
         } else if ctrl && self.can_pan() {
             Pointer::Hand
@@ -683,7 +589,7 @@ impl Preview {
         if self.pan.is_some() {
             return self.pan_to(x, y);
         }
-        if self.pressed_toggle {
+        if self.pressed_button {
             return false;
         }
         // A drag the document took (a media preview's volume slider).
@@ -701,31 +607,6 @@ impl Preview {
     /// [`Document::take_volume`]), for the window to save.
     pub fn take_volume(&mut self) -> Option<u8> {
         self.doc.take_volume()
-    }
-
-    /// A double-click at client point (`x`, `y`): selects the word there, or on an audio or
-    /// video player is a second click. True when the window repaints.
-    pub fn double_click(&mut self, x: i32, y: i32, measure: &dyn Measure) -> bool {
-        // The second click of a quick double-click on the toggle.
-        if let Some(mode) = self.toggle.hit(x, y) {
-            return self.set_view(mode);
-        }
-        // The second click of a quick double-click on Pin or Show all does nothing more.
-        if self.strip.on_strip(x, y) {
-            return false;
-        }
-        if self.bar_hit(x, y).is_some() {
-            // Each click on the title bar's Fill / Fit flips it; the second one comes here.
-            return self.bar_hit(x, y) == Some(Button::View) && self.toggle_view();
-        }
-        if self.over_pin(x, y) || self.over_shield(x, y) || self.show_all.hit(x, y).is_some() {
-            return false;
-        }
-        if self.pressed_player {
-            // Play, pause and the speaker answer every click, however quick.
-            return self.click_with(x, y, false, false, measure);
-        }
-        self.selection.double_click(self.doc.as_mut(), &self.vp, x, y, measure)
     }
 
     /// Ctrl+A. True when the window repaints.
@@ -747,7 +628,7 @@ impl Preview {
     /// Scrolls by `dy` pixels, kept inside the content: a drag past the window's edge.
     /// The window repaints.
     pub fn scroll_by(&mut self, dy: i32) {
-        if self.pressed_toggle {
+        if self.pressed_button {
             return;
         }
         self.vp = self.vp.scrolled(self.vp.scroll_x, self.vp.scroll_y.saturating_add(dy)).clamped(self.extent);
@@ -765,13 +646,13 @@ impl Preview {
             (Color::hex(0xDDDDDD), Color::hex(0xC4C4C4), Color::hex(0xF4F4F4))
         };
         let accent = if dark { Color::hex(0x4CC2FF) } else { Color::hex(0x0067C0) };
-        let w = self.strip.width();
+        let w = self.buttons.strip.width();
         frame.fill(Rect::new(-w, 0, w, self.vp.height), bg);
         frame.fill(Rect::new(-ui.px(1), 0, ui.px(1), self.vp.height), edge);
         let started = std::time::Instant::now();
         let mut pending = false;
         let mut drew = 0;
-        for &(page, r) in self.strip.slots() {
+        for &(page, r) in self.buttons.strip.slots() {
             let b = ui.px(2);
             if Some(page) == current {
                 frame.fill(Rect::new(r.x - 2 * b, r.y - 2 * b, r.w + 4 * b, r.h + 4 * b), accent);
@@ -794,7 +675,7 @@ impl Preview {
     /// the content (e.g. after a resize): when the first answer says it is out of range, the
     /// document is asked again at the clamped position, so it is viewed once or twice.
     pub fn paint(&mut self, width: i32, height: i32, measure: &dyn Measure) -> (Frame, PaintKind) {
-        let caption = self.caption;
+        let caption = self.buttons.caption();
         let bar_h = caption.map_or(0, |c| c.height);
         let ui = self.vp.zoomed(1.0);
         let pages = self.doc.page_count().filter(|_| self.thumbnails);
@@ -813,36 +694,10 @@ impl Preview {
         frame.marks = self.selection.marks(self.doc.as_mut(), &self.vp, measure);
         self.steps = frame.steps;
         self.extent = frame.extent;
-        self.toggle = match self.doc.view_key() {
-            Some(_) if caption.is_none() => ViewToggle::place(&self.vp),
-            _ => ViewToggle::default(),
-        };
-        self.toggle.draw(&mut frame, &self.vp, self.vp.mode, self.hover == Over::Toggle);
-        self.pin_button = match self.pin {
-            Some(_) if caption.is_none() => PinButton::place(&self.vp, self.toggle.left()),
-            _ => PinButton::default(),
-        };
-        self.shield = match self.protection {
-            Some(_) if caption.is_none() => Shield::place(&self.vp, self.pin_button.left().or(self.toggle.left())),
-            _ => Shield::default(),
-        };
-        self.show_all = match self.doc.show_all() {
-            Some(cost) => {
-                // Above a workbook's sheet tabs.
-                let bottom = self.tabs.tab_rect(0).map_or(self.vp.height, |r| r.y.min(self.vp.height));
-                let hover = match self.hover {
-                    Over::ShowAll(hit) => Some(hit),
-                    _ => None,
-                };
-                ShowAllBar::draw(&mut frame, &self.vp, bottom, cost, self.asking_all, hover, measure)
-            }
-            None => ShowAllBar::default(),
-        };
-        // Drawn last, so its hint lies over the toggle too.
-        self.pin_button.draw(&mut frame, &self.vp, self.pin == Some(true), self.hover == Over::Pin, measure);
-        if let Some(p) = &self.protection {
-            self.shield.draw(&mut frame, &self.vp, p, self.hover == Over::Shield, measure);
-        }
+        let view = self.doc.view_key().map(|_| self.vp.mode);
+        // "Show all" goes above a workbook's sheet tabs.
+        let bottom = self.tabs.tab_rect(0).map_or(self.vp.height, |r| r.y.min(self.vp.height));
+        self.buttons.draw_over_content(&mut frame, &self.vp, view, self.doc.show_all(), bottom, measure);
         // Thumbnails are left blank in a first paint (of the window or of a new file), so the
         // page shows as soon as it would without them.
         let first = !self.painted || self.swapped;
@@ -854,7 +709,7 @@ impl Preview {
         if strip_w > 0 {
             let current = self.doc.page_at(&self.vp);
             let doc = &self.doc;
-            self.strip.layout(&ui, strip_w, self.vp.height, pages.unwrap_or(0), current, |i| doc.page_shape(i));
+            self.buttons.strip.layout(&ui, strip_w, self.vp.height, pages.unwrap_or(0), current, |i| doc.page_shape(i));
             let costly = self.doc.thumbnails_costly();
             let open_ms = self.shown_at.map_or(0, |t| t.elapsed().as_millis() as u64);
             let waiting = costly && open_ms < COSTLY_THUMB_WAIT_MS;
@@ -864,7 +719,7 @@ impl Preview {
             let pending = self.draw_strip(&mut frame, current, first || waiting, measure);
             self.thumbs_pending = pending && !waiting;
         } else {
-            self.strip.clear();
+            self.buttons.strip.clear();
         }
         if caption.is_some() || strip_w > 0 {
             // The selection's highlight is drawn after every item: keep it off the title bar
@@ -881,25 +736,9 @@ impl Preview {
                 m.h > 0 && m.w > 0
             });
         }
-        if let Some(caption) = caption {
-            let hover = match self.hover {
-                Over::Toggle => Some(Button::View),
-                Over::Pin => Some(Button::Pin),
-                Over::Shield => Some(Button::Shield),
-                Over::Open => Some(Button::Open),
-                _ => None,
-            };
+        if caption.is_some() {
             let page = self.doc.page_at(&self.vp).zip(self.doc.page_count());
-            let content = Content {
-                title: &self.title,
-                page,
-                view: self.doc.view_key().map(|_| self.vp.mode),
-                pinned: self.pin,
-                protection: self.protection.as_ref(),
-                open: self.open,
-                hover,
-            };
-            self.title_bar = TitleBar::draw(&mut frame, &self.vp, -strip_w, caption, &content, measure);
+            self.buttons.draw_title_bar(&mut frame, &self.vp, -strip_w, view, page, measure);
         }
         let kind = if !self.painted {
             PaintKind::First

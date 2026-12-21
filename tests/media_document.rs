@@ -11,7 +11,7 @@ use qlite::documents::{
     platform::PORTABLE,
     Bitmap, Document, FixedMeasure, Item, OpenContext, Viewport,
 };
-use qlite::preview::Preview;
+use qlite::preview::{Click, Press, Preview};
 use support::{media_engine::SimEngine, TempDir};
 
 fn vp() -> Viewport {
@@ -84,15 +84,15 @@ fn a_quick_second_click_on_play_or_the_speaker_counts() {
     p.paint(800, 600, &FixedMeasure);
     let mid = |r: documents::Rect| (r.x + r.w / 2, r.y + r.h / 2);
     let (x, y) = mid(layout(&vp(), true).button);
-    p.press(x, y, false, &FixedMeasure);
+    let _ = p.press(x, y, Click::Plain, &FixedMeasure);
     p.paint(800, 600, &FixedMeasure);
-    assert!(p.double_click(x, y, &FixedMeasure));
+    assert_eq!(p.press(x, y, Click::Double, &FixedMeasure), Press::Repaint);
     p.paint(800, 600, &FixedMeasure);
     assert_eq!(e.steps(), [Step::Pause, Step::Start(None)]);
     let (x, y) = mid(layout(&vp(), true).speaker);
-    p.press(x, y, false, &FixedMeasure);
+    let _ = p.press(x, y, Click::Plain, &FixedMeasure);
     p.paint(800, 600, &FixedMeasure);
-    assert!(p.double_click(x, y, &FixedMeasure));
+    assert_eq!(p.press(x, y, Click::Double, &FixedMeasure), Press::Repaint);
     p.paint(800, 600, &FixedMeasure);
     assert_eq!(e.steps(), [Step::Volume(0), Step::Volume(100)]);
 }
@@ -103,7 +103,7 @@ fn a_second_click_from_before_the_player_opened_leaves_it_playing() {
     let (e, doc) = playing("clip.mp4", true, 60);
     let mut p = Preview::new(doc);
     p.paint(800, 600, &FixedMeasure);
-    assert!(!p.double_click(400, 200, &FixedMeasure));
+    assert_eq!(p.press(400, 200, Click::Double, &FixedMeasure), Press::Nothing);
     p.paint(800, 600, &FixedMeasure);
     assert_eq!(e.steps(), []);
 }

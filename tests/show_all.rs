@@ -8,7 +8,7 @@ use std::io::Write;
 
 use qlite::{
     documents::{self, show_all::AllCost, Color, Document, FixedMeasure, Frame, Host, Item, Measure, OpenContext, Rect, Size, Steps, Viewport},
-    preview::Preview,
+    preview::{Click, Press, Preview},
     shown::ShownFile,
 };
 use support::{write_xlsx, Cell::*, TempDir};
@@ -197,9 +197,7 @@ fn the_button_says_the_cost_and_a_click_asks_for_every_part() {
     let (f, _) = p.paint(800, 600, &FixedMeasure);
     let (x, y) = find(&f, "Show all, may use about 30 MB").expect("the button shows the cost");
     assert!(y > 500, "at the bottom of the window: {y}");
-    assert!(p.press(x, y, false, &FixedMeasure));
-    assert!(p.take_show_all(), "under 200 MB a click is enough");
-    assert!(!p.take_show_all(), "taken once");
+    assert_eq!(p.press(x, y, Click::Plain, &FixedMeasure), Press::ShowAll, "under 200 MB a click is enough");
 }
 
 #[test]
@@ -207,8 +205,7 @@ fn a_ctrl_click_on_the_button_is_a_click() {
     let mut p = Preview::new(Box::new(Capped(AllCost::About(30 << 20))));
     let (f, _) = p.paint(800, 600, &FixedMeasure);
     let (x, y) = find(&f, "Show all, may use").unwrap();
-    assert!(p.ctrl_press(x, y, &FixedMeasure));
-    assert!(p.take_show_all());
+    assert_eq!(p.press(x, y, Click::Ctrl, &FixedMeasure), Press::ShowAll);
 }
 
 #[test]
@@ -216,18 +213,16 @@ fn over_200_mb_a_click_asks_first_and_cancel_puts_the_button_back() {
     let mut p = Preview::new(Box::new(Capped(AllCost::About(900 << 20))));
     let (f, _) = p.paint(800, 600, &FixedMeasure);
     let (x, y) = find(&f, "Show all, may use about 900 MB").unwrap();
-    p.press(x, y, false, &FixedMeasure);
-    assert!(!p.take_show_all(), "it asks first");
+    assert_eq!(p.press(x, y, Click::Plain, &FixedMeasure), Press::Repaint, "it asks first");
     let (f, _) = p.paint(800, 600, &FixedMeasure);
     assert!(find(&f, "Showing all of it may use about 900 MB of memory.").is_some(), "{:?}", f.texts());
     let (cx, cy) = find(&f, "Cancel").unwrap();
-    p.press(cx, cy, false, &FixedMeasure);
-    assert!(!p.take_show_all());
+    assert_eq!(p.press(cx, cy, Click::Plain, &FixedMeasure), Press::Repaint);
     let (f, _) = p.paint(800, 600, &FixedMeasure);
     assert!(find(&f, "Cancel").is_none());
 
     let (x, y) = find(&f, "Show all, may use").unwrap();
-    p.press(x, y, false, &FixedMeasure);
+    let _ = p.press(x, y, Click::Plain, &FixedMeasure);
     let (f, _) = p.paint(800, 600, &FixedMeasure);
     let (x, y) = f
         .items
@@ -237,8 +232,7 @@ fn over_200_mb_a_click_asks_first_and_cancel_puts_the_button_back() {
             _ => None,
         })
         .unwrap();
-    p.press(x, y, false, &FixedMeasure);
-    assert!(p.take_show_all(), "the answer reads the rest");
+    assert_eq!(p.press(x, y, Click::Plain, &FixedMeasure), Press::ShowAll, "the answer reads the rest");
 }
 
 #[test]

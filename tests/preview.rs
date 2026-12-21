@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use qlite::{
     documents::{view_with_tabs, Color, Document, FixedMeasure, Frame, Measure, Nav, Rect, Size, Steps, Viewport},
-    preview::{PaintKind, Preview},
+    preview::{Click, Hit, PaintKind, Press, Preview},
 };
 
 const STEPS: Steps = Steps { line_x: 50, line_y: 20, page_y: 280, wheel_y: 60 };
@@ -223,7 +223,7 @@ mod fill_fit {
         page_stack::{PageSource, PageStack, PagedDocument, PlacedPage},
         Color, Document, FixedMeasure, Frame, Measure, Nav, Size, ViewMode,
     };
-    use qlite::preview::Preview;
+    use qlite::preview::{Click, Hit, Press, Preview};
 
     struct Pages;
 
@@ -253,21 +253,18 @@ mod fill_fit {
         let mut p = preview(ViewMode::Fill);
         let t = texts(&mut p);
         assert!(t.contains(&"Fill".to_string()) && t.contains(&"Fit".to_string()), "{t:?}");
-        assert!(p.over_toggle(1000 - 9, 9), "top-right corner");
-        assert!(!p.over_toggle(500, 300));
+        assert_eq!(p.button_at(1000 - 9, 9), Some(Hit::View(Some(ViewMode::Fit))), "top-right corner");
+        assert_eq!(p.button_at(500, 300), None);
     }
 
     #[test]
     fn clicking_fit_switches_and_asks_the_window_to_save_it() {
         let mut p = preview(ViewMode::Fill);
-        assert!(p.press(1000 - 12, 12, false, &FixedMeasure), "the Fit half");
+        assert_eq!(p.press(1000 - 12, 12, Click::Plain, &FixedMeasure), Press::SaveView("pdf", ViewMode::Fit), "the Fit half");
         assert_eq!(p.viewport().mode, ViewMode::Fit);
-        assert_eq!(p.take_view_change(), Some(("pdf", ViewMode::Fit)));
-        assert_eq!(p.take_view_change(), None, "saved once");
         // Clicking the lit half again changes nothing.
         p.paint(1000, 700, &FixedMeasure);
-        p.press(1000 - 12, 12, false, &FixedMeasure);
-        assert_eq!(p.take_view_change(), None);
+        assert_eq!(p.press(1000 - 12, 12, Click::Plain, &FixedMeasure), Press::Nothing);
     }
 
     #[test]
@@ -281,10 +278,10 @@ mod fill_fit {
         p.scroll_by(page3 + 100);
         p.paint(1000, 700, &FixedMeasure);
         assert_eq!(p.document().page_at(&p.viewport()), Some(3));
-        assert!(p.toggle_view());
+        assert_eq!(p.toggle_view(), Press::SaveView("pdf", ViewMode::Fit));
         assert_eq!((p.viewport().zoom, p.viewport().mode), (1.0, ViewMode::Fit));
         assert_eq!(p.viewport().scroll_y, 3 * 692, "page 4 at the top");
-        assert!(p.toggle_view());
+        assert_eq!(p.toggle_view(), Press::SaveView("pdf", ViewMode::Fill));
         assert_eq!(p.viewport().mode, ViewMode::Fill);
         assert_eq!(p.viewport().scroll_y, 3 * 1320, "still page 4");
     }
@@ -354,7 +351,7 @@ mod fill_fit {
     #[test]
     fn a_drag_from_the_toggle_selects_nothing() {
         let mut p = preview(ViewMode::Fill);
-        p.press(1000 - 50, 12, false, &FixedMeasure);
+        let _ = p.press(1000 - 50, 12, Click::Plain, &FixedMeasure);
         assert!(!p.drag(300, 400, &FixedMeasure));
         assert_eq!(p.copy(&FixedMeasure), None);
     }
@@ -364,13 +361,11 @@ mod fill_fit {
         let mut p = preview(ViewMode::Fill);
         p.set_pinned(Some(false));
         p.paint(1000, 700, &FixedMeasure);
-        assert!(p.over_toggle(1000 - 12, 12) && !p.over_pin(1000 - 12, 12));
+        assert_eq!(p.button_at(1000 - 12, 12), Some(Hit::View(Some(ViewMode::Fit))));
         // The toggle is 2 x 34 wide from 8 px in; the button ends 6 px left of it.
-        assert!(p.over_pin(1000 - 8 - 68 - 6 - 2, 12));
-        assert!(!p.over_toggle(1000 - 8 - 68 - 6 - 2, 12));
+        assert_eq!(p.button_at(1000 - 8 - 68 - 6 - 2, 12), Some(Hit::Pin));
         // The press goes to the window (it pins), and changes no view.
-        assert!(!p.press(1000 - 8 - 68 - 6 - 2, 12, false, &FixedMeasure));
-        assert_eq!(p.take_view_change(), None);
+        assert_eq!(p.press(1000 - 8 - 68 - 6 - 2, 12, Click::Plain, &FixedMeasure), Press::Pin);
     }
 
     #[test]
@@ -388,9 +383,8 @@ fn documents_without_a_view_choice_have_no_toggle() {
     let mut p = Preview::new(doc);
     let (f, _) = paint(&mut p);
     assert!(!f.texts().contains(&"Fit"));
-    assert!(!p.toggle_view());
-    assert!(!p.over_toggle(400 - 9, 9));
-    assert_eq!(p.take_view_change(), None);
+    assert_eq!(p.toggle_view(), Press::Nothing);
+    assert_eq!(p.button_at(400 - 9, 9), None);
 }
 
 /// Moving the content with the mouse: a left drag off the text of a page or picture bigger
@@ -400,7 +394,7 @@ mod pan {
         page_stack::{PageSource, PageStack, PagedDocument, PlacedPage},
         Color, Document, FixedMeasure, Frame, Measure, Nav, Rect, Size, TextStyle, ViewMode,
     };
-    use qlite::preview::{Pointer, Preview};
+    use qlite::preview::{Click, Pointer, Preview};
 
     /// Pages with one line of text near the top of each: "Hello world" at (100, 100) of the page.
     struct Pages;
@@ -452,7 +446,7 @@ mod pan {
         let before = p.viewport();
         assert!(before.scroll_x > 0 && before.scroll_y > 0);
         assert_eq!(p.pointer(900, 650, false, &FixedMeasure), Pointer::Hand);
-        p.press(900, 650, false, &FixedMeasure);
+        let _ = p.press(900, 650, Click::Plain, &FixedMeasure);
         assert!(p.panning());
         assert_eq!(p.pointer(900, 650, false, &FixedMeasure), Pointer::Grab);
         assert!(!p.drag(902, 648, &FixedMeasure), "inside the drag threshold: nothing moves");
@@ -467,7 +461,7 @@ mod pan {
     #[test]
     fn a_pan_stops_at_the_edges() {
         let mut p = zoomed();
-        p.press(900, 650, false, &FixedMeasure);
+        let _ = p.press(900, 650, Click::Plain, &FixedMeasure);
         p.drag(5000, 5000, &FixedMeasure);
         assert_eq!((p.viewport().scroll_x, p.viewport().scroll_y), (0, 0));
     }
@@ -478,7 +472,7 @@ mod pan {
         let (x, y) = text_point(&mut p);
         assert_eq!(p.pointer(x, y, false, &FixedMeasure), Pointer::Text);
         let before = p.viewport();
-        p.press(x - 10, y, false, &FixedMeasure);
+        let _ = p.press(x - 10, y, Click::Plain, &FixedMeasure);
         assert!(!p.panning());
         p.drag(x + 200, y, &FixedMeasure);
         assert_eq!(p.viewport(), before, "selecting does not move the content");
@@ -504,7 +498,7 @@ mod pan {
         let (x, y) = text_point(&mut p);
         assert_eq!(p.pointer(x, y, true, &FixedMeasure), Pointer::Hand);
         let before = p.viewport();
-        p.ctrl_press(x, y, &FixedMeasure);
+        let _ = p.press(x, y, Click::Ctrl, &FixedMeasure);
         assert!(p.drag(x + 30, y + 30, &FixedMeasure));
         assert_eq!((p.viewport().scroll_x, p.viewport().scroll_y), (before.scroll_x - 30, before.scroll_y - 30));
         p.release();
@@ -514,7 +508,7 @@ mod pan {
     #[test]
     fn a_ctrl_press_on_the_toggle_still_switches_the_view() {
         let mut p = zoomed();
-        p.ctrl_press(1000 - 50, 12, &FixedMeasure);
+        let _ = p.press(1000 - 50, 12, Click::Ctrl, &FixedMeasure);
         assert!(!p.panning());
         assert_eq!(p.viewport().mode, ViewMode::Fill);
     }
@@ -523,7 +517,7 @@ mod pan {
     fn the_toggle_never_pans() {
         let mut p = zoomed();
         assert_eq!(p.pointer(1000 - 12, 12, false, &FixedMeasure), Pointer::Arrow);
-        p.press(1000 - 50, 12, false, &FixedMeasure);
+        let _ = p.press(1000 - 50, 12, Click::Plain, &FixedMeasure);
         assert!(!p.panning());
     }
 
@@ -560,7 +554,7 @@ fn documents_without_a_view_choice_do_not_pan_on_a_left_drag_but_do_on_a_middle_
     let (doc, _) = Fake::plain(1000, 5000);
     let mut p = Preview::new(doc);
     paint(&mut p);
-    p.press(200, 200, false, &FixedMeasure);
+    let _ = p.press(200, 200, Click::Plain, &FixedMeasure);
     assert!(!p.panning());
     p.drag(200, 100, &FixedMeasure);
     assert_eq!(p.viewport().scroll_y, 0, "the drag selects, it does not move the content");
@@ -593,15 +587,15 @@ mod pin_button {
         let (doc, _) = Fake::plain(1000, 5000);
         let mut p = Preview::new(doc);
         assert!(!texts(&mut p).contains(&"Pin".to_string()));
-        assert!(!p.over_pin(1000 - 20, 12));
+        assert_eq!(p.button_at(1000 - 20, 12), None);
     }
 
     #[test]
     fn the_button_sits_in_the_corner_and_shows_the_pinned_state() {
         let mut p = pinnable();
         assert!(texts(&mut p).contains(&"Pin".to_string()));
-        assert!(p.over_pin(1000 - 12, 12), "top-right corner");
-        assert!(!p.over_pin(500, 300));
+        assert_eq!(p.button_at(1000 - 12, 12), Some(Hit::Pin), "top-right corner");
+        assert_eq!(p.button_at(500, 300), None);
         p.set_pinned(Some(true));
         assert!(texts(&mut p).contains(&"Pinned".to_string()));
     }
@@ -621,9 +615,9 @@ mod pin_button {
     #[test]
     fn a_press_on_it_selects_nothing_and_drags_nothing() {
         let mut p = pinnable();
-        assert!(!p.press(1000 - 12, 12, false, &FixedMeasure));
+        assert_eq!(p.press(1000 - 12, 12, Click::Plain, &FixedMeasure), Press::Pin);
         assert!(!p.drag(300, 400, &FixedMeasure));
         assert_eq!(p.copy(&FixedMeasure), None);
-        assert!(!p.double_click(1000 - 12, 12, &FixedMeasure));
+        assert_eq!(p.press(1000 - 12, 12, Click::Double, &FixedMeasure), Press::Nothing);
     }
 }

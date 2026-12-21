@@ -20,8 +20,8 @@ use qlite::{
     bench::Run,
     cli::ViewerArgs,
     host_frame::HostSpec,
-    documents::{self, select::Kind, theme::Choice, Nav},
-    preview::{PaintKind, Pointer},
+    documents::{self, select::Kind, theme::Choice, Nav, ViewMode},
+    preview::{Click, PaintKind, Pointer, Press},
     shown::{Pin, ShownFile},
     settings::{Change, Settings, WindowRect},
     handover::{self, Unpin, PINNED, PIN_REFUSED, PREVIEW_KEY_CHANGED, RAISE_IF_SHOWING, SHOW_PATH, THEME, UNPINNED, VIEW, VIEWER_MUTEX, VIEWER_WINDOW_CLASS},
@@ -535,18 +535,38 @@ fn content_point(lparam: LPARAM) -> (i32, i32) {
     to_content((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32)
 }
 
-/// F or a click on the Fill / Fit toggle: saves the choice the Preview just made, for the
-/// next Preview of that kind (this window and pinned ones keep what they show).
-fn save_view_change() {
-    let change = STATE.with(|s| {
+/// Does what a press or a key on the Preview asked for. Pin and Open may close the window.
+fn carry_out(hwnd: HWND, press: Press) {
+    match press {
+        Press::Nothing => {}
+        Press::Repaint => unsafe {
+            let _ = InvalidateRect(hwnd, None, false);
+        },
+        Press::Pin => toggle_pin(hwnd),
+        Press::Open => open_in_app(hwnd),
+        Press::SaveView(key, mode) => {
+            save_view(key, mode);
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        Press::ShowAll => show_all(hwnd),
+    }
+}
+
+/// Saves the Fill / Fit choice the Preview just made, for the next Preview of that kind (this
+/// window and pinned ones keep what they show).
+fn save_view(key: &'static str, mode: ViewMode) {
+    let saves = STATE.with(|s| {
         let mut s = s.borrow_mut();
-        let v = s.as_mut().filter(|v| !v.bench)?;
-        let (key, mode) = v.shown.preview_mut().take_view_change()?;
+        let Some(v) = s.as_mut().filter(|v| !v.bench) else { return false };
         // The next file handed to this window opens the same way.
         v.settings.set_view_mode(key, mode);
-        Some((key, mode))
+        true
     });
-    let Some((key, mode)) = change else { return };
+    if !saves {
+        return;
+    }
     trace(&format!("view {key} = {}", mode.name()));
     super::settings_save::save(Change::View(key, mode));
 }
@@ -617,12 +637,8 @@ fn toggle_thumbnails(hwnd: HWND) {
 
 /// F: switches between Fill and Fit.
 fn toggle_view(hwnd: HWND) {
-    if STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().toggle_view())) {
-        save_view_change();
-        unsafe {
-            let _ = InvalidateRect(hwnd, None, false);
-        }
-    }
+    let press = STATE.with(|s| s.borrow_mut().as_mut().map_or(Press::Nothing, |v| v.shown.preview_mut().toggle_view()));
+    carry_out(hwnd, press);
 }
 
 /// The mouse moved with no button down, or left the window (-1, -1): lights the toggle
@@ -1097,27 +1113,9 @@ fn zoom(hwnd: HWND, notches: i32, x: i32, y: i32) {
     }
 }
 
-/// A click on a sheet tab switches to that sheet, scrolled to its top-left corner; anywhere
-/// else the document decides (an email's attachment name scrolls to that attachment, a grid
-/// selects the cell, or with `shift` extends the selection to it).
-fn click(hwnd: HWND, x: i32, y: i32, shift: bool) {
-    let repaint = STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().press(x, y, shift, &v.gdi)));
-    pressed(hwnd, repaint);
-}
-
-/// After a press in the Preview, with or without Ctrl: saves a Fill/Fit choice it made, opens
-/// the file again if it was on "Show all", or repaints if the press asked for it.
-fn pressed(hwnd: HWND, repaint: bool) {
-    save_view_change();
-    if STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().take_show_all())) {
-        show_all(hwnd);
-        return;
-    }
-    if repaint {
-        unsafe {
-            let _ = InvalidateRect(hwnd, None, false);
-        }
-    }
+/// The left button went down at content point (`x`, `y`): the Preview says what that means.
+fn press(x: i32, y: i32, click: Click) -> Press {
+    STATE.with(|s| s.borrow_mut().as_mut().map_or(Press::Nothing, |v| v.shown.preview_mut().press(x, y, click, &v.gdi)))
 }
 
 /// The mouse at content point (`x`, `y`) with the button down: the selection follows it. Past
@@ -1252,25 +1250,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = content_point(lparam);
-                // The Pin button: the same as P.
-                if STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.preview().over_pin(x, y))) {
-                    toggle_pin(hwnd);
-                    return LRESULT(0);
-                }
-                // Open, in the title bar.
-                if STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.preview().over_open(x, y))) {
-                    open_in_app(hwnd);
+                let click = if wparam.0 & MK_CONTROL != 0 {
+                    Click::Ctrl
+                } else if wparam.0 & MK_SHIFT != 0 {
+                    Click::Shift
+                } else {
+                    Click::Plain
+                };
+                let press = press(x, y, click);
+                if matches!(press, Press::Pin | Press::Open) {
+                    // Either may close the window: nothing more to do in it.
+                    carry_out(hwnd, press);
                     return LRESULT(0);
                 }
                 // Keep getting the mouse while the button is down, so a drag can leave the window.
                 SetCapture(hwnd);
-                if wparam.0 & MK_CONTROL != 0 {
-                    // Ctrl+drag moves the content, even over text and cells.
-                    let repaint = STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().ctrl_press(x, y, &v.gdi)));
-                    pressed(hwnd, repaint);
-                } else {
-                    click(hwnd, x, y, wparam.0 & MK_SHIFT != 0);
-                }
+                carry_out(hwnd, press);
                 set_pointer(hwnd);
                 LRESULT(0)
             }
@@ -1288,10 +1283,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_LBUTTONDBLCLK => {
                 let (x, y) = content_point(lparam);
-                if STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().double_click(x, y, &v.gdi))) {
-                    let _ = InvalidateRect(hwnd, None, false);
-                }
-                save_view_change();
+                carry_out(hwnd, press(x, y, Click::Double));
                 LRESULT(0)
             }
             WM_MOUSEMOVE if wparam.0 & (MK_LBUTTON | MK_MBUTTON) != 0 && GetCapture() == hwnd => {

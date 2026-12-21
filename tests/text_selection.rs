@@ -5,7 +5,7 @@ mod support;
 
 use qlite::{
     documents::{self, select::{Kind, COPY_CAP}, FixedMeasure, Frame, Item, Measure, Nav, OpenContext, Viewport},
-    preview::Preview,
+    preview::{Click, Press, Preview},
 };
 use support::TempDir;
 
@@ -36,7 +36,7 @@ fn at(f: &Frame, needle: &str, k: usize) -> (i32, i32) {
 }
 
 fn drag(pv: &mut Preview, from: (i32, i32), to: (i32, i32)) {
-    pv.press(from.0, from.1, false, &FixedMeasure);
+    let _ = pv.press(from.0, from.1, Click::Plain, &FixedMeasure);
     pv.drag(to.0, to.1, &FixedMeasure);
 }
 
@@ -81,9 +81,9 @@ fn shift_click_extends_the_selection() {
     let dir = TempDir::new("sel");
     let mut pv = preview(&dir, "a.txt", b"alpha beta\ngamma delta\n");
     let f = frame(&mut pv);
-    pv.press(at(&f, "beta", 0).0, at(&f, "beta", 0).1, false, &FixedMeasure);
+    let _ = pv.press(at(&f, "beta", 0).0, at(&f, "beta", 0).1, Click::Plain, &FixedMeasure);
     let (x, y) = at(&f, "gamma", 5);
-    assert!(pv.press(x, y, true, &FixedMeasure));
+    assert_eq!(pv.press(x, y, Click::Shift, &FixedMeasure), Press::Repaint);
     assert_eq!(pv.copy(&FixedMeasure).as_deref(), Some("beta\r\ngamma"));
 }
 
@@ -94,7 +94,7 @@ fn a_plain_click_clears_the_selection() {
     let f = frame(&mut pv);
     drag(&mut pv, at(&f, "alpha", 0), at(&f, "beta", 4));
     let (x, y) = at(&f, "beta", 2);
-    assert!(pv.press(x, y, false, &FixedMeasure), "repaints to clear the highlight");
+    assert_eq!(pv.press(x, y, Click::Plain, &FixedMeasure), Press::Repaint, "repaints to clear the highlight");
     assert_eq!(pv.copy(&FixedMeasure), None);
     assert!(frame(&mut pv).marks.is_empty());
 }
@@ -105,10 +105,10 @@ fn double_click_selects_a_word() {
     let mut pv = preview(&dir, "a.txt", b"call foo_bar(42) now\n");
     let f = frame(&mut pv);
     let (x, y) = at(&f, "foo_bar", 3);
-    assert!(pv.double_click(x + 1, y, &FixedMeasure));
+    assert_eq!(pv.press(x + 1, y, Click::Double, &FixedMeasure), Press::Repaint);
     assert_eq!(pv.copy(&FixedMeasure).as_deref(), Some("foo_bar"));
     let (x, y) = at(&f, "(", 0);
-    assert!(pv.double_click(x + 1, y, &FixedMeasure));
+    assert_eq!(pv.press(x + 1, y, Click::Double, &FixedMeasure), Press::Repaint);
     assert_eq!(pv.copy(&FixedMeasure).as_deref(), Some("("));
 }
 
@@ -139,7 +139,7 @@ fn a_selection_survives_scrolling_and_copies_text_scrolled_away() {
     let mut pv = preview(&dir, "a.txt", lines.join("\n").as_bytes());
     let f = frame(&mut pv);
     let (x, y) = at(&f, "row 2", 0);
-    pv.press(x, y, false, &FixedMeasure);
+    let _ = pv.press(x, y, Click::Plain, &FixedMeasure);
     for _ in 0..5 {
         pv.navigate(Nav::PageDown);
     }
@@ -147,7 +147,7 @@ fn a_selection_survives_scrolling_and_copies_text_scrolled_away() {
     // Shift+click at the end of the second row on screen.
     let last = f.texts()[1].to_string();
     let (x, y) = at(&f, &last, last.len());
-    pv.press(x, y, true, &FixedMeasure);
+    let _ = pv.press(x, y, Click::Shift, &FixedMeasure);
     let n: usize = last.trim_start_matches("row ").parse().unwrap();
     assert!(n > 20);
     assert_eq!(pv.copy(&FixedMeasure).unwrap(), lines[2..=n].join("\r\n"));
@@ -159,7 +159,7 @@ fn dragging_past_the_bottom_scrolls_and_keeps_selecting() {
     let lines: Vec<String> = (0..200).map(|i| format!("row {i}")).collect();
     let mut pv = preview(&dir, "a.txt", lines.join("\n").as_bytes());
     let f = frame(&mut pv);
-    pv.press(at(&f, "row 0", 0).0, at(&f, "row 0", 0).1, false, &FixedMeasure);
+    let _ = pv.press(at(&f, "row 0", 0).0, at(&f, "row 0", 0).1, Click::Plain, &FixedMeasure);
     // What the window does on each timer tick while the mouse is below it.
     for _ in 0..10 {
         pv.scroll_by(40);
@@ -279,7 +279,7 @@ fn a_cell_selection_is_drawn_under_the_text() {
     let shade = documents::Color::hex(0xCCE4F7);
     let shaded = |f: &Frame| f.items.iter().any(|i| matches!(i, Item::Fill { color, .. } if *color == shade));
     assert!(!shaded(&frame(&mut pv)), "nothing selected yet");
-    assert!(pv.press(50, 25, false, &FixedMeasure), "A1");
+    assert_eq!(pv.press(50, 25, Click::Plain, &FixedMeasure), Press::Repaint, "A1");
     assert!(shaded(&frame(&mut pv)));
     assert!(frame(&mut pv).marks.is_empty(), "cells are not marked like text");
 }
@@ -289,7 +289,7 @@ fn dragging_cells_past_the_bottom_scrolls_and_keeps_selecting() {
     let dir = TempDir::new("sel");
     let mut pv = csv(&dir, 500);
     frame(&mut pv);
-    pv.press(50, 25, false, &FixedMeasure); // A1
+    let _ = pv.press(50, 25, Click::Plain, &FixedMeasure); // A1
     // What the window does on each timer tick while the mouse is below it.
     for _ in 0..10 {
         pv.scroll_by(40);
@@ -309,7 +309,7 @@ fn dragging_cells_past_the_top_selects_the_first_row_shown_not_the_header() {
     frame(&mut pv);
     pv.scroll_by(400); // row 20 at the top
     frame(&mut pv);
-    pv.press(50, 25 + 5 * 20, false, &FixedMeasure); // row 26
+    let _ = pv.press(50, 25 + 5 * 20, Click::Plain, &FixedMeasure); // row 26
     pv.drag(50, -30, &FixedMeasure);
     let text = pv.copy(&FixedMeasure).unwrap();
     assert!(text.starts_with("20\r\n"), "{text:?}");
@@ -337,10 +337,10 @@ fn pictures_and_file_cards_select_nothing() {
     for (name, bytes) in [("pic.png", &png[..]), ("blob.unknownext", b"\x00\x01\x02".as_slice())] {
         let mut pv = preview(&dir, name, bytes);
         assert_eq!(pv.selects(), Kind::Nothing, "{name}");
-        assert!(!pv.press(20, 20, false, &FixedMeasure), "{name}");
+        assert_eq!(pv.press(20, 20, Click::Plain, &FixedMeasure), Press::Nothing, "{name}");
         assert!(!pv.drag(80, 80, &FixedMeasure), "{name}");
         assert!(!pv.select_all(), "{name}");
-        assert!(!pv.double_click(20, 20, &FixedMeasure), "{name}");
+        assert_eq!(pv.press(20, 20, Click::Double, &FixedMeasure), Press::Nothing, "{name}");
         assert_eq!(pv.copy(&FixedMeasure), None, "{name}");
     }
 }
