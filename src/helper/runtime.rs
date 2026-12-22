@@ -96,7 +96,6 @@ pub trait ViewerProcess {
 /// The tray icon and the per-user settings it reaches.
 pub trait Tray {
     fn notice(&mut self, text: &str);
-    fn set_paused(&mut self, paused: bool);
     /// Writes the startup entry with this command, or removes it.
     fn set_startup(&mut self, command: Option<&str>);
     fn open_settings(&mut self);
@@ -255,7 +254,6 @@ impl<P: Ports> Runtime<P> {
             },
             Action::Wait(d) => self.settle_at = Some(self.ports.now() + d),
             Action::Notice(text) => self.ports.notice(&text),
-            Action::Paused(paused) => self.ports.set_paused(paused),
             Action::SetStartup(command) => self.ports.set_startup(command.as_deref()),
             Action::OpenSettings => self.ports.open_settings(),
             Action::SetTheme(choice) => self.ports.set_theme(choice),

@@ -30,8 +30,7 @@ pub enum PreviewRequest {
 /// Who asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asker {
-    /// An app on QuickLook's pipe: like Space in Explorer, so Pause and the file type switches
-    /// count.
+    /// An app on QuickLook's pipe: like Space in Explorer, so the file type switches count.
     Pipe,
     /// `qlite.exe` run with a file or a flag: shown whatever those say.
     CommandLine,

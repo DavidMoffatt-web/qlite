@@ -182,7 +182,6 @@ impl Tray for Fake {
     fn notice(&mut self, text: &str) {
         self.calls.push(Call::Notice(text.to_string()));
     }
-    fn set_paused(&mut self, _: bool) {}
     fn set_startup(&mut self, _: Option<&str>) {}
     fn open_settings(&mut self) {}
     fn set_theme(&mut self, _choice: qlite::documents::theme::Choice) {}

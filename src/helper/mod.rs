@@ -339,8 +339,6 @@ pub const PIN_LIMIT_NOTICE: &str = "3 previews are already pinned. Close or unpi
 /// The tray menu's items.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrayCommand {
-    /// Pause or resume: while paused, Space opens no Preview.
-    Pause,
     /// Switch the per-user startup entry (standing in for an installer) on or off.
     /// `on_now`: whether the entry exists now; `exe`: this qlite.exe.
     StartWithWindows { on_now: bool, exe: PathBuf },
@@ -392,8 +390,6 @@ pub enum Action {
     ShowFailed(PathBuf),
     /// Tell the user something once (a tray notice). The Helper never repeats a notice.
     Notice(String),
-    /// Paused (true) or resumed (false): show it on the tray icon and menu.
-    Paused(bool),
     /// Write the startup entry with this command, or remove it (`None`).
     SetStartup(Option<String>),
     /// Open the settings window (`qlite.exe --settings`).
@@ -453,8 +449,6 @@ pub struct Helper {
     locked: Vec<(&'static str, &'static str)>,
     /// Notices already given, so each is given once per Helper run.
     noticed: Vec<String>,
-    /// Paused from the tray: Space opens no Preview.
-    paused: bool,
     /// A Preview was pinned this run and no check has found them all closed since. Only
     /// then does Space look for a pinned window showing the file.
     pins_open: bool,
@@ -486,7 +480,6 @@ impl Helper {
 
     pub fn handle(&mut self, event: Event) -> Vec<Action> {
         match event {
-            Event::Key(Key::Space) if self.paused => vec![],
             Event::Key(Key::Space) => {
                 self.settling = None;
                 self.asked_by = Some(Key::Space);
@@ -553,10 +546,6 @@ impl Helper {
                 }
                 actions
             }
-            Event::Tray(TrayCommand::Pause) => {
-                self.paused = !self.paused;
-                vec![Action::Paused(self.paused)]
-            }
             Event::Tray(TrayCommand::StartWithWindows { on_now, exe }) => {
                 vec![Action::SetStartup((!on_now).then(|| startup_command(&exe)))]
             }
@@ -616,7 +605,6 @@ impl Helper {
         // A host asking for its file means in its frame: a Preview of it elsewhere moves there.
         let showing = self.shown.as_deref().is_some_and(|s| same_file(s, &path)) && (host.is_none() || self.host.is_some());
         match (by, how) {
-            (Asker::Pipe, How::Toggle) if self.paused => vec![],
             (_, How::Toggle) if showing => self.close(),
             (Asker::Pipe, How::Toggle | How::Show) => match self.failed.take() {
                 Some(failed) => self.space_after_crash(failed, Selection::One(path)),

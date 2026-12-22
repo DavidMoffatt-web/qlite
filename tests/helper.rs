@@ -260,19 +260,10 @@ mod hook {
 }
 
 mod tray {
-    //! The tray menu (Pause, Start with Windows, Open settings, Exit) and the QuickLook notice.
+    //! The tray menu (Start with Windows, Open settings, Exit) and the QuickLook notice.
 
     use super::{file, space};
-    use qlite::helper::{Action, Event, Helper, Key, Selection, TrayCommand};
-
-    #[test]
-    fn pause_stops_space_from_opening_previews_until_resumed() {
-        let mut h = Helper::new();
-        assert_eq!(h.handle(Event::Tray(TrayCommand::Pause)), vec![Action::Paused(true)]);
-        assert_eq!(h.handle(Event::Key(Key::Space)), vec![]);
-        assert_eq!(h.handle(Event::Tray(TrayCommand::Pause)), vec![Action::Paused(false)]);
-        assert_eq!(space(&mut h, Selection::One(file("a.pdf"))), vec![Action::Show(file("a.pdf"))]);
-    }
+    use qlite::helper::{Action, Event, Helper, Selection, TrayCommand};
 
     #[test]
     fn start_with_windows_adds_an_entry_that_starts_this_exe_as_the_helper() {
@@ -735,7 +726,6 @@ mod quicklook_pipe {
     use super::*;
     use qlite::handover::How;
     use qlite::preview_request::{Asker, PreviewRequest};
-    use qlite::helper::TrayCommand;
 
     fn toggle(h: &mut Helper, name: &str) -> Vec<Action> {
         h.handle(Event::Asked(Asker::Pipe, PreviewRequest::File { how: How::Toggle, path: file(name), host: None }))
@@ -773,13 +763,6 @@ mod quicklook_pipe {
     }
 
     #[test]
-    fn paused_toggle_opens_nothing() {
-        let mut h = Helper::new();
-        h.handle(Event::Tray(TrayCommand::Pause));
-        assert_eq!(toggle(&mut h, "a.pdf"), vec![]);
-    }
-
-    #[test]
     fn a_pipe_message_makes_an_outstanding_space_read_stale() {
         let mut h = Helper::new();
         assert_eq!(h.handle(Event::Key(Key::Space)), vec![Action::ReadSelection]);
@@ -793,7 +776,6 @@ mod quicklook_pipe {
 mod command_line {
     use super::*;
     use qlite::handover::How;
-    use qlite::helper::TrayCommand;
     use qlite::preview_request::{Asker, PreviewRequest};
 
     const WISP: &str = "frame=1,2,3,4;closed=Local\\wisp";
@@ -860,9 +842,8 @@ mod command_line {
     }
 
     #[test]
-    fn a_plain_path_shows_the_file_again_and_ignores_pause_and_type_switches() {
+    fn a_plain_path_shows_the_file_again_and_ignores_type_switches() {
         let mut h = Helper::new();
-        h.handle(Event::Tray(TrayCommand::Pause));
         assert_eq!(ask(&mut h, How::Show, "a.pdf", None), vec![Action::Show(file("a.pdf"))]);
         assert_eq!(ask(&mut h, How::Show, "a.pdf", None), vec![Action::Show(file("a.pdf"))]);
         assert_eq!(ask(&mut h, How::Toggle, "A.PDF", None), vec![Action::Close], "paths compare as Windows does");

@@ -960,9 +960,6 @@ impl Tray for Win32 {
     fn notice(&mut self, text: &str) {
         tray::notify(text);
     }
-    fn set_paused(&mut self, paused: bool) {
-        tray::set_paused(paused);
-    }
     fn set_startup(&mut self, command: Option<&str>) {
         tray::set_startup(command);
     }

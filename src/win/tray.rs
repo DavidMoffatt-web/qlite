@@ -1,4 +1,4 @@
-//! The Helper's tray icon and its menu (Pause, Start with Windows, Settings, Exit), the
+//! The Helper's tray icon and its menu (Start with Windows, Settings, Exit), the
 //! tray notices, the per-user startup entry and the QuickLook check. Win32 plumbing only:
 //! what each menu item means is decided in `qlite::helper`.
 
@@ -6,7 +6,7 @@ use std::{
     path::Path,
     process::Command,
     sync::{
-        atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering},
+        atomic::{AtomicIsize, AtomicUsize, Ordering},
         OnceLock,
     },
 };
@@ -33,7 +33,6 @@ use windows::{
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const WM_TRAY: u32 = WM_APP + 1;
 const ICON_ID: u32 = 1;
-const CMD_PAUSE: usize = 1;
 const CMD_STARTUP: usize = 2;
 const CMD_SETTINGS: usize = 3;
 const CMD_EXIT: usize = 4;
@@ -43,7 +42,6 @@ const CMD_THEME: usize = 10;
 
 /// The tray window (an HWND as isize, so other threads can reach it).
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
-static PAUSED: AtomicBool = AtomicBool::new(false);
 /// The theme choice, as [`Choice::code`].
 static THEME: AtomicUsize = AtomicUsize::new(0);
 static SEND: OnceLock<fn(Event)> = OnceLock::new();
@@ -140,24 +138,13 @@ fn add_icon() {
 }
 
 fn tip() -> &'static str {
-    match (PAUSED.load(Ordering::Relaxed), super::debug::on()) {
-        (true, false) => "qlite (paused)",
-        (true, true) => "qlite (paused, debug log on)",
-        (false, false) => "qlite: Space previews the selected file",
-        (false, true) => "qlite: Space previews the selected file (debug log on)",
+    if super::debug::on() {
+        "qlite: Space previews the selected file (debug log on)"
+    } else {
+        "qlite: Space previews the selected file"
     }
 }
 
-/// Shows the pause state on the icon's tooltip and the menu's check mark.
-pub fn set_paused(paused: bool) {
-    PAUSED.store(paused, Ordering::Relaxed);
-    let mut nid = icon_data();
-    nid.uFlags = NIF_TIP;
-    fill(&mut nid.szTip, tip());
-    unsafe {
-        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
-    }
-}
 
 /// A tray notice (balloon / toast). Never waits on the user.
 pub fn notify(text: &str) {
@@ -282,7 +269,6 @@ fn send(event: Event) {
 unsafe fn show_menu(hwnd: HWND) {
     let Ok(menu) = CreatePopupMenu() else { return };
     let checked = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
-    let _ = AppendMenuW(menu, MF_STRING | checked(PAUSED.load(Ordering::Relaxed)), CMD_PAUSE, w!("Pause"));
     if super::package::packaged() {
         // The package's startup task is switched in Settings, which the item opens.
         let _ = AppendMenuW(menu, MF_STRING, CMD_STARTUP, w!("Start with Windows..."));
@@ -320,7 +306,6 @@ unsafe fn show_menu(hwnd: HWND) {
     let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
     let _ = DestroyMenu(menu);
     match cmd {
-        CMD_PAUSE => send(Event::Tray(TrayCommand::Pause)),
         CMD_STARTUP if super::package::packaged() => super::package::open_startup_settings(),
         CMD_STARTUP => {
             if let Ok(exe) = std::env::current_exe() {
