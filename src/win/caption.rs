@@ -15,7 +15,7 @@
 
 use std::cell::Cell;
 
-use qlite::documents::title_bar::{Caption, SYS_BUTTON_W};
+use qlite::documents::caption_buttons::{Area, Buttons, Caption, CaptionButton, Event};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{
@@ -34,125 +34,90 @@ use windows::Win32::{
 thread_local! {
     /// Whether this thread's Preview draws its own title bar.
     static ON: Cell<bool> = const { Cell::new(false) };
-    /// The caption button under the mouse (0 minimize, 1 maximize, 2 close).
-    static HOT: Cell<Option<u8>> = const { Cell::new(None) };
-    /// The caption button held down (the window has the mouse captured meanwhile).
-    static PRESSED: Cell<Option<u8>> = const { Cell::new(None) };
-    /// Whether the window is the active one.
-    static ACTIVE: Cell<bool> = const { Cell::new(true) };
+    /// What the mouse and Windows have done to minimize, maximize and close.
+    static BUTTONS: Cell<Buttons> = const { Cell::new(Buttons { hot: None, pressed: None, active: false }) };
 }
 
 /// Mouse and activation messages for minimize, maximize and close: `Some` for one handled
-/// here, which goes no further; `None` lets the window handle it as usual.
-///
-/// A press on a button captures the mouse; the button acts on release, and only if the mouse
-/// is still on it, as Windows' buttons do. Mouse moves over a button still reach
-/// DefWindowProc, which shows the button's tooltip and, over maximize on Windows 11, the snap
-/// layouts.
+/// here, which goes no further; `None` lets the window handle it as usual. What they do is
+/// `qlite::documents::caption_buttons`; this turns messages into its events and carries out
+/// what it answers.
 pub unsafe fn input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
-    if !on() {
-        return None;
+    let event = match msg {
+        // Followed with Windows' title bar or none too: the window may get its own later.
+        WM_NCACTIVATE => Event::Active(wparam.0 != 0),
+        _ if !on() => return None,
+        WM_NCMOUSEMOVE => Event::Over(button_of(wparam)),
+        WM_NCMOUSELEAVE => Event::Left,
+        WM_MOUSEMOVE => Event::Moved(held_at(hwnd, lparam)),
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => Event::Down(button_of(wparam)),
+        WM_NCLBUTTONUP => Event::UpOver(button_of(wparam)),
+        WM_LBUTTONUP => Event::Up(held_at(hwnd, lparam)),
+        WM_CAPTURECHANGED => Event::CaptureLost,
+        _ => return None,
+    };
+    let before = BUTTONS.with(Cell::get);
+    let mut now = before;
+    let reaction = now.on(event);
+    // Before anything below: letting the capture go sends WM_CAPTURECHANGED here at once.
+    BUTTONS.with(|b| b.set(now));
+    if reaction.track_leave {
+        track_leave(hwnd);
     }
-    let pressed = PRESSED.with(Cell::get);
-    match msg {
-        WM_NCMOUSEMOVE => {
-            let b = button_of(wparam);
-            if pressed.is_none() {
-                set_hot(hwnd, b);
-            }
-            if b.is_some() {
-                track_leave(hwnd);
-            }
-            None
-        }
-        WM_NCMOUSELEAVE if pressed.is_none() => {
-            set_hot(hwnd, None);
-            None
-        }
-        WM_MOUSEMOVE if pressed.is_some() => {
-            set_hot(hwnd, button_at(hwnd, lparam));
-            Some(LRESULT(0))
-        }
-        WM_MOUSEMOVE => {
-            set_hot(hwnd, None);
-            None
-        }
-        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
-            let b = button_of(wparam)?;
-            PRESSED.with(|p| p.set(Some(b)));
-            HOT.with(|h| h.set(Some(b)));
+    match reaction.capture {
+        Some(true) => {
             SetCapture(hwnd);
-            let _ = InvalidateRect(hwnd, None, false);
-            Some(LRESULT(0))
         }
-        // A release on a button that wasn't pressed there: nothing, as on Windows' own.
-        WM_NCLBUTTONUP => button_of(wparam).map(|_| LRESULT(0)),
-        WM_LBUTTONUP if pressed.is_some() => {
-            PRESSED.with(|p| p.set(None));
-            let under = button_at(hwnd, lparam);
+        Some(false) => {
             let _ = ReleaseCapture();
-            if let Some(b) = under.filter(|&b| Some(b) == pressed) {
-                let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(command(b, maximized(hwnd)) as usize), LPARAM(0));
-            }
-            set_hot(hwnd, under);
-            let _ = InvalidateRect(hwnd, None, false);
-            Some(LRESULT(0))
         }
-        WM_CAPTURECHANGED => {
-            if PRESSED.with(|p| p.take()).is_some() {
-                let _ = InvalidateRect(hwnd, None, false);
-            }
-            None
-        }
-        WM_NCACTIVATE => {
-            let active = wparam.0 != 0;
-            if ACTIVE.with(|a| a.replace(active)) != active {
-                let _ = InvalidateRect(hwnd, None, false);
-            }
-            None
-        }
-        _ => None,
+        None => {}
     }
+    if let Some(b) = reaction.act {
+        let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(command(b, maximized(hwnd)) as usize), LPARAM(0));
+    }
+    if now != before && on() {
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+    reaction.handled.then_some(LRESULT(0))
 }
 
 /// The caption button a hit-test code names, if any.
-fn button_of(wparam: WPARAM) -> Option<u8> {
-    match wparam.0 as u32 {
-        HTMINBUTTON => Some(0),
-        HTMAXBUTTON => Some(1),
-        HTCLOSE => Some(2),
-        _ => None,
+fn button_of(wparam: WPARAM) -> Option<CaptionButton> {
+    CaptionButton::ALL.into_iter().find(|&b| hit_code(b) as usize == wparam.0)
+}
+
+/// The hit-test code for caption button `b`: what Windows keys its tooltips and snap layouts
+/// off.
+fn hit_code(b: CaptionButton) -> u32 {
+    match b {
+        CaptionButton::Minimize => HTMINBUTTON,
+        CaptionButton::Maximize => HTMAXBUTTON,
+        CaptionButton::Close => HTCLOSE,
     }
 }
 
 /// What caption button `b` does.
-fn command(b: u8, maximized: bool) -> u32 {
+fn command(b: CaptionButton, maximized: bool) -> u32 {
     match b {
-        0 => SC_MINIMIZE,
-        1 if maximized => SC_RESTORE,
-        1 => SC_MAXIMIZE,
-        _ => SC_CLOSE,
+        CaptionButton::Minimize => SC_MINIMIZE,
+        CaptionButton::Maximize if maximized => SC_RESTORE,
+        CaptionButton::Maximize => SC_MAXIMIZE,
+        CaptionButton::Close => SC_CLOSE,
     }
 }
 
-/// The caption button at client point `lparam` (a captured mouse message), if any.
-unsafe fn button_at(hwnd: HWND, lparam: LPARAM) -> Option<u8> {
-    let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
-    let c = metrics(hwnd);
-    if y < 0 || y >= c.height {
-        return None;
-    }
-    system_button(x - (client_right(hwnd) - c.reserve), c.reserve).and_then(button_of_ht)
+/// While a caption button is held, the one at client point `lparam` (a captured mouse message),
+/// if any. Not looked for otherwise: the content's mouse moves come here too.
+unsafe fn held_at(hwnd: HWND, lparam: LPARAM) -> Option<CaptionButton> {
+    BUTTONS.with(Cell::get).pressed?;
+    let (x, y) = point(lparam);
+    metrics(hwnd).button_at(x, y, client_right(hwnd))
 }
 
-fn button_of_ht(ht: u32) -> Option<u8> {
-    button_of(WPARAM(ht as usize))
-}
-
-unsafe fn set_hot(hwnd: HWND, hot: Option<u8>) {
-    if HOT.with(|h| h.replace(hot)) != hot {
-        let _ = InvalidateRect(hwnd, None, false);
-    }
+/// The two signed coordinates in a mouse message's `lparam`.
+fn point(lparam: LPARAM) -> (i32, i32) {
+    ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32)
 }
 
 /// WM_NCMOUSELEAVE once the mouse leaves the button, for anywhere.
@@ -199,8 +164,7 @@ pub fn start(on: bool) {
 /// recalculated: the caller's SetWindowPos with SWP_FRAMECHANGED does it, or this does.
 pub unsafe fn set(hwnd: HWND, on: bool, recalc: bool) {
     ON.with(|o| o.set(on));
-    HOT.with(|h| h.set(None));
-    PRESSED.with(|p| p.set(None));
+    BUTTONS.with(|b| b.set(Buttons { active: b.get().active, ..Buttons::default() }));
     // Nothing of Windows' frame is drawn over the client area: the bar is all the window's.
     let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
     if recalc {
@@ -234,20 +198,16 @@ pub unsafe fn metrics(hwnd: HWND) -> Caption {
     // the resize border's place, as Windows' own title bar does. Maximized, that border is off
     // the screen and the client area starts below it.
     let height = if maximized(hwnd) { caption } else { caption + frame_y(dpi) };
+    let buttons = BUTTONS.with(Cell::get);
     Caption {
         height,
-        reserve: 3 * reserve_one(dpi),
-        hot: HOT.with(Cell::get),
-        pressed: PRESSED.with(Cell::get),
+        reserve: Caption::reserve_at(dpi),
+        hot: buttons.hot,
+        pressed: buttons.pressed,
         maximized: maximized(hwnd),
-        active: ACTIVE.with(Cell::get),
+        active: buttons.active,
         win11: win11(),
     }
-}
-
-/// One caption button's width at `dpi`.
-fn reserve_one(dpi: u32) -> i32 {
-    (SYS_BUTTON_W * dpi as i32 + 48) / 96
 }
 
 /// WM_NCCALCSIZE: the client area takes the title bar's place too. `None` when the window
@@ -288,44 +248,21 @@ pub unsafe fn hit_test(hwnd: HWND, lparam: LPARAM, on_button: impl Fn(i32, i32) 
     if hit.0 as u32 != HTCLIENT {
         return Some(hit);
     }
-    let mut pt = POINT { x: (lparam.0 & 0xFFFF) as i16 as i32, y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32 };
+    let (x, y) = point(lparam);
+    let mut pt = POINT { x, y };
     let _ = ScreenToClient(hwnd, &mut pt);
-    let c = metrics(hwnd);
-    if pt.y >= c.height {
-        return Some(hit);
-    }
     let dpi = GetDpiForWindow(hwnd).max(96);
-    if !maximized(hwnd) && pt.y < frame_y(dpi) {
-        // The top edge resizes, as on a window with Windows' title bar.
-        let mut client = RECT::default();
-        let _ = GetClientRect(hwnd, &mut client);
-        let corner = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) * 4;
-        let ht = if pt.x < corner {
-            HTTOPLEFT
-        } else if pt.x >= client.right - corner {
-            HTTOPRIGHT
-        } else {
-            HTTOP
-        };
-        return Some(LRESULT(ht as isize));
-    }
-    // Minimize, maximize and close.
-    if let Some(ht) = system_button(pt.x - (client_right(hwnd) - c.reserve), c.reserve) {
-        return Some(LRESULT(ht as isize));
-    }
-    if on_button(pt.x, pt.y) {
-        return Some(hit);
-    }
-    Some(LRESULT(HTCAPTION as isize))
-}
-
-/// Which of the three caption buttons (minimize, maximize, close, left to right, sharing
-/// `reserve` pixels) is `x` pixels into their run, if any.
-fn system_button(x: i32, reserve: i32) -> Option<u32> {
-    if reserve <= 0 || x < 0 || x >= reserve {
-        return None;
-    }
-    Some([HTMINBUTTON, HTMAXBUTTON, HTCLOSE][(x * 3 / reserve).min(2) as usize])
+    let edge = (frame_y(dpi), GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) * 4);
+    let code = match metrics(hwnd).area(pt.x, pt.y, client_right(hwnd), edge, || on_button(pt.x, pt.y)) {
+        // The content, or one of the Preview's own buttons.
+        None | Some(Area::Own) => return Some(hit),
+        Some(Area::TopLeft) => HTTOPLEFT,
+        Some(Area::Top) => HTTOP,
+        Some(Area::TopRight) => HTTOPRIGHT,
+        Some(Area::Caption(b)) => hit_code(b),
+        Some(Area::Drag) => HTCAPTION,
+    };
+    Some(LRESULT(code as isize))
 }
 
 #[cfg(test)]
@@ -333,30 +270,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn system_buttons_share_the_reserve() {
-        assert_eq!(system_button(-1, 138), None);
-        assert_eq!(system_button(0, 138), Some(HTMINBUTTON));
-        assert_eq!(system_button(50, 138), Some(HTMAXBUTTON));
-        assert_eq!(system_button(137, 138), Some(HTCLOSE));
-        assert_eq!(system_button(138, 138), None);
-        assert_eq!(system_button(5, 0), None);
-    }
-
-    #[test]
-    fn buttons_are_windows_width_at_each_scale() {
-        assert_eq!(reserve_one(96), 46);
-        assert_eq!(reserve_one(144), 69);
-        assert_eq!(reserve_one(192), 92);
-        assert_eq!(reserve_one(120), 58);
-    }
-
-    #[test]
     fn each_button_does_what_windows_does() {
-        assert_eq!(command(0, false), SC_MINIMIZE);
-        assert_eq!(command(1, false), SC_MAXIMIZE);
-        assert_eq!(command(1, true), SC_RESTORE);
-        assert_eq!(command(2, true), SC_CLOSE);
+        use CaptionButton::*;
+        assert_eq!(command(Minimize, false), SC_MINIMIZE);
+        assert_eq!(command(Maximize, false), SC_MAXIMIZE);
+        assert_eq!(command(Maximize, true), SC_RESTORE);
+        assert_eq!(command(Close, true), SC_CLOSE);
         assert_eq!(button_of(WPARAM(HTCAPTION as usize)), None);
-        assert_eq!(button_of(WPARAM(HTCLOSE as usize)), Some(2));
+        assert_eq!(button_of(WPARAM(HTCLOSE as usize)), Some(Close));
     }
 }

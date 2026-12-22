@@ -35,6 +35,7 @@ use crate::settings::Shown;
 pub mod archive;
 pub mod file_access;
 pub mod calendar;
+pub mod caption_buttons;
 pub mod cards;
 pub mod cert;
 pub mod codec;
