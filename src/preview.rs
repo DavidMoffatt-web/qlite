@@ -5,10 +5,13 @@
 //! when they ask it to, and draws the [`Frame`] that [`Preview::paint`] returns. File I/O,
 //! timing, debug records and the bench report stay in the window.
 
+use std::time::Instant;
+
 use crate::documents::select::{Kind, Selection, TextLayer};
 use crate::documents::shield::Protection;
 use crate::documents::title_bar::Caption;
 use crate::documents::page_stack;
+use crate::documents::thumb_pacing::{Pacing, Repaint};
 use crate::documents::thumb_strip::Strip;
 use crate::documents::{theme, Color};
 use crate::preview_buttons::Buttons;
@@ -79,13 +82,6 @@ struct Pan {
 /// wheel shouldn't fly through a long document.
 const MAX_PAGE_NOTCHES: u32 = 3;
 
-/// Time a paint may spend drawing page thumbnails (at least one is drawn): the rest are left
-/// blank and drawn in the paints that follow.
-const THUMB_BUDGET_MS: u128 = 12;
-/// How long a preview of costly thumbnails (TIFF) stays open before they are drawn: browsing
-/// past it with Space or the arrows then decodes no other page.
-const COSTLY_THUMB_WAIT_MS: u64 = 1000;
-
 /// How far the mouse moves before a press becomes a pan, until the window says
 /// (Windows' drag threshold).
 const DRAG_SLOP: i32 = 4;
@@ -115,11 +111,8 @@ pub struct Preview {
     buttons: Buttons,
     /// Whether paged documents show page thumbnails (the setting, or T).
     thumbnails: bool,
-    /// Thumbnails left as blanks last paint, to draw in the next one.
-    thumbs_pending: bool,
-    /// When the shown file was first painted, and how long until costly thumbnails may start.
-    shown_at: Option<std::time::Instant>,
-    thumbs_wait: Option<u32>,
+    /// Which thumbnails a paint draws and which wait for a later one.
+    pacing: Pacing,
     /// The last press was on a button: a drag from there selects nothing.
     pressed_button: bool,
     /// The last press was on an audio or video player: a quick second one is a click too.
@@ -151,9 +144,7 @@ impl Preview {
             selection: Selection::None,
             buttons: Buttons::default(),
             thumbnails: false,
-            thumbs_pending: false,
-            shown_at: None,
-            thumbs_wait: None,
+            pacing: Pacing::default(),
             pressed_button: false,
             pressed_player: false,
             page_wheel: false,
@@ -295,15 +286,12 @@ impl Preview {
         self.buttons.strip.wheel(notches, &ui)
     }
 
-    /// Thumbnails were left blank last paint, to keep it quick: the window paints again once
-    /// input is handled.
-    pub fn thumbs_pending(&self) -> bool {
-        self.thumbs_pending
-    }
-
-    /// Milliseconds until the strip's costly thumbnails may be drawn: paint again then.
-    pub fn thumbs_wait(&self) -> Option<u32> {
-        self.thumbs_wait
+    /// After a paint: when the window paints again by itself, for more of the document near the
+    /// view (an email's attachments), a player's clock, or thumbnails left blank.
+    pub fn repaint(&self) -> Repaint {
+        let loading = if self.doc.busy() { Repaint::Now } else { Repaint::No };
+        let clock = self.doc.repaint_after().map_or(Repaint::No, Repaint::In);
+        loading.sooner(clock).sooner(self.pacing.repaint())
     }
 
     /// The title bar's height, 0 when the Preview has none.
@@ -675,10 +663,9 @@ impl Preview {
         self.vp = self.vp.scrolled(self.vp.scroll_x, self.vp.scroll_y.saturating_add(dy)).clamped(self.extent);
     }
 
-    /// Draws the thumbnail strip at the end of `frame`, the thumbnail of `current` outlined.
-    /// A first paint draws blanks; later ones draw thumbnails until [`THUMB_BUDGET_MS`] is
-    /// spent (one at least), then blanks. True when a blank is left, to draw next paint.
-    fn draw_strip(&mut self, frame: &mut Frame, current: Option<usize>, first: bool, measure: &dyn Measure) -> bool {
+    /// Draws the thumbnail strip at the end of `frame`, the thumbnail of `current` outlined,
+    /// and blanks for those the pacing leaves to a later paint.
+    fn draw_strip(&mut self, frame: &mut Frame, current: Option<usize>, measure: &dyn Measure, clock: &dyn Fn() -> Instant) {
         let ui = self.vp.zoomed(1.0);
         let dark = theme::is_dark();
         let (bg, edge, blank) = if dark {
@@ -690,32 +677,28 @@ impl Preview {
         let w = self.buttons.strip.width();
         frame.fill(Rect::new(-w, 0, w, self.vp.height), bg);
         frame.fill(Rect::new(-ui.px(1), 0, ui.px(1), self.vp.height), edge);
-        let started = std::time::Instant::now();
-        let mut pending = false;
-        let mut drew = 0;
         for &(page, r) in self.buttons.strip.slots() {
             let b = ui.px(2);
             if Some(page) == current {
                 frame.fill(Rect::new(r.x - 2 * b, r.y - 2 * b, r.w + 4 * b, r.h + 4 * b), accent);
             }
-            // A costly thumbnail (a TIFF page's decode) outlasts the budget, so those come one per
-            // paint, while ones already cached still draw for free.
-            let late = drew > 0 && started.elapsed().as_millis() >= THUMB_BUDGET_MS;
-            if first || late {
-                frame.fill(r, blank);
-                pending = true;
-            } else {
+            if self.pacing.draw(clock()) {
                 self.doc.draw_thumbnail(frame, page, r, measure);
-                drew += 1;
+            } else {
+                frame.fill(r, blank);
             }
         }
-        pending
     }
 
     /// The frame to draw in a `width` x `height` client area. Keeps the scroll position inside
     /// the content (e.g. after a resize): when the first answer says it is out of range, the
     /// document is asked again at the clamped position, so it is viewed once or twice.
     pub fn paint(&mut self, width: i32, height: i32, measure: &dyn Measure) -> (Frame, PaintKind) {
+        self.paint_by(width, height, measure, &Instant::now)
+    }
+
+    /// [`paint`](Self::paint) with the time from `clock`, so tests can pace the thumbnails.
+    pub fn paint_by(&mut self, width: i32, height: i32, measure: &dyn Measure, clock: &dyn Fn() -> Instant) -> (Frame, PaintKind) {
         let caption = self.buttons.caption();
         let bar_h = caption.map_or(0, |c| c.height);
         let ui = self.vp.zoomed(1.0);
@@ -742,23 +725,12 @@ impl Preview {
         // Thumbnails are left blank in a first paint (of the window or of a new file), so the
         // page shows as soon as it would without them.
         let first = !self.painted || self.swapped || self.new_front;
-        if first || self.shown_at.is_none() {
-            self.shown_at = Some(std::time::Instant::now());
-        }
-        self.thumbs_pending = false;
-        self.thumbs_wait = None;
+        self.pacing.begin(clock(), first, self.doc.thumbnails_costly());
         if strip_w > 0 {
             let current = self.doc.page_at(&self.vp);
             let doc = &self.doc;
             self.buttons.strip.layout(&ui, strip_w, self.vp.height, pages.unwrap_or(0), current, |i| doc.page_shape(i));
-            let costly = self.doc.thumbnails_costly();
-            let open_ms = self.shown_at.map_or(0, |t| t.elapsed().as_millis() as u64);
-            let waiting = costly && open_ms < COSTLY_THUMB_WAIT_MS;
-            if waiting {
-                self.thumbs_wait = Some((COSTLY_THUMB_WAIT_MS - open_ms) as u32);
-            }
-            let pending = self.draw_strip(&mut frame, current, first || waiting, measure);
-            self.thumbs_pending = pending && !waiting;
+            self.draw_strip(&mut frame, current, measure, clock);
         } else {
             self.buttons.strip.clear();
         }

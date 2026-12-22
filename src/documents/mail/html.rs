@@ -49,9 +49,6 @@ pub fn cids(html: &str) -> HashSet<String> {
     out
 }
 
-/// What each paragraph costs the budget beyond its text: each is a block of memory.
-const LINE_COST: &str = "                ";
-
 /// Plain text to blocks: one paragraph per line, within one body's budget.
 pub fn text_blocks(text: &str) -> Vec<Block> {
     let budget = Budget::default();
@@ -61,10 +58,7 @@ pub fn text_blocks(text: &str) -> Vec<Block> {
             break;
         }
         let line = budget.text(line.trim_end_matches('\r')).replace('\t', "    ");
-        // A line break costs as much as a short line, so a body of empty lines is cut too.
-        if budget.text(LINE_COST).len() < LINE_COST.len() {
-            break;
-        }
+        budget.line();
         blocks.push(Block::Para(Para {
             inlines: if line.is_empty() { Vec::new() } else { vec![Inline::Text(line, RunStyle::default())] },
             ..Para::default()
@@ -586,6 +580,7 @@ impl<'a> Builder<'a> {
         while matches!(para.inlines.last(), Some(Inline::Break)) && para.inlines.len() > 1 {
             para.inlines.pop();
         }
+        self.budget.line();
         self.blocks.push(Block::Para(para));
     }
 
@@ -628,8 +623,12 @@ impl<'a> Builder<'a> {
         if self.block().pre {
             self.ensure_para();
             for (i, line) in t.split('\n').enumerate() {
+                if self.budget.spent() {
+                    break;
+                }
                 if i > 0 {
                     self.para.inlines.push(Inline::Break);
+                    self.budget.line();
                 }
                 let line = line.trim_end_matches('\r').replace('\t', "    ");
                 if !line.is_empty() {
@@ -766,12 +765,14 @@ impl<'a> Builder<'a> {
                 if !self.hidden() {
                     self.ensure_para();
                     self.para.inlines.push(Inline::Break);
+                    self.budget.line();
                     self.space = false;
                 }
             }
             "hr" => {
                 if !self.hidden() {
                     self.flush();
+                    self.budget.line();
                     self.blocks.push(Block::Rule);
                 }
             }
@@ -798,6 +799,9 @@ impl<'a> Builder<'a> {
                 if let Some(t) = self.tables.last_mut() {
                     if t.in_row {
                         t.in_row = false;
+                    }
+                    if t.rows.last().is_some_and(Vec::is_empty) {
+                        self.budget.line();
                     }
                     t.rows.push(Vec::new());
                     t.widths.push(Vec::new());
@@ -992,6 +996,9 @@ impl<'a> Builder<'a> {
         let t = self.tables.last_mut().expect("checked above");
         let c = t.cell.take().expect("checked above");
         let blocks = std::mem::replace(&mut self.blocks, c.outer);
+        if blocks.is_empty() {
+            self.budget.line();
+        }
         if self.frames.len() > c.depth {
             self.frames.truncate(c.depth);
         }
@@ -1163,7 +1170,7 @@ mod tests {
     #[test]
     fn a_body_of_empty_lines_is_cut_like_any_long_text() {
         let blocks = text_blocks(&"\n".repeat(3_000_000));
-        assert!(blocks.len() <= crate::documents::flow::budget::MAX_CHARS / 8, "{}", blocks.len());
+        assert!(blocks.len() <= crate::documents::flow::budget::MAX_CHARS / 16 + 2, "{}", blocks.len());
     }
 
     fn texts(blocks: &[Block]) -> Vec<String> {

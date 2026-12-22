@@ -389,7 +389,7 @@ fn slides_in_an_archive_have_thumbnails_a_page_count_and_the_saved_view() {
     assert_eq!(s.preview().viewport().mode, other);
     // The page itself first, as for a file alone; its thumbnails in the next paint.
     s.preview_mut().paint(SIZE.0, SIZE.1, &FixedMeasure);
-    assert!(s.preview().thumbs_pending());
+    assert_eq!(s.preview().repaint(), qlite::documents::thumb_pacing::Repaint::Now);
     paint(&mut s);
     assert_eq!(s.preview().document().page_count(), Some(5));
     assert!(s.preview().strip_width() > 0);

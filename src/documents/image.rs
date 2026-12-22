@@ -18,7 +18,7 @@ use std::{path::Path, sync::Arc};
 
 use super::platform::Platform;
 use super::{
-    theme, page_stack::{self, PageSource, PageStack, PagedDocument, PlacedPage, TileCache},
+    theme, page_stack::{self, PageSource, PageStack, PagedDocument, PlacedPage, Role, TileCache},
     Bitmap, Color, Document, Format, Selectable, Frame, Item, Measure, OpenContext, Rect, Size, Steps, TextStyle, ViewMode, Viewport,
 };
 
@@ -74,6 +74,13 @@ pub trait Source {
     fn render_page(&mut self, _index: usize, _full: Size, _src: Rect, _bg: Color) -> Result<Bitmap, String> {
         Err("This image has one page".to_string())
     }
+
+    /// [`render_page`](Self::render_page) for a page's thumbnail, drawn between the view's
+    /// own tiles: a source that keeps a scaled page for the next tile must not lose the view's
+    /// here, and may trade quality for speed.
+    fn render_thumbnail(&mut self, index: usize, full: Size, src: Rect, bg: Color) -> Result<Bitmap, String> {
+        self.render_page(index, full, src, bg)
+    }
 }
 
 /// The pages of a multi-page image, stacked and scrolled like a PDF's.
@@ -105,7 +112,11 @@ impl PageSource for ImagePages {
         let full = Size { width: placed.rect.w, height: placed.rect.h };
         let ImagePages { src, cache } = self;
         page_stack::draw_tiled(f, cache, placed, window, |tile| {
-            src.render_page(placed.index, full, tile, Color::WHITE).ok()
+            match placed.role {
+                Role::View => src.render_page(placed.index, full, tile, Color::WHITE),
+                Role::Thumbnail => src.render_thumbnail(placed.index, full, tile, Color::WHITE),
+            }
+            .ok()
         });
     }
 
@@ -255,7 +266,7 @@ impl ImageDoc {
         self.cache = None; // the fitted picture isn't shown: let its pixels go
         let (extent, rect) = place(full, vp);
         f.extent = extent;
-        let placed = PlacedPage { index: 0, rect };
+        let placed = PlacedPage { index: 0, rect, role: Role::View };
         let window = Size { width: vp.width, height: vp.height };
         let ImageDoc { src, tiles, bg, .. } = self;
         let bg = *bg;

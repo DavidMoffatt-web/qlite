@@ -11,7 +11,7 @@ use std::{collections::HashMap, path::Path};
 
 use super::flow::{Block, Cell, Inline, Para, Table};
 use super::docx::bullet;
-use super::flow::{budget, family_for, hex_color, labels, Budget, FlowDocument, RunStyle};
+use super::flow::{family_for, hex_color, labels, Budget, FlowDocument, RunStyle};
 use super::ooxml::{Child, Node, Package};
 use super::{Align, Color, Document, Format, OpenContext};
 
@@ -41,11 +41,8 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let body = content.path(&["body", "text"]).ok_or("The document has no text")?;
     let mut parser = Parser { styles: &styles, counters: HashMap::new(), budget: Budget::for_all(ctx.show_all) };
     let blocks = parser.blocks(body);
-    let used = parser.budget.used();
-    let mut flowed = parser.budget.finish(blocks);
-    if flowed.capped && !ctx.show_all {
-        flowed.offer = Some(budget::cost(used, Some(body.text_chars().saturating_sub(used) as u64), budget::CHAR_BYTES));
-    }
+    let read = parser.budget.chars();
+    let flowed = parser.budget.finish_offering(blocks, read, body.text_chars());
     drop(content);
     Ok(FlowDocument::boxed("odt", flowed, pkg, ctx.host))
 }
@@ -352,6 +349,9 @@ impl Parser<'_> {
             self.counters.insert(key.clone(), c);
         }
         for item in list.elems() {
+            if self.budget.spent() {
+                break;
+            }
             let header = item.name == "list-header";
             if !header && item.name != "list-item" {
                 continue;
@@ -384,6 +384,9 @@ impl Parser<'_> {
                 });
             }
             for n in item.elems() {
+                if self.budget.spent() {
+                    break;
+                }
                 match n.name.as_str() {
                     "p" | "h" => {
                         let pos = ListPos { style: style.clone(), level, label: label.take() };
@@ -414,6 +417,7 @@ impl Parser<'_> {
         let mut inlines = Vec::new();
         let mut space = true;
         self.inlines(p, run, &mut inlines, &mut space);
+        self.budget.line();
         Para {
             inlines,
             align: props.align.unwrap_or_default(),
@@ -442,6 +446,9 @@ impl Parser<'_> {
     /// spaces, tabs and newlines into one space, except those written as elements.
     fn inlines(&self, parent: &Node, style: RunStyle, out: &mut Vec<Inline>, space: &mut bool) {
         for c in &parent.children {
+            if self.budget.spent() {
+                break;
+            }
             let n = match c {
                 Child::Text(t) => {
                     let mut s = String::with_capacity(t.len());
@@ -482,6 +489,7 @@ impl Parser<'_> {
                 }
                 "line-break" => {
                     out.push(Inline::Break);
+                    self.budget.line();
                     *space = true;
                 }
                 "note" => {
@@ -530,7 +538,11 @@ impl Parser<'_> {
         } else if let Some(tb) = f.child("text-box") {
             // Its paragraphs, inline, a line each.
             for p in tb.elems().filter(|e| e.name == "p" || e.name == "h") {
+                if self.budget.spent() {
+                    break;
+                }
                 out.push(Inline::Break);
+                self.budget.line();
                 *space = true;
                 self.inlines(p, style, out, space);
             }
@@ -561,7 +573,13 @@ impl Parser<'_> {
                 "table-row" => {
                     let rep = (e.int("number-rows-repeated").unwrap_or(1).max(1) as usize).min(MAX_REPEAT);
                     for _ in 0..rep {
+                        if self.budget.spent() {
+                            break;
+                        }
                         let row = self.row(e);
+                        if row.is_empty() {
+                            self.budget.line();
+                        }
                         rows.push(row);
                     }
                 }
@@ -581,7 +599,14 @@ impl Parser<'_> {
             let shade = c.attr("style-name").and_then(|s| self.styles.def("table-cell", s)).and_then(|d| d.shade);
             let rep = (c.int("number-columns-repeated").unwrap_or(1).max(1) as usize).min(MAX_REPEAT);
             for _ in 0..rep {
-                cells.push(Cell { span, shade, blocks: self.blocks(c) });
+                if self.budget.spent() {
+                    return cells;
+                }
+                let blocks = self.blocks(c);
+                if blocks.is_empty() {
+                    self.budget.line();
+                }
+                cells.push(Cell { span, shade, blocks });
             }
         }
         cells

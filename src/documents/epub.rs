@@ -10,7 +10,7 @@
 use std::{io::Read, path::Path};
 
 use super::codec::picture;
-use super::flow::{budget, Block, Budget, FlowDocument, Flowed, Para};
+use super::flow::{Block, Budget, FlowDocument, Flowed, Para};
 use super::mail::html;
 use super::ooxml::{resolve, Package};
 use super::{Document, Format, OpenContext};
@@ -33,7 +33,7 @@ pub fn read(pkg: &mut Package) -> Result<Flowed, String> {
     read_with(pkg, false)
 }
 
-/// [`read`], or with `show_all` up to [`budget::ALL_CHARS`] characters. A book cut short
+/// [`read`], or with `show_all` up to [`ALL_CHARS`](super::flow::budget::ALL_CHARS) characters. A book cut short
 /// offers "Show all" unless `show_all`.
 pub fn read_with(pkg: &mut Package, show_all: bool) -> Result<Flowed, String> {
     let container = pkg.xml("META-INF/container.xml").ok_or("This isn't an e-book, or it is damaged")?;
@@ -91,12 +91,7 @@ pub fn read_with(pkg: &mut Package, show_all: bool) -> Result<Flowed, String> {
         }
         blocks.append(&mut more);
     }
-    let used = budget.used();
-    let mut flowed = budget.finish(blocks);
-    if flowed.capped && !show_all {
-        flowed.offer = Some(budget::cost(used, budget::more_by_share(used, read, total), budget::CHAR_BYTES));
-    }
-    Ok(flowed)
+    Ok(budget.finish_offering(blocks, read, total))
 }
 
 /// True if the book's chapters are encrypted. Fonts obfuscated by the publisher (the IDPF

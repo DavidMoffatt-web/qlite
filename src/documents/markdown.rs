@@ -231,8 +231,19 @@ impl Builder {
         }
     }
 
+    fn line_break(&mut self) {
+        self.para().inlines.push(Inline::Break);
+        self.budget.line();
+    }
+
+    fn rule(&mut self) {
+        self.budget.line();
+        self.blocks().push(Block::Rule);
+    }
+
     fn flush(&mut self) {
         if let Some(p) = self.cur.take() {
+            self.budget.line();
             self.blocks().push(Block::Para(p));
         }
     }
@@ -266,10 +277,10 @@ impl Builder {
             Event::Html(h) | Event::InlineHtml(h) => self.html(&h),
             Event::FootnoteReference(r) => self.text(&format!("[{r}]"), self.run()),
             Event::SoftBreak => self.text(" ", self.run()),
-            Event::HardBreak => self.para().inlines.push(Inline::Break),
+            Event::HardBreak => self.line_break(),
             Event::Rule => {
                 self.flush();
-                self.blocks().push(Block::Rule);
+                self.rule();
             }
             Event::TaskListMarker(done) => {
                 let mark = if done { "\u{2611}" } else { "\u{2610}" };
@@ -361,7 +372,7 @@ impl Builder {
                 self.flush();
                 self.heading = None;
                 if matches!(level, HeadingLevel::H1 | HeadingLevel::H2) {
-                    self.blocks().push(Block::Rule);
+                    self.rule();
                 }
             }
             TagEnd::BlockQuote(_) => {
@@ -383,6 +394,9 @@ impl Builder {
             TagEnd::TableCell => {
                 self.flush();
                 let c = self.out.pop().unwrap_or_default();
+                if c.blocks.is_empty() {
+                    self.budget.line();
+                }
                 self.cell_align = Align::Left;
                 if let Some(row) = self.tables.last_mut().and_then(|t| t.rows.last_mut()) {
                     row.push(Cell { span: 1, shade: None, blocks: c.blocks });
@@ -448,7 +462,10 @@ impl Builder {
             };
             let tag = rest[lt + 1..lt + gt].trim().to_ascii_lowercase();
             if tag.starts_with("br") {
-                self.para().inlines.push(Inline::Break);
+                if self.budget.spent() {
+                    return;
+                }
+                self.line_break();
             }
             rest = &rest[lt + gt + 1..];
         }
@@ -469,10 +486,14 @@ impl Builder {
 fn code_cell(budget: &Budget, code: &str, style: RunStyle, shade: Color) -> Cell {
     let mut inlines = Vec::new();
     for (i, line) in code.trim_end_matches('\n').split('\n').enumerate() {
+        if budget.spent() {
+            break;
+        }
         if i > 0 {
             inlines.push(Inline::Break);
         }
         let line = budget.text(line).replace('\t', "    ");
+        budget.line();
         if !line.is_empty() {
             inlines.push(Inline::Text(line, style));
         }

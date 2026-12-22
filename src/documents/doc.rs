@@ -18,7 +18,7 @@ use std::{
 use cfb::CompoundFile;
 
 use super::{
-    flow::{budget, labels, Block, Budget, Cell, FlowDocument, Flowed, Inline, Para, PictureSource, RunStyle, Table},
+    flow::{labels, Block, Budget, Cell, FlowDocument, Flowed, Inline, Para, PictureSource, RunStyle, Table},
     Align, Color, Document, Family, Format, OpenContext,
 };
 
@@ -33,11 +33,7 @@ const MAX_STREAM: u64 = 64 * 1024 * 1024;
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let file = crate::documents::file_access::open(path).map_err(|e| format!("This file can't be read: {e}"))?;
     let mut cf = CompoundFile::open(file).map_err(|_| "This isn't a Word 97-2003 document, or it is damaged".to_string())?;
-    let mut parsed = parse_compound(&mut cf, ctx.show_all)?;
-    if parsed.flowed.capped && !ctx.show_all {
-        let more = parsed.total_chars.saturating_sub(budget::MAX_CHARS as u32);
-        parsed.flowed.offer = Some(budget::cost(budget::MAX_CHARS, Some(more as u64), budget::CHAR_BYTES));
-    }
+    let parsed = parse_compound(&mut cf, ctx.show_all)?;
     Ok(FlowDocument::boxed("doc", parsed.flowed, DataPictures { pictures: parsed.pictures, cf }, ctx.host))
 }
 
@@ -55,8 +51,6 @@ pub struct PictureRef {
 pub struct Parsed {
     pub flowed: Flowed,
     pub pictures: Vec<PictureRef>,
-    /// Characters in the main text, shown or not.
-    pub total_chars: u32,
 }
 
 /// Pictures named "pic:N", the Nth picture in the Data stream, read when first shown.
@@ -156,9 +150,8 @@ fn stream<F: Read + Seek>(cf: &mut CompoundFile<F>, name: &str) -> Option<Vec<u8
     Some(v)
 }
 
-/// Parses an opened compound file.
-/// Parses a .doc up to [`budget::MAX_CHARS`] characters, or with `show_all` up to
-/// [`budget::ALL_CHARS`].
+/// Parses an opened .doc up to [`MAX_CHARS`](super::flow::budget::MAX_CHARS) characters, or
+/// with `show_all` up to [`ALL_CHARS`](super::flow::budget::ALL_CHARS).
 pub fn parse_compound<F: Read + Seek>(cf: &mut CompoundFile<F>, show_all: bool) -> Result<Parsed, String> {
     let word = stream(cf, "/WordDocument").ok_or("This isn't a Word 97-2003 document, or it is damaged")?;
     let fib = Fib::read(&word)?;
@@ -168,7 +161,7 @@ pub fn parse_compound<F: Read + Seek>(cf: &mut CompoundFile<F>, show_all: bool) 
         let s = data.as_mut()?;
         picture_at(s, offset as u64)
     };
-    parse(&word, &table, &fib, &mut find_picture, budget::limit(show_all) as u32)
+    parse(&word, &table, &fib, &mut find_picture, Budget::for_all(show_all))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -698,6 +691,7 @@ fn blip_at<R: Read + Seek>(data: &mut R, pos: u64, w: i32, h: i32) -> Option<(Pi
 // The text, turned into blocks.
 
 struct Builder {
+    budget: Budget,
     /// The next paragraph's list label.
     label: Option<(String, RunStyle)>,
     blocks: Vec<Block>,
@@ -711,6 +705,9 @@ struct Builder {
 
 impl Builder {
     fn text(&mut self, c: char, style: RunStyle) {
+        if !self.budget.char() {
+            return;
+        }
         if self.run_style != Some(style) {
             self.end_run();
             self.run_style = Some(style);
@@ -756,6 +753,7 @@ impl Builder {
             return;
         }
         let p = self.para(pap, mark);
+        self.budget.line();
         if pap.in_table {
             self.cell.push(Block::Para(p));
             if cell_mark {
@@ -787,7 +785,7 @@ pub fn parse(
     table: &[u8],
     fib: &Fib,
     picture: &mut dyn FnMut(u32) -> Option<(PictureRef, i32, i32)>,
-    max_chars: u32,
+    budget: Budget,
 ) -> Result<Parsed, String> {
     let pieces = pieces(table, fib)?;
     let styles = Styles::read(table, fib);
@@ -796,7 +794,7 @@ pub fn parse(
         let (istd, g) = papx(page, r, page[511] as usize);
         (istd, g.to_vec())
     });
-    let mut b = Builder { label: None, blocks: Vec::new(), inlines: Vec::new(), run: String::new(), run_style: None, rows: Vec::new(), row: Vec::new(), cell: Vec::new() };
+    let mut b = Builder { budget, label: None, blocks: Vec::new(), inlines: Vec::new(), run: String::new(), run_style: None, rows: Vec::new(), row: Vec::new(), cell: Vec::new() };
     let mut pictures = Vec::new();
     let lists = Lists::read(table, fib);
     let mut counters: Vec<(i32, [i32; 9])> = Vec::new();
@@ -813,13 +811,19 @@ pub fn parse(
     // Field nesting: true while in a field's instructions (hidden), false in its result.
     let mut fields: Vec<bool> = Vec::new();
     let mut high: Option<u32> = None;
-    let end = fib.ccp_text.min(max_chars);
+    let end = fib.ccp_text;
+    // Characters of the main text read so far.
+    let mut read = 0;
     for piece in &pieces {
-        if piece.cp >= end {
+        if piece.cp >= end || b.budget.spent() {
             break;
         }
         let stop = piece.cp_end.min(end);
         for cp in piece.cp..stop {
+            if b.budget.spent() {
+                break;
+            }
+            read = cp;
             let k = cp - piece.cp;
             let fc = piece.fc + if piece.compressed { k } else { k * 2 };
             let unit = if piece.compressed {
@@ -882,7 +886,10 @@ pub fn parse(
                     labelled_at = None;
                 }
                 _ if chp.hidden => {}
-                0x0B => b.inline(Inline::Break),
+                0x0B => {
+                    b.inline(Inline::Break);
+                    b.budget.line();
+                }
                 0x09 => b.text('\t', style),
                 0x01 if chp.special => match chp.pic.and_then(&mut *picture) {
                     Some((r, w, h)) if r.len > 0 => {
@@ -912,11 +919,7 @@ pub fn parse(
         b.end_para(&Pap::default(), mark, false);
     }
     b.end_table();
-    let budget = Budget::new(max_chars as usize);
-    if fib.ccp_text > max_chars {
-        budget.cut();
-    }
-    Ok(Parsed { flowed: budget.finish(b.blocks), pictures, total_chars: fib.ccp_text })
+    Ok(Parsed { flowed: b.budget.finish_offering(b.blocks, read as usize, fib.ccp_text as usize), pictures })
 }
 
 

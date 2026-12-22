@@ -6,7 +6,13 @@ mod support;
 use qlite::documents::{
     self, image, image::Orientation, Bitmap, Color, FixedMeasure, Frame, Item, OpenContext, Rect, Size, Viewport,
 };
-use std::{cell::RefCell, path::Path, rc::Rc};
+use qlite::{documents::thumb_pacing::Repaint, preview::Preview};
+use std::{
+    cell::{Cell, RefCell},
+    path::Path,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn listed_image_types_get_a_preview() {
@@ -223,6 +229,83 @@ fn a_multi_page_image_stacks_its_pages_and_renders_only_those_on_screen() {
     let f = doc.view(&end, &FixedMeasure);
     assert!(f.texts().contains(&"40 / 40"), "{:?}", f.texts());
     assert!(rendered.borrow().iter().all(|(p, _)| *p >= 38), "{:?}", rendered.borrow());
+}
+
+/// A TIFF's pages, as WIC renders them: which calls were for the view and which for thumbnails.
+/// Each takes 75 ms of `clock`.
+struct RolePages {
+    calls: Rc<RefCell<Vec<(&'static str, usize)>>>,
+    clock: Rc<Cell<Instant>>,
+}
+
+impl RolePages {
+    fn render(&mut self, role: &'static str, index: usize, src: Rect) -> Result<Bitmap, String> {
+        self.calls.borrow_mut().push((role, index));
+        self.clock.set(self.clock.get() + Duration::from_millis(75));
+        Ok(Bitmap { alpha: false, width: src.w, height: src.h, bgrx: vec![0; (src.w * src.h * 4) as usize] })
+    }
+}
+
+impl image::Source for RolePages {
+    fn size(&self) -> Size {
+        sz(1654, 2339)
+    }
+    fn decode(&mut self, _max: Size, _bg: Color) -> Result<Bitmap, String> {
+        unreachable!("a multi-page image renders pages")
+    }
+    fn pages(&self) -> usize {
+        12
+    }
+    fn render_page(&mut self, index: usize, _full: Size, src: Rect, _bg: Color) -> Result<Bitmap, String> {
+        self.render("view", index, src)
+    }
+    fn render_thumbnail(&mut self, index: usize, _full: Size, src: Rect, _bg: Color) -> Result<Bitmap, String> {
+        self.render("thumbnail", index, src)
+    }
+}
+
+#[test]
+fn a_page_source_is_told_view_or_thumbnail_whatever_the_size() {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let src = RolePages { calls: calls.clone(), clock: Rc::new(Cell::new(Instant::now())) };
+    let mut doc = image::pages_document(Box::new(src));
+    // An A4 thumbnail on a 300% screen, over 400 px tall.
+    let mut f = Frame::new(Color::WHITE, sz(300, 424), doc.view(&Viewport::new(200, 150), &FixedMeasure).steps);
+    assert!(calls.borrow().iter().all(|(role, _)| *role == "view"), "a small page of the view: {:?}", calls.borrow());
+    calls.borrow_mut().clear();
+    doc.draw_thumbnail(&mut f, 3, Rect::new(0, 0, 300, 424), &FixedMeasure);
+    assert_eq!(*calls.borrow(), [("thumbnail", 3)]);
+}
+
+#[test]
+fn a_tiffs_thumbnails_wait_a_second_come_one_a_paint_and_then_the_strip_goes_quiet() {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let clock = Rc::new(Cell::new(Instant::now()));
+    let src = RolePages { calls: calls.clone(), clock: clock.clone() };
+    let mut p = Preview::new(image::pages_document(Box::new(src)));
+    p.set_thumbnails(true);
+    let now = || clock.get();
+    let thumbnails = || calls.borrow().iter().filter(|(role, _)| *role == "thumbnail").count();
+    p.paint_by(1000, 700, &FixedMeasure, &now);
+    assert!(p.strip_width() > 0);
+    assert_eq!((p.repaint(), thumbnails()), (Repaint::In(1000), 0));
+    clock.set(clock.get() + Duration::from_millis(1000));
+    let mut paints = 0;
+    loop {
+        let before = thumbnails();
+        p.paint_by(1000, 700, &FixedMeasure, &now);
+        paints += 1;
+        assert!(thumbnails() <= before + 1, "one page's decode a paint");
+        if p.repaint() == Repaint::No {
+            break;
+        }
+        assert_eq!(p.repaint(), Repaint::Now);
+        assert!(paints < 20, "the strip never goes quiet");
+    }
+    let drawn = thumbnails();
+    assert!(drawn > 1, "{drawn}");
+    p.paint_by(1000, 700, &FixedMeasure, &now);
+    assert_eq!((p.repaint(), thumbnails()), (Repaint::No, drawn), "all of them cached");
 }
 
 #[test]

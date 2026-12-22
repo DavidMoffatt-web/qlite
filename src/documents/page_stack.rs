@@ -64,6 +64,17 @@ pub struct PlacedPage {
     pub index: usize,
     /// Where the whole page lands, in window pixels; may extend past the window's edges.
     pub rect: Rect,
+    pub role: Role,
+}
+
+/// What a page is drawn as. The size can't tell: on a 300% screen a thumbnail is bigger than a
+/// zoomed-out page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// A page of the view.
+    View,
+    /// Its thumbnail in the strip.
+    Thumbnail,
 }
 
 /// Widest tile and most pixels per tile, so a zoomed-in page never renders more than the
@@ -215,7 +226,7 @@ impl PageStack {
             let h = (ph as f64 * scale).round() as i32;
             let x = (width - w) / 2;
             visible
-                .push(PlacedPage { index: i, rect: Rect::new(x - vp.scroll_x, y.round() as i32 - vp.scroll_y, w, h) });
+                .push(PlacedPage { index: i, rect: Rect::new(x - vp.scroll_x, y.round() as i32 - vp.scroll_y, w, h), role: Role::View });
         }
         let middle = (vp.scroll_y + vp.height / 2) as f64;
         let current = self.first_ending_after(middle, scale, margin).min(n.saturating_sub(1));
@@ -420,7 +431,7 @@ impl<S: PageSource> Document for PagedDocument<S> {
         }
         // Drawn as the page alone in a window its own size, so tiled formats render it whole
         // (and cache it like any tile, under the format's own budget), then moved into place.
-        let placed = PlacedPage { index: page, rect: Rect::new(0, 0, rect.w, rect.h) };
+        let placed = PlacedPage { index: page, rect: Rect::new(0, 0, rect.w, rect.h), role: Role::Thumbnail };
         let mut t = Frame::new(f.background, Size { width: rect.w, height: rect.h }, f.steps);
         self.source.draw_page(&mut t, &placed, rect.w as f64 / pw as f64, Size { width: rect.w, height: rect.h }, m);
         t.shift(rect.x, rect.y);

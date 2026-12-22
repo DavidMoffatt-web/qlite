@@ -73,6 +73,7 @@ pub mod picture_decoding;
 pub mod pictures;
 pub mod pin_button;
 pub mod title_bar;
+pub mod thumb_pacing;
 pub mod thumb_strip;
 pub mod shield;
 pub mod platform;

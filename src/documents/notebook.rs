@@ -128,7 +128,7 @@ fn parse(bytes: &[u8], links: &Arc<Check>, pal: &Palette) -> Option<(Flowed, Vec
         }
         let kind = cell.get(bytes, "cell_type").and_then(|v| v.text(bytes)).unwrap_or_default();
         let source = cell.get(bytes, "source").and_then(|v| v.text(bytes)).unwrap_or_default();
-        let source = budget.text(&source);
+        let source = budget.lines(&source);
         match kind.as_str() {
             "markdown" => blocks.extend(markdown::parse(source, links, pal).blocks),
             "code" => {
@@ -225,7 +225,7 @@ fn output(out: &Value, src: &[u8], budget: &Budget, mono: RunStyle, label: RunSt
     match kind.as_str() {
         "stream" => {
             let text = out.get(src, "text").and_then(|v| v.text(src)).unwrap_or_default();
-            blocks.push(text_para(budget.text(&text), mono));
+            blocks.push(text_para(budget.lines(&text), mono));
         }
         "error" => {
             let style = RunStyle { color: Some(if pal.dark { ERROR_DARK } else { ERROR }), ..mono };
@@ -235,7 +235,7 @@ fn output(out: &Value, src: &[u8], budget: &Budget, mono: RunStyle, label: RunSt
                 let value = out.get(src, "evalue").and_then(|v| v.text(src)).unwrap_or_default();
                 format!("{name}: {value}")
             });
-            blocks.push(text_para(budget.text(&text), style));
+            blocks.push(text_para(budget.lines(&text), style));
         }
         "execute_result" | "display_data" | "pyout" => {
             let Some(data) = out.get(src, "data") else { return };
@@ -251,7 +251,7 @@ fn output(out: &Value, src: &[u8], budget: &Budget, mono: RunStyle, label: RunSt
                 let (w, h) = DEFAULT_BOX;
                 blocks.push(Block::Para(Para { inlines: vec![Inline::Picture { key: Some(key), w, h }], before: 60, ..Para::default() }));
             } else if let Some(text) = data.get(src, "text/plain").and_then(|v| v.text(src)) {
-                blocks.push(text_para(budget.text(&text), mono));
+                blocks.push(text_para(budget.lines(&text), mono));
             } else if let Some((kind, _)) = data.members(src).next() {
                 let name = match kind.as_str() {
                     "text/html" => "HTML output",

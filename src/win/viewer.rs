@@ -53,6 +53,7 @@ use super::{
     watch::{Watch, WM_FILE_CHANGED},
 };
 use qlite::debug::Event;
+use qlite::documents::thumb_pacing::Repaint;
 
 struct Viewer {
     /// The file on show, its document, and whether it is pinned.
@@ -79,8 +80,9 @@ const LINGER_TIMER: usize = 4;
 const AUTOSCROLL_TIMER: usize = 2;
 const AUTOSCROLL_MS: u32 = 30;
 const RELOAD_SETTLE_MS: u32 = 300;
-/// Repaints an audio preview's clock while it plays (see `Document::repaint_after`).
-const MEDIA_TIMER: usize = 3;
+/// Repaints a preview that asked for it later: a playing file's clock, or a TIFF's thumbnails
+/// (see `Preview::repaint`).
+const REPAINT_TIMER: usize = 3;
 /// Sent once the mouse leaves the window, after a `TrackMouseEvent` (in Win32::UI::Controls,
 /// a feature this crate does not otherwise need).
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -1213,8 +1215,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 hover(hwnd, -1, -1);
                 LRESULT(0)
             }
-            WM_TIMER if wparam.0 == MEDIA_TIMER => {
-                let _ = KillTimer(hwnd, MEDIA_TIMER);
+            WM_TIMER if wparam.0 == REPAINT_TIMER => {
+                let _ = KillTimer(hwnd, REPAINT_TIMER);
                 let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
             }
@@ -1426,12 +1428,15 @@ unsafe fn paint(hwnd: HWND) {
         let (mut frame, kind) = v.shown.preview_mut().paint(rc.right - rc.left, rc.bottom - rc.top, &v.gdi);
         let bar = v.shown.preview().caption_height();
         frame.shift(v.shown.preview().strip_width(), bar);
-        // More to load near the view (an email's attachments): paint again once input is handled.
-        if v.shown.preview().document().busy() || v.shown.preview().thumbs_pending() {
-            let _ = InvalidateRect(hwnd, None, false);
-        }
-        if let Some(ms) = v.shown.preview().document().repaint_after().or(v.shown.preview().thumbs_wait()) {
-            SetTimer(hwnd, MEDIA_TIMER, ms, None);
+        match v.shown.preview().repaint() {
+            Repaint::No => {}
+            // Once input is handled.
+            Repaint::Now => {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            Repaint::In(ms) => {
+                SetTimer(hwnd, REPAINT_TIMER, ms, None);
+            }
         }
         trace("view done");
         let viewed = Instant::now();

@@ -21,6 +21,7 @@ use windows::{
 
 use qlite::documents::{
     image::{composite, fit_within, Orientation, Source},
+    page_stack::Role,
     picture_decoding::{self, InstallHint},
     Bitmap, Color, Rect, Size,
 };
@@ -259,9 +260,6 @@ fn square_pixels(frame: &IWICBitmapFrameDecode) -> Size {
     Size { width: w.max(1) as i32, height: h.max(1) as i32 }
 }
 
-/// Pages rendered no bigger than this (either side, pixels) are page thumbnails: they keep
-/// their own scaler beside the view's.
-const THUMBNAIL_MAX: i32 = 400;
 /// How much bigger than a thumbnail its nearest-neighbour first step is.
 const PRESCALE: u32 = 4;
 
@@ -273,26 +271,13 @@ impl Image<'_> {
             _ => Err("No such page".to_string()),
         }
     }
-}
 
-impl Source for Image<'_> {
-    fn size(&self) -> Size {
-        self.orientation.displayed(self.stored)
-    }
-
-    fn pages(&self) -> usize {
-        self.pages.as_ref().map_or(1, |(_, n)| *n)
-    }
-
-    fn page_size(&mut self, index: usize) -> Size {
-        self.page(index).map(|f| square_pixels(&f)).unwrap_or(Size { width: 1, height: 1 })
-    }
-
-    fn render_page(&mut self, index: usize, full: Size, src: Rect, bg: Color) -> Result<Bitmap, String> {
+    /// Part `src` of page `index` scaled to `full`, through the view's scaler or the thumbnails'.
+    fn render(&mut self, index: usize, full: Size, src: Rect, bg: Color, role: Role) -> Result<Bitmap, String> {
         // A single photo (Fill) is turned upright like `decode`; TIFF pages are shown as stored.
         let orientation = if self.pages.is_none() { self.orientation } else { Orientation::UPRIGHT };
         let (full, src) = (orientation.displayed(full), orientation.stored_rect(src, full));
-        let slot = usize::from(full.width.max(full.height) <= THUMBNAIL_MAX);
+        let slot = usize::from(role == Role::Thumbnail);
         let fresh = matches!(&self.scaled[slot], Some((i, s, _)) if *i == index && *s == full);
         if !fresh {
             self.scaled[slot] = None; // let go of the previous page's decoder state first
@@ -305,7 +290,7 @@ impl Source for Image<'_> {
                 let (mut fw, mut fh) = (0u32, 0u32);
                 let _ = frame.GetSize(&mut fw, &mut fh);
                 let (pw, ph) = (full.width.max(1) as u32 * PRESCALE, full.height.max(1) as u32 * PRESCALE);
-                if slot == 1 && pw < fw && ph < fh {
+                if role == Role::Thumbnail && pw < fw && ph < fh {
                     let near = self.factory.CreateBitmapScaler().map_err(unreadable)?;
                     near.Initialize(&input, pw, ph, WICBitmapInterpolationModeNearestNeighbor).map_err(unreadable)?;
                     input = windows::core::Interface::cast(&near).map_err(unreadable)?;
@@ -328,6 +313,28 @@ impl Source for Image<'_> {
         unsafe { source.CopyPixels(&rect, stride, &mut pixels) }.map_err(unreadable)?;
         let flat = composite(src.w, src.h, pixels, bg);
         Ok(if orientation == Orientation::UPRIGHT { flat } else { orientation.apply(&flat) })
+    }
+}
+
+impl Source for Image<'_> {
+    fn size(&self) -> Size {
+        self.orientation.displayed(self.stored)
+    }
+
+    fn pages(&self) -> usize {
+        self.pages.as_ref().map_or(1, |(_, n)| *n)
+    }
+
+    fn page_size(&mut self, index: usize) -> Size {
+        self.page(index).map(|f| square_pixels(&f)).unwrap_or(Size { width: 1, height: 1 })
+    }
+
+    fn render_page(&mut self, index: usize, full: Size, src: Rect, bg: Color) -> Result<Bitmap, String> {
+        self.render(index, full, src, bg, Role::View)
+    }
+
+    fn render_thumbnail(&mut self, index: usize, full: Size, src: Rect, bg: Color) -> Result<Bitmap, String> {
+        self.render(index, full, src, bg, Role::Thumbnail)
     }
 
     fn decode(&mut self, max: Size, bg: Color) -> Result<Bitmap, String> {

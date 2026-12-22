@@ -13,7 +13,7 @@ use crate::documents::FileBytes;
 
 use super::{
     codec::charset,
-    flow::{budget, family_for, Block, Budget, Cell, FlowDocument, Flowed, Inline, Para, PictureSource, RunStyle, Table},
+    flow::{family_for, Block, Budget, Cell, FlowDocument, Flowed, Inline, Para, PictureSource, RunStyle, Table},
     Align, Color, Document, Family, Format, OpenContext,
 };
 
@@ -29,11 +29,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     if !map.starts_with(b"{\\rtf") {
         return Err("This isn't an RTF file, or it is damaged".to_string());
     }
-    let mut parsed = parse_with(&map, ctx.show_all);
-    if parsed.flowed.capped && !ctx.show_all {
-        let more = budget::more_by_share(parsed.used, parsed.read, map.len());
-        parsed.flowed.offer = Some(budget::cost(parsed.used, more, budget::CHAR_BYTES));
-    }
+    let parsed = parse_with(&map, ctx.show_all);
     Ok(FlowDocument::boxed("rtf", parsed.flowed, HexPictures { map, pictures: parsed.pictures }, ctx.host))
 }
 
@@ -41,9 +37,6 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
 pub struct Parsed {
     pub flowed: Flowed,
     pub pictures: Vec<Range<usize>>,
-    /// Characters shown, and bytes of the source read for them.
-    pub used: usize,
-    pub read: usize,
 }
 
 /// Pictures named "pic:N", the Nth picture's hex text in the mapped file.
@@ -406,10 +399,7 @@ impl Builder {
             label: self.label.take(),
             mark,
         };
-        // A blank paragraph costs like a short line, so a file of nothing but \par can't fill memory.
-        if para.inlines.is_empty() && para.label.is_none() && self.budget.text("                ").len() < 16 {
-            return;
-        }
+        self.budget.line();
         if p.in_table {
             self.cell.push(Block::Para(para));
         } else {
@@ -461,7 +451,7 @@ pub fn parse(src: &[u8]) -> Parsed {
     parse_with(src, false)
 }
 
-/// [`parse`], or with `show_all` up to [`budget::ALL_CHARS`] characters.
+/// [`parse`], or with `show_all` up to [`ALL_CHARS`](super::flow::budget::ALL_CHARS) characters.
 pub fn parse_with(src: &[u8], show_all: bool) -> Parsed {
     let mut b = Builder {
         blocks: Vec::new(),
@@ -685,7 +675,10 @@ pub fn parse_with(src: &[u8], show_all: bool) -> Parsed {
                     "cell" | "nestcell" => b.end_cell(&g),
                     "row" | "nestrow" => b.end_row(),
                     "par" | "sect" | "page" => b.end_para(&g),
-                    "line" => b.push_inline(Inline::Break),
+                    "line" => {
+                        b.push_inline(Inline::Break);
+                        b.budget.line();
+                    }
                     "tab" => b.push_char(&g, '\t'),
                     "lquote" => b.push_char(&g, '\u{2018}'),
                     "rquote" => b.push_char(&g, '\u{2019}'),
@@ -765,6 +758,5 @@ pub fn parse_with(src: &[u8], show_all: bool) -> Parsed {
     }
     b.end_table();
     let Builder { blocks, pictures, budget, .. } = b;
-    let used = budget.used();
-    Parsed { flowed: budget.finish(blocks), pictures, used, read: lex.i }
+    Parsed { flowed: budget.finish_offering(blocks, lex.i, src.len()), pictures }
 }

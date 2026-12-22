@@ -12,7 +12,7 @@
 use std::{collections::HashMap, path::Path};
 
 use super::flow::{Block, Cell, Inline, Para, Table};
-use super::flow::{budget, family_for, hex_color, labels, Budget, FlowDocument, RunStyle};
+use super::flow::{family_for, hex_color, labels, Budget, FlowDocument, RunStyle};
 use super::ooxml::{emu_px, on_off, Node, Package, Rel};
 use super::{Align, Color, Document, Format, OpenContext};
 
@@ -39,11 +39,8 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     let numbering = by_kind("numbering").and_then(|p| pkg.xml(&p)).map(|n| Numbering::parse(&n)).unwrap_or_default();
     let mut parser = Parser { styles: &styles, numbering, rels: &rels, budget: Budget::for_all(ctx.show_all) };
     let blocks = parser.blocks(body);
-    let used = parser.budget.used();
-    let mut flowed = parser.budget.finish(blocks);
-    if flowed.capped && !ctx.show_all {
-        flowed.offer = Some(budget::cost(used, Some(body.text_chars().saturating_sub(used) as u64), budget::CHAR_BYTES));
-    }
+    let read = parser.budget.chars();
+    let flowed = parser.budget.finish_offering(blocks, read, body.text_chars());
     drop(root);
     Ok(FlowDocument::boxed("docx", flowed, pkg, ctx.host))
 }
@@ -367,6 +364,7 @@ impl Parser<'_> {
 
         let mut inlines = Vec::new();
         self.inlines(p, style_run, &mut inlines);
+        self.budget.line();
         Para {
             inlines,
             align: props.align.unwrap_or_default(),
@@ -382,6 +380,9 @@ impl Parser<'_> {
     /// Runs and what sits between them (hyperlinks, fields, content controls, insertions).
     fn inlines(&self, parent: &Node, para_run: RunStyle, out: &mut Vec<Inline>) {
         for n in parent.elems() {
+            if self.budget.spent() {
+                break;
+            }
             match n.name.as_str() {
                 "r" => self.run(n, para_run, out),
                 "hyperlink" | "smartTag" | "ins" | "fldSimple" | "customXml" | "moveTo" => self.inlines(n, para_run, out),
@@ -418,12 +419,18 @@ impl Parser<'_> {
             _ => out.push(Inline::Text(s.to_string(), style)),
         };
         for n in r.elems() {
+            if self.budget.spent() {
+                break;
+            }
             match n.name.as_str() {
                 "t" => push_text(out, self.budget.text(&n.text())),
                 "tab" => push_text(out, self.budget.text("    ")),
                 "noBreakHyphen" | "softHyphen" => push_text(out, self.budget.text("-")),
                 "br" if n.attr("type") == Some("page") || n.attr("type") == Some("column") => {}
-                "br" | "cr" => out.push(Inline::Break),
+                "br" | "cr" => {
+                    out.push(Inline::Break);
+                    self.budget.line();
+                }
                 "drawing" => out.push(self.drawing(n)),
                 "pict" => out.push(self.vml(n, "Shape")),
                 "object" => out.push(self.vml(n, "Embedded object")),
@@ -493,12 +500,25 @@ impl Parser<'_> {
             .unwrap_or_default();
         let mut rows = Vec::new();
         for tr in t.elems().filter(|e| e.name == "tr") {
+            if self.budget.spent() {
+                break;
+            }
             let mut cells = Vec::new();
             for tc in tr.elems().filter(|e| e.name == "tc") {
+                if self.budget.spent() {
+                    break;
+                }
                 let pr = tc.child("tcPr");
                 let span = pr.and_then(|p| p.child("gridSpan")).and_then(|g| g.int("val")).unwrap_or(1).clamp(1, 64) as usize;
                 let shade = pr.and_then(|p| p.child("shd")).and_then(|s| s.attr("fill")).and_then(hex_color);
-                cells.push(Cell { span, shade, blocks: self.blocks(tc) });
+                let blocks = self.blocks(tc);
+                if blocks.is_empty() {
+                    self.budget.line();
+                }
+                cells.push(Cell { span, shade, blocks });
+            }
+            if cells.is_empty() {
+                self.budget.line();
             }
             rows.push(cells);
         }
