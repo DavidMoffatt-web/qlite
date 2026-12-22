@@ -12,25 +12,14 @@
 //! This file is the platform-free part: the pipe's name and what a line asks for. The pipe
 //! itself is in `src/win/quicklook_pipe.rs`.
 
-use std::path::PathBuf;
-
 use crate::file_managers::window_text_path;
+use crate::handover::How;
 use crate::helper::Selection;
+use crate::preview_request::PreviewRequest;
 
 /// The pipe's name for the user with this SID (`S-1-5-21-...`), as QuickLook names it.
 pub fn pipe_name(sid: &str) -> String {
     format!(r"\\.\pipe\QuickLook.App.Pipe.{sid}")
-}
-
-/// What one line on the pipe asks for.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Message {
-    /// Show this file, or close the Preview if it shows it already (Space).
-    Toggle(PathBuf),
-    /// The selection moved to this file: an open Preview follows it.
-    Switch(PathBuf),
-    /// Close the Preview.
-    Close,
 }
 
 const PREFIX: &str = "QuickLook.App.PipeMessages.";
@@ -39,30 +28,30 @@ const PREFIX: &str = "QuickLook.App.PipeMessages.";
 /// QuickLook's protocol knows.
 pub const MAX_BYTES: usize = 64 * 1024;
 
-/// The message in one line, or `None` for one qlite doesn't act on: QuickLook's other messages
+/// The request in one line, or `None` for one qlite doesn't act on: QuickLook's other messages
 /// (Invoke, Forget, Fullscreen, Reload, Quit, RunAndClose), anything malformed, and a path
 /// that isn't a full one (a drive or a share).
-pub fn parse(line: &str) -> Option<Message> {
+pub fn parse(line: &str) -> Option<PreviewRequest> {
     let line = line.trim_matches(|c: char| c == '\r' || c == '\n' || c == '\0');
     let (message, rest) = line.split_once('|').unwrap_or((line, ""));
     let name = message.trim().strip_prefix(PREFIX)?;
     // A path can't contain `|`, so the options (if any) start at the next one.
     let path = rest.split('|').next().unwrap_or_default();
-    let file = || match window_text_path(path) {
-        Selection::One(p) => Some(p),
+    let file = |how| match window_text_path(path) {
+        Selection::One(path) => Some(PreviewRequest::File { how, path, host: None }),
         _ => None,
     };
     match name {
-        "Toggle" => file().map(Message::Toggle),
-        "Switch" => file().map(Message::Switch),
-        "Close" => Some(Message::Close),
+        "Toggle" => file(How::Toggle),
+        "Switch" => file(How::Switch),
+        "Close" => Some(PreviewRequest::Close),
         _ => None,
     }
 }
 
 /// Every message in what one connection wrote (normally one line). Past [`MAX_BYTES`] only
 /// whole lines before the limit count, so a path cut short is never acted on.
-pub fn parse_all(bytes: &[u8]) -> Vec<Message> {
+pub fn parse_all(bytes: &[u8]) -> Vec<PreviewRequest> {
     let bytes = if bytes.len() > MAX_BYTES {
         let cut = &bytes[..MAX_BYTES];
         &cut[..cut.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)]

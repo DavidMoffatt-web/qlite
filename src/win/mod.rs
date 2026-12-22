@@ -73,6 +73,11 @@ pub fn run(role: Role) {
     if let Role::AdminUpdate(args) = &role {
         std::process::exit(admin_update::run(args));
     }
+    // The Helper decides what a file or a flag from the command line does, when one runs.
+    let debug_flag = qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>());
+    if qlite::cli::request(&role, debug_flag).is_some_and(|r| instance::ask_helper(&r)) {
+        return;
+    }
     // `--switch` and `--close` only pass a message to the open Preview: no settings, window or log.
     if let Role::Remote(remote) = &role {
         instance::remote(remote);
@@ -126,7 +131,7 @@ pub fn run(role: Role) {
     // `--toggle` comes from another file manager's custom command: experimental, so logged.
     let toggled = matches!(&role, Role::Viewer(args) if args.toggle);
     let debug_on = qlite::debug::enabled(
-        qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>()),
+        debug_flag,
         settings.debug_on() || toggled,
     );
     // An administrator who starts a shared copy elevated ("Run as administrator") gets the

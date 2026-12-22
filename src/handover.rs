@@ -39,12 +39,17 @@ pub const TOGGLE_PATH: usize = 0x716c_7467; // "qltg"
 /// `COPYDATASTRUCT::dwData` tag for "show this path if you are showing something" (the bytes
 /// are the UTF-16 path): `qlite.exe --switch <path>`, sent as an app's selection changes. A
 /// closed Preview whose Viewer still lingers stays closed. (`--close` sends WM_CLOSE, as the
-/// Helper does.)
+/// Helper does.) A path for a host's frame travels in a [`GIVEN_PATH`] message instead.
 pub const SWITCH_PATH: usize = 0x716c_7377; // "qlsw"
 
-/// `COPYDATASTRUCT::dwData` tag for "sit in this host's frame" (the bytes are the UTF-16
-/// `--host` spec, see [`crate::host_frame`]), sent just before the path it goes with.
-pub const HOST: usize = 0x716c_6873; // "qlhs"
+/// `COPYDATASTRUCT::dwData` tag for a request from the command line, to the Helper's
+/// [`REQUEST_WINDOW_CLASS`] window (the data is [`crate::preview_request::PreviewRequest`]'s).
+/// Answered 1 if taken.
+pub const PREVIEW_REQUEST: usize = 0x716c_7271; // "qlrq"
+
+/// Class of the Helper's message-only window that takes [`PREVIEW_REQUEST`]. Not the window
+/// Viewers report to: this one stays closed to low integrity.
+pub const REQUEST_WINDOW_CLASS: &str = "qlite_requests";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewerStart {
@@ -317,14 +322,17 @@ pub fn parse_decoder_request(data: &str) -> Option<DecoderRequest> {
     (pid != 0 && real(stdin) && real(stdout)).then_some(DecoderRequest { pid, stdin, stdout, path })
 }
 
-/// Anyone -> a Viewer in an AppContainer: a path message ([`SHOW_PATH`], [`TOGGLE_PATH`],
-/// [`SWITCH_PATH`], said by [`How`]) with the file, already open. Such a Viewer can't open the
-/// user's files by name, so whoever hands it a file opens it and copies the handle in, and
-/// both travel in this one message. The Viewer makes its own copy of the handle and never
-/// closes the one named: the sender closes that once the message is answered, so a message
-/// naming one of the Viewer's own handles can't make it close one. The data is
-/// [`given_path_message`]; the answer is the path message's, or [`FILE_REFUSED`]. Proof of
-/// nothing: the sender could already read the file, and the Viewer only reads through it.
+/// Anyone -> a Viewer: a path message (said by [`How`]) with what goes with the path, all in
+/// one message so neither half can arrive alone ([`Given`]):
+/// - The file, already open, for a Viewer in an AppContainer. Such a Viewer can't open the
+///   user's files by name, so whoever hands it a file opens it and copies the handle in. Proof
+///   of nothing: the sender could already read the file, and the Viewer only reads through it.
+/// - A `--host` spec, and for a Viewer in an AppContainer the host's events, which it can't
+///   open by name either.
+///
+/// The Viewer makes its own copies of the handles and never closes the ones named: the sender
+/// closes those once the message is answered, so a message naming one of the Viewer's own
+/// handles can't make it close one. The answer is the path message's, or [`FILE_REFUSED`].
 pub const GIVEN_PATH: usize = 0x716c_6770; // "qlgp"
 
 /// The answer to [`GIVEN_PATH`] when the Viewer refused the handle (not a file on a disk, or
@@ -355,33 +363,64 @@ impl How {
         [How::Show, How::Toggle, How::Switch].into_iter().find(|h| h.tag() == tag)
     }
 
-    fn letter(self) -> char {
+    pub(crate) fn letter(self) -> char {
         match self {
             How::Show => 's',
             How::Toggle => 't',
             How::Switch => 'w',
         }
     }
+
+    pub(crate) fn from_letter(letter: &str) -> Option<How> {
+        [How::Show, How::Toggle, How::Switch].into_iter().find(|h| letter.chars().eq([h.letter()]))
+    }
 }
 
-/// The data of a [`GIVEN_PATH`] message: `how|handle|path`, the handle's value in the Viewer.
-pub fn given_path_message(how: How, handle: isize, path: &Path) -> String {
-    format!("{}|{handle}|{}", how.letter(), path.to_string_lossy())
+/// What a [`GIVEN_PATH`] message carries. Handles are their values in the Viewer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Given {
+    pub how: How,
+    pub path: PathBuf,
+    /// The open file, for a Viewer in an AppContainer.
+    pub file: Option<isize>,
+    pub host: Option<GivenHost>,
 }
 
-/// The path message, handle and path in a [`GIVEN_PATH`] message, or None: the handle must look
-/// like a real one (positive, a multiple of 4) and the path like a file to preview.
-pub fn parse_given_path(data: &str) -> Option<(How, isize, PathBuf)> {
-    let mut parts = data.splitn(3, '|');
-    let how = match parts.next()? {
-        "s" => How::Show,
-        "t" => How::Toggle,
-        "w" => How::Switch,
-        _ => return None,
-    };
-    let handle: isize = parts.next()?.parse().ok()?;
-    let path = crate::helper::intake::preview_path(parts.next()?)?;
-    (handle > 0 && handle % 4 == 0).then_some((how, handle, path))
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GivenHost {
+    /// The `--host` spec, as given ([`crate::host_frame`]).
+    pub spec: String,
+    /// The host's `ready` and `closed` events, for a Viewer in an AppContainer.
+    pub ready: Option<isize>,
+    pub closed: Option<isize>,
+}
+
+impl Given {
+    /// `how|file|ready|closed|spec length|spec` and the path straight after; 0 for a handle
+    /// or a spec that isn't there.
+    pub fn encode(&self) -> String {
+        let h = |h: Option<isize>| h.unwrap_or(0);
+        let (spec, ready, closed) = self.host.as_ref().map_or(("", 0, 0), |g| (g.spec.as_str(), h(g.ready), h(g.closed)));
+        format!("{}|{}|{ready}|{closed}|{}|{spec}{}", self.how.letter(), h(self.file), spec.len(), self.path.to_string_lossy())
+    }
+
+    /// None unless every handle looks like a real one (positive, a multiple of 4) or is 0, and
+    /// the path like a file to preview.
+    pub fn decode(data: &str) -> Option<Given> {
+        let handle = |text: &str| -> Option<Option<isize>> {
+            match text.parse().ok()? {
+                0 => Some(None),
+                v if v > 0 && v % 4 == 0 => Some(Some(v)),
+                _ => None,
+            }
+        };
+        let mut parts = data.splitn(5, '|');
+        let how = How::from_letter(parts.next()?)?;
+        let (file, ready, closed) = (handle(parts.next()?)?, handle(parts.next()?)?, handle(parts.next()?)?);
+        let (spec, path) = crate::preview_request::split_host(parts.next()?)?;
+        let host = spec.map(|spec| GivenHost { spec: spec.to_string(), ready, closed });
+        Some(Given { how, path: crate::helper::intake::preview_path(path)?, file, host })
+    }
 }
 
 /// A Viewer in an AppContainer -> the broker (the decoder broker's window): open a file for
@@ -659,17 +698,39 @@ mod decoder_request_tests {
 mod given_path_tests {
     use super::*;
 
+    fn given(how: How, path: &str, file: Option<isize>, host: Option<GivenHost>) -> Given {
+        Given { how, path: PathBuf::from(path), file, host }
+    }
+
     #[test]
-    fn round_trips_and_refuses_odd_handles() {
-        let path = Path::new(r"C:\Users\a\photo.jpg");
-        for how in [How::Show, How::Toggle, How::Switch] {
-            assert_eq!(parse_given_path(&given_path_message(how, 0x1a4, path)), Some((how, 0x1a4, path.to_path_buf())));
+    fn round_trips() {
+        let events = GivenHost { spec: r"frame=1,2,3,4;closed=Local\x|y".into(), ready: None, closed: Some(0x1a8) };
+        for g in [
+            given(How::Show, r"C:\a b.txt", Some(0x1a4), None),
+            given(How::Toggle, r"C:\a|b.txt", Some(8), Some(events.clone())),
+            given(How::Switch, r"\\server\share\a.txt", None, Some(events)),
+            given(How::Show, r"C:\a.txt", None, None),
+        ] {
+            assert_eq!(Given::decode(&g.encode()), Some(g));
         }
-        assert_eq!(parse_given_path(&given_path_message(How::Show, -1, path)), None);
-        assert_eq!(parse_given_path(&given_path_message(How::Show, 6, path)), None);
-        assert_eq!(parse_given_path("s|8|relative.txt"), None);
-        assert_eq!(parse_given_path(r"s|8|\\.\pipe\x"), None);
-        assert_eq!(parse_given_path("x|8|C:\\a.txt"), None);
-        assert_eq!(parse_given_path("s|8"), None);
+    }
+
+    #[test]
+    fn refuses_what_is_no_handle_or_no_file_to_preview() {
+        for bad in [
+            r"s|6|0|0|0|C:\a.txt",
+            r"s|-4|0|0|0|C:\a.txt",
+            r"s|8|6|0|0|C:\a.txt",
+            r"s|8|0|x|0|C:\a.txt",
+            r"s|8|0|0|0|relative.txt",
+            r"s|8|0|0|0|\\.\pipe\x",
+            r"s|8|0|0|99|C:\a.txt",
+            r"x|8|0|0|0|C:\a.txt",
+            r"|8|0|0|0|C:\a.txt",
+            "s|8|0|0",
+            "",
+        ] {
+            assert_eq!(Given::decode(bad), None, "{bad}");
+        }
     }
 }

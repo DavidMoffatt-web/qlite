@@ -14,8 +14,9 @@ use std::{
 
 use crate::documents::{theme::Choice, ViewMode};
 use crate::file_managers::{focus_on, spec, FileManager, FocusOn};
+use crate::handover::{same_file, How};
 use crate::hotkey::Hotkey;
-use crate::quicklook_pipe::Message as PipeMessage;
+use crate::preview_request::{Asker, PreviewRequest};
 use crate::settings::{Change, HookKeys, Loaded, Settings, PAGE_WHEELS, VIEWS};
 
 pub mod grant;
@@ -268,9 +269,9 @@ pub enum Event {
     /// QuickLook's pipe for this user is held by a process in another session (another
     /// account on a Shared host, most likely), so apps that use it won't reach qlite.
     PipeHeldElsewhere,
-    /// An app sent this on QuickLook's pipe ([`crate::quicklook_pipe`], `[apps] quicklook_apps`):
-    /// Toggle is that app's Space, Switch its selection moving.
-    Pipe(PipeMessage),
+    /// An app on QuickLook's pipe ([`crate::quicklook_pipe`], `[apps] quicklook_apps`) or the
+    /// command line asked for this: Toggle is that app's Space, Switch its selection moving.
+    Asked(Asker, PreviewRequest),
 }
 
 /// What [`Action::RaisePinned`] found among the pinned windows.
@@ -391,6 +392,9 @@ pub enum Action {
     ReadSelection,
     /// Show this file in the Preview: start a Viewer, or hand the path to the open one.
     Show(PathBuf),
+    /// [`Show`](Self::Show) (or [`ShowFailed`](Self::ShowFailed)), in another program's frame:
+    /// `host` is its `--host` spec.
+    ShowHosted { path: PathBuf, host: String, failed: bool },
     /// Close the Preview; the Viewer exits.
     Close,
     /// Report [`Event::Settled`] once this long passes without another key; a later `Wait`
@@ -445,6 +449,9 @@ pub enum Action {
 pub struct Helper {
     /// The file the Preview is showing, while one is open.
     shown: Option<PathBuf>,
+    /// The `--host` spec of the program whose frame that Preview is in. Explorer's arrows,
+    /// clicks and Esc leave such a Preview alone; Space on a file takes it over.
+    host: Option<String>,
     /// The key whose [`Action::ReadSelection`] is outstanding. A selection that arrives
     /// without one is stale and ignored.
     asked_by: Option<Key>,
@@ -485,6 +492,7 @@ impl Helper {
                 self.asked_by = Some(Key::Space);
                 vec![Action::ReadSelection]
             }
+            Event::Key(Key::Escape) if self.host.is_some() => vec![],
             Event::Key(Key::Escape) => {
                 self.settling = None;
                 self.failed = None;
@@ -523,6 +531,7 @@ impl Helper {
             },
             Event::ViewerGone => {
                 self.shown = None;
+                self.host = None;
                 self.settling = None;
                 vec![]
             }
@@ -566,12 +575,14 @@ impl Helper {
             Event::PreviewPinned => {
                 // The window keeps going as a pinned one: nothing to close, nothing to follow.
                 self.shown = None;
+                self.host = None;
                 self.settling = None;
                 self.pins_open = true;
                 vec![Action::Forget]
             }
             Event::PreviewUnpinned(path) => {
                 self.shown = Some(path);
+                self.host = None;
                 self.settling = None;
                 vec![Action::Adopt]
             }
@@ -586,45 +597,73 @@ impl Helper {
                 }
                 _ => vec![Action::SaveSetting(change)],
             },
-            Event::Pipe(message) => self.piped(message),
+            Event::Asked(by, request) => self.asked(by, request),
             Event::PinnedChecked(check) => {
                 self.pins_open = check.any_open;
                 match self.pending_space.take() {
                     Some(_) if check.raised => vec![],
-                    Some(path) => {
-                        self.shown = Some(path.clone());
-                        vec![Action::Show(path)]
-                    }
+                    Some(path) => vec![self.show_for(path, None)],
                     None => vec![],
                 }
             }
         }
     }
 
-    /// A message from QuickLook's pipe: the app read its own selection, so the file is taken as
-    /// the one selected, as Space and the arrows would have found it in Explorer.
-    fn piped(&mut self, message: PipeMessage) -> Vec<Action> {
+    /// A file to show or a close from another app or the command line: the asker chose the
+    /// file, so it is taken as the one selected.
+    fn asked(&mut self, by: Asker, request: PreviewRequest) -> Vec<Action> {
         self.settling = None;
-        // A selection the app read itself: any read still outstanding is stale now.
+        // A selection read still outstanding is stale now.
         self.asked_by = None;
-        match message {
-            PipeMessage::Toggle(_) if self.paused => vec![],
-            PipeMessage::Toggle(path) => match self.failed.take() {
+        let PreviewRequest::File { how, path, host } = request else {
+            self.failed = None;
+            let actions = self.close();
+            // A Preview this Helper doesn't know of (open since before it started) closes too.
+            return if actions.is_empty() && by == Asker::CommandLine { vec![Action::Close] } else { actions };
+        };
+        // A host asking for its file means in its frame: a Preview of it elsewhere moves there.
+        let showing = self.shown.as_deref().is_some_and(|s| same_file(s, &path)) && (host.is_none() || self.host.is_some());
+        match (by, how) {
+            (Asker::Pipe, How::Toggle) if self.paused => vec![],
+            (_, How::Toggle) if showing => self.close(),
+            (Asker::Pipe, How::Toggle | How::Show) => match self.failed.take() {
                 Some(failed) => self.space_after_crash(failed, Selection::One(path)),
                 None => self.space_on(Selection::One(path)),
             },
-            PipeMessage::Switch(path) => self.browse_to(Selection::One(path)),
-            PipeMessage::Close => {
-                self.failed = None;
-                self.close()
+            // The selection of some other app than the host.
+            (Asker::Pipe, How::Switch) if self.host.is_some() => vec![],
+            (Asker::Pipe, How::Switch) => self.browse_to(Selection::One(path)),
+            (Asker::CommandLine, How::Switch) if self.shown.is_none() && self.failed.is_none() => vec![],
+            (Asker::CommandLine, How::Switch) if showing && host.is_none() => vec![],
+            // It stays in the frame it is in.
+            (Asker::CommandLine, How::Switch) => {
+                let host = host.or(self.host.take());
+                vec![self.show_for(path, host)]
             }
+            (Asker::CommandLine, How::Toggle) if host.is_none() && self.failed.is_none() && self.pins_open => {
+                self.pending_space = Some(path.clone());
+                vec![Action::RaisePinned(path)]
+            }
+            (Asker::CommandLine, How::Toggle | How::Show) => vec![self.show_for(path, host)],
+        }
+    }
+
+    /// The Preview moves to `path`, in `host`'s frame or its own.
+    fn show_for(&mut self, path: PathBuf, host: Option<String>) -> Action {
+        let failed = self.failed.take().as_ref() == Some(&path);
+        self.shown = Some(path.clone());
+        self.host = host.clone();
+        match host {
+            Some(host) => Action::ShowHosted { path, host, failed },
+            None if failed => Action::ShowFailed(path),
+            None => Action::Show(path),
         }
     }
 
     /// Whether the live Preview follows the selection now (one is open, or its Viewer just
     /// died): only then is a click in Explorer worth reporting.
     pub fn follows_selection(&self) -> bool {
-        self.shown.is_some() || self.failed.is_some()
+        (self.shown.is_some() && self.host.is_none()) || self.failed.is_some()
     }
 
     /// The Viewer crashed: the Preview comes straight back as a File card for the file it
@@ -635,9 +674,12 @@ impl Helper {
         match self.shown.take() {
             Some(path) if self.last_crash.as_ref() != Some(&path) => {
                 self.last_crash = Some(path.clone());
-                self.shown = Some(path.clone());
-                vec![Action::ShowFailed(path)]
+                self.failed = Some(path.clone());
+                let host = self.host.take();
+                vec![self.show_for(path, host)]
             }
+            // Nothing in Explorer has to do with it.
+            Some(_) if self.host.take().is_some() => vec![],
             other => {
                 self.failed = other.or(self.failed.take());
                 vec![]
@@ -649,7 +691,7 @@ impl Helper {
     /// otherwise it is Explorer's alone.
     /// A click counts as one too, and is remembered as such until the pause ends.
     fn arrow(&mut self, key: Key, wait: Duration) -> Vec<Action> {
-        if self.shown.is_none() && self.failed.is_none() {
+        if !self.follows_selection() {
             return vec![];
         }
         self.settling = Some(key);
@@ -727,20 +769,21 @@ impl Helper {
     /// with none open leaves Explorer alone.
     fn space_on(&mut self, sel: Selection) -> Vec<Action> {
         match sel {
-            Selection::One(path) if self.shown.as_ref() != Some(&path) && self.previews(&path) => {
+            Selection::One(path) if (self.shown.as_ref() != Some(&path) || self.host.is_some()) && self.previews(&path) => {
                 if self.pins_open {
                     // A pinned window already showing it comes forward instead (no duplicate).
                     self.pending_space = Some(path.clone());
                     return vec![Action::RaisePinned(path)];
                 }
-                self.shown = Some(path.clone());
-                vec![Action::Show(path)]
+                vec![self.show_for(path, None)]
             }
+            _ if self.host.is_some() => vec![],
             _ => self.close(),
         }
     }
 
     fn close(&mut self) -> Vec<Action> {
+        self.host = None;
         match self.shown.take() {
             Some(_) => vec![Action::Close],
             None => vec![],

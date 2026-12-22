@@ -76,6 +76,8 @@ struct Fake {
     logged: Vec<String>,
     /// Files shown in pinned windows.
     pinned: Vec<PathBuf>,
+    /// The host spec of each hand-over and start.
+    hosts: Vec<Option<String>>,
     /// Each time click watching was switched on or off.
     clicks: Vec<bool>,
 }
@@ -92,6 +94,7 @@ impl Fake {
             debug: false,
             logged: vec![],
             pinned: vec![],
+            hosts: vec![],
             clicks: vec![],
         }
     }
@@ -137,15 +140,17 @@ impl Shell for Fake {
 }
 
 impl ViewerProcess for Fake {
-    fn hand_over(&mut self, path: &Path) -> Delivery {
+    fn hand_over(&mut self, path: &Path, host: Option<&str>) -> Delivery {
         self.calls.push(Call::HandOver(path.to_path_buf()));
+        self.hosts.push(host.map(str::to_string));
         match self.viewer {
             Viewer::Open => Delivery::Delivered,
             Viewer::Starting => Delivery::Starting,
             Viewer::None => Delivery::NoViewer,
         }
     }
-    fn start(&mut self, path: &Path, failed: bool) {
+    fn start(&mut self, path: &Path, failed: bool, host: Option<&str>) {
+        self.hosts.push(host.map(str::to_string));
         self.calls.push(Call::Start(path.to_path_buf(), failed));
         self.viewer = Viewer::Starting;
     }
@@ -569,4 +574,38 @@ fn a_settings_reload_reaches_only_the_ports_for_what_changed() {
     rt.handle(Event::SettingsLoaded(loaded));
     let key = qlite::hotkey::Hotkey::parse("ctrl+space").unwrap();
     assert_eq!(rt.ports().calls, vec![Call::Keys(keys), Call::PreviewKey(key), Call::Theme(Choice::Dark)]);
+}
+
+fn request(how: qlite::handover::How, name: &str) -> Step {
+    use qlite::preview_request::{Asker, PreviewRequest};
+    Step::Wake(Wake::Event(Event::Asked(
+        Asker::CommandLine,
+        PreviewRequest::File { how, path: file(name), host: Some("theme=dark".into()) },
+    )))
+}
+
+fn close_request() -> Step {
+    use qlite::preview_request::{Asker, PreviewRequest};
+    Step::Wake(Wake::Event(Event::Asked(Asker::CommandLine, PreviewRequest::Close)))
+}
+
+#[test]
+fn a_close_sent_while_the_viewer_starts_closes_it_once_ready() {
+    use qlite::handover::How;
+    let f = run(
+        Viewer::None,
+        vec![request(How::Toggle, "a.txt"), close_request(), Step::Viewer(Viewer::Open), Step::Wake(Wake::ViewerReady)],
+    );
+    assert_eq!(f.calls, vec![Call::HandOver(file("a.txt")), Call::Start(file("a.txt"), false), Call::Close]);
+}
+
+#[test]
+fn a_switch_sent_while_the_viewer_starts_reaches_it_with_its_host() {
+    use qlite::handover::How;
+    let f = run(
+        Viewer::None,
+        vec![request(How::Toggle, "a.txt"), request(How::Switch, "b.txt"), Step::Viewer(Viewer::Open), Step::Wake(Wake::ViewerReady)],
+    );
+    assert_eq!(f.calls.last(), Some(&Call::HandOver(file("b.txt"))));
+    assert!(f.hosts.iter().all(|h| h.as_deref() == Some("theme=dark")), "{:?}", f.hosts);
 }

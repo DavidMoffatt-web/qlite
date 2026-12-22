@@ -26,6 +26,9 @@
 //!   qlite.exe --close             close the open Preview, if any (pinned windows stay)
 //!   ... --host "<spec>"           with --toggle, --switch or a path: show the Preview inside
 //!                                 another program's frame (see `qlite::host_frame`)
+//!                                 Every one of these, and a plain <path>, is a request to the
+//!                                 Helper when one runs (see `qlite::preview_request`)
+//!   qlite.exe --from-helper ...   a Viewer the Helper started: it opens its file itself
 //!   qlite.exe <path> --failed     a Viewer showing a File card: the last Viewer died on <path>
 //!   qlite.exe --refused <why> -- <path>  a Viewer showing a card: <path> wasn't opened
 //!                                 because the AppContainer can't start (<why>)
@@ -43,7 +46,10 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use crate::handover::How;
+use crate::helper::intake::is_preview_path;
 use crate::photo_pipe::PhotoInput;
+use crate::preview_request::PreviewRequest;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -140,6 +146,23 @@ pub struct ViewerArgs {
     pub toggle: bool,
     /// `--host <spec>`: inside another program's frame ([`crate::host_frame::HostSpec`]).
     pub host: Option<String>,
+    /// `--from-helper`: the Helper started this Viewer, so it never asks the Helper back.
+    pub from_helper: bool,
+}
+
+/// What this start asks of the Helper, when it is one the Helper decides: a file to show, or a
+/// message for the open Preview. None for a Viewer the Helper started, and for one with a job
+/// of its own (a bench, a trace, another pdfium.dll, `--debug`).
+pub fn request(role: &Role, debug: bool) -> Option<PreviewRequest> {
+    match role {
+        Role::Remote(Remote::Close) => Some(PreviewRequest::Close),
+        Role::Remote(Remote::Switch(path, host)) => Some(PreviewRequest::File { how: How::Switch, path: path.clone(), host: host.clone() }),
+        Role::Viewer(v) if !(debug || v.from_helper || v.bench || v.trace || v.failed) && v.refused.is_none() && v.pdfium.is_none() => {
+            let how = if v.toggle { How::Toggle } else { How::Show };
+            Some(PreviewRequest::File { how, path: v.file.clone(), host: v.host.clone() })
+        }
+        _ => None,
+    }
 }
 
 /// `args` without the program name.
@@ -147,8 +170,8 @@ pub fn parse(args: Vec<String>) -> Role {
     let (mut file, mut bench, mut trace, mut pdfium, mut helper) = (None, false, false, None, false);
     let (mut failed, mut bench_scroll, mut toggle) = (false, false, false);
     let mut refused = None;
-    let (mut switch, mut close) = (false, false);
-    let mut host = None;
+    let (mut switch, mut close, mut from_helper) = (false, false, false);
+    let (mut host, mut hosted) = (None, false);
     let mut decode = None;
     let mut play_media = false;
     let mut settings = false;
@@ -182,9 +205,11 @@ pub fn parse(args: Vec<String>) -> Role {
             "--toggle" => toggle = true,
             "--switch" => switch = true,
             "--close" => close = true,
+            "--from-helper" => from_helper = true,
             "--host" => {
-                // A missing value is no spec; the next flag stays a flag.
-                if it.peek().is_some_and(|v| !v.starts_with("--")) {
+                // A missing value is no spec: the next flag stays a flag, and the file the file.
+                hosted = true;
+                if it.peek().is_some_and(|v| !v.starts_with("--") && !is_preview_path(Path::new(v))) {
                     host = it.next();
                 }
             }
@@ -245,27 +270,33 @@ pub fn parse(args: Vec<String>) -> Role {
     match file {
         Some(file) if !helper => {
             let bench = bench || bench_scroll;
-            Role::Viewer(ViewerArgs { file, bench, bench_scroll, trace: trace || bench, pdfium, failed, refused, toggle, host })
+            Role::Viewer(ViewerArgs { file, bench, bench_scroll, trace: trace || bench, pdfium, failed, refused, toggle, host, from_helper })
         }
+        // Asked for a Preview of nothing: never a second Helper.
+        None if (toggle || hosted) && !helper => Role::Remote(Remote::Nothing),
         _ => Role::Helper,
     }
 }
 
 /// The arguments the Helper starts a Viewer for `file` with: the flags, then `--`, then the
 /// file, so no path can be read as a flag (a path a sandboxed Viewer reported, say).
-pub fn viewer_args(file: &Path, failed: bool, debug: bool) -> Vec<OsString> {
-    viewer_args_refused(file, failed, None, debug)
+pub fn viewer_args(file: &Path, failed: bool, host: Option<&str>, debug: bool) -> Vec<OsString> {
+    viewer_args_refused(file, failed, None, host, debug)
 }
 
 /// [`viewer_args`] for a Viewer that shows why `file` wasn't opened (`refused`), if given.
-pub fn viewer_args_refused(file: &Path, failed: bool, refused: Option<&str>, debug: bool) -> Vec<OsString> {
-    let mut args = Vec::new();
+pub fn viewer_args_refused(file: &Path, failed: bool, refused: Option<&str>, host: Option<&str>, debug: bool) -> Vec<OsString> {
+    let mut args = vec![OsString::from("--from-helper")];
     if failed {
         args.push(OsString::from("--failed"));
     }
     if let Some(why) = refused {
         args.push(OsString::from("--refused"));
         args.push(OsString::from(why));
+    }
+    if let Some(spec) = host {
+        args.push(OsString::from("--host"));
+        args.push(OsString::from(spec));
     }
     if debug {
         args.push(OsString::from("--debug"));

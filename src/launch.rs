@@ -257,6 +257,10 @@ pub struct Launch {
     pub file_error: Option<i32>,
     /// The Helper's ready event (a Viewer in the container can't open it by name).
     pub ready: Option<usize>,
+    /// The events of the host whose frame this Viewer opens in (`ready` and `closed` in its
+    /// `--host` spec), for a Viewer in the container, which can't open them by name.
+    pub host_ready: Option<usize>,
+    pub host_closed: Option<usize>,
     /// The debug log, append only (a sandboxed Viewer can't open it).
     pub log: Option<usize>,
     /// An event the Viewer sets as its own code starts, then closes: a Viewer that set it
@@ -273,6 +277,8 @@ pub enum Handle {
     Ready,
     Log,
     Started,
+    HostReady,
+    HostClosed,
 }
 
 impl Launch {
@@ -295,7 +301,7 @@ impl Launch {
         if let Some(t) = &self.admin_text {
             field('a', t);
         }
-        for (key, h) in [('f', self.file), ('r', self.ready), ('l', self.log), ('t', self.started)] {
+        for (key, h) in [('f', self.file), ('r', self.ready), ('l', self.log), ('t', self.started), ('h', self.host_ready), ('c', self.host_closed)] {
             if let Some(h) = h {
                 field(key, &h.to_string());
             }
@@ -329,6 +335,8 @@ impl Launch {
                 'r' => launch.ready = handle(),
                 'l' => launch.log = handle(),
                 't' => launch.started = handle(),
+                'h' => launch.host_ready = handle(),
+                'c' => launch.host_closed = handle(),
                 'e' => launch.file_error = text.parse().ok(),
                 'o' => launch.outside = Some(text.to_owned()),
                 _ => {}
@@ -351,7 +359,7 @@ pub fn given() -> &'static Launch {
 
 /// The handle given for `which`, once: later calls get None, so it is never owned twice.
 pub fn take_handle(which: Handle) -> Option<usize> {
-    static TAKEN: Mutex<[bool; 4]> = Mutex::new([false; 4]);
+    static TAKEN: Mutex<[bool; 6]> = Mutex::new([false; 6]);
     let i = which as usize;
     let mut taken = TAKEN.lock().unwrap_or_else(|p| p.into_inner());
     if std::mem::replace(&mut taken[i], true) {
@@ -363,6 +371,8 @@ pub fn take_handle(which: Handle) -> Option<usize> {
         Handle::Ready => g.ready,
         Handle::Log => g.log,
         Handle::Started => g.started,
+        Handle::HostReady => g.host_ready,
+        Handle::HostClosed => g.host_closed,
     }
 }
 
@@ -472,6 +482,8 @@ mod tests {
             ready: Some(8),
             log: None,
             started: Some(0x2c),
+            host_ready: Some(0x40),
+            host_closed: None,
             outside: Some("the AppContainer is turned off: 12:3;".into()),
         };
         assert_eq!(Launch::decode(&l.encode().unwrap()), l);

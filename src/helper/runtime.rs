@@ -68,7 +68,8 @@ pub trait Shell {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
     Delivered,
-    /// A Viewer holds [`crate::handover::VIEWER_MUTEX`] but has no window yet.
+    /// A Viewer has no window yet: from [`ViewerProcess::start`] on, also before it holds
+    /// [`crate::handover::VIEWER_MUTEX`].
     Starting,
     /// No Viewer is running (or the window would not take it).
     NoViewer,
@@ -77,10 +78,12 @@ pub enum Delivery {
 /// The Viewer process. The implementation watches whichever Viewer it last started or
 /// delivered to, so that [`Inbox::wait`] reports its exit.
 pub trait ViewerProcess {
-    /// Hands `path` to the open Preview.
-    fn hand_over(&mut self, path: &Path) -> Delivery;
-    /// Starts a fresh Viewer for `path`; `failed`: it shows a "couldn't be previewed" File card.
-    fn start(&mut self, path: &Path, failed: bool);
+    /// Hands `path` to the open Preview, to show in the frame of `host` (a `--host` spec) or
+    /// in its own.
+    fn hand_over(&mut self, path: &Path, host: Option<&str>) -> Delivery;
+    /// Starts a fresh Viewer for `path`, likewise; `failed`: it shows a "couldn't be previewed"
+    /// File card.
+    fn start(&mut self, path: &Path, failed: bool, host: Option<&str>);
     /// Asks the open Preview to close.
     fn close(&mut self) -> Delivery;
     /// Brings forward a pinned window showing `path`, if there is one.
@@ -149,7 +152,8 @@ impl<T: Inbox + Clock + Shell + ViewerProcess + Tray + Apply + Log> Ports for T 
 /// Viewer starts delivers only the file where it stopped.
 #[derive(Debug)]
 enum Waiting {
-    Show(PathBuf),
+    /// The file, and the `--host` spec it goes with.
+    Show(PathBuf, Option<String>),
     Close,
 }
 
@@ -240,10 +244,15 @@ impl<P: Ports> Runtime<P> {
     fn perform(&mut self, action: Action) -> Option<Event> {
         match action {
             Action::ReadSelection => return Some(Event::Selected(self.ports.selection())),
-            Action::Show(path) => self.show(path),
+            Action::Show(path) => self.show(path, None),
+            Action::ShowHosted { path, host, failed: false } => self.show(path, Some(host)),
+            Action::ShowHosted { path, host, failed: true } => {
+                self.waiting = None;
+                self.start(&path, true, Some(&host));
+            }
             Action::ShowFailed(path) => {
                 self.waiting = None;
-                self.start(&path, true);
+                self.start(&path, true, None);
             }
             Action::Close => match self.close() {
                 Delivery::Starting => self.wait_for_viewer(Waiting::Close),
@@ -270,9 +279,9 @@ impl<P: Ports> Runtime<P> {
         None
     }
 
-    fn start(&mut self, path: &Path, failed: bool) {
+    fn start(&mut self, path: &Path, failed: bool, host: Option<&str>) {
         self.own_starting = true;
-        self.ports.start(path, failed);
+        self.ports.start(path, failed, host);
     }
 
     /// A Viewer said to be starting, unless the mutex has proved stale (see `stale_starting`).
@@ -292,19 +301,19 @@ impl<P: Ports> Runtime<P> {
         self.believe(delivery)
     }
 
-    fn show(&mut self, path: PathBuf) {
-        let delivery = self.ports.hand_over(&path);
+    fn show(&mut self, path: PathBuf, host: Option<String>) {
+        let delivery = self.ports.hand_over(&path, host.as_deref());
         match self.believe(delivery) {
             Delivery::Delivered => self.waiting = None,
             Delivery::NoViewer => {
                 self.waiting = None;
-                self.start(&path, false);
+                self.start(&path, false, host.as_deref());
             }
             Delivery::Starting => {
                 if self.ports.debug_on() {
                     self.ports.log(Logged::HandOverWaiting(&path));
                 }
-                self.wait_for_viewer(Waiting::Show(path));
+                self.wait_for_viewer(Waiting::Show(path, host));
             }
         }
     }
@@ -323,12 +332,12 @@ impl<P: Ports> Runtime<P> {
         let now = self.ports.now();
         if self.waiting.as_ref().is_some_and(|w| w.1 <= now) {
             match self.waiting.take() {
-                Some((Waiting::Show(path), _)) => {
+                Some((Waiting::Show(path, host), _)) => {
                     if self.ports.debug_on() {
                         self.ports.log(Logged::HandOverGaveUp(&path));
                     }
                     self.stale_starting = true;
-                    self.start(&path, false);
+                    self.start(&path, false, host.as_deref());
                 }
                 // A Close that waited out the deadline gets one last try, so a Viewer that
                 // came up without its ready signal doesn't stay on screen.
@@ -348,9 +357,9 @@ impl<P: Ports> Runtime<P> {
     /// by a Viewer nobody was waiting for) finds the window still missing and waits on.
     fn viewer_ready(&mut self) {
         match &self.waiting {
-            Some((Waiting::Show(path), _)) => {
-                let path = path.clone();
-                self.show(path);
+            Some((Waiting::Show(path, host), _)) => {
+                let (path, host) = (path.clone(), host.clone());
+                self.show(path, host);
             }
             Some((Waiting::Close, _)) => {
                 if self.close() != Delivery::Starting {
@@ -367,8 +376,8 @@ impl<P: Ports> Runtime<P> {
         self.own_starting = false;
         match self.waiting.take() {
             // The Viewer the file was waiting for is gone: the Preview goes on in a fresh one.
-            Some((Waiting::Show(path), _)) => {
-                self.start(&path, false);
+            Some((Waiting::Show(path, host), _)) => {
+                self.start(&path, false, host.as_deref());
                 return;
             }
             Some((Waiting::Close, _)) | None => {}

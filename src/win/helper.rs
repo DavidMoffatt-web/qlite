@@ -26,7 +26,8 @@ use std::{
 use qlite::file_dialog::{address, item_in_any, Address};
 use qlite::debug::{Event as DebugEvent, KeyFocus};
 use qlite::documents::theme::Choice;
-use qlite::handover::{How, SHOW_PATH};
+use qlite::handover::{How, PREVIEW_REQUEST, REQUEST_WINDOW_CLASS};
+use qlite::preview_request::{Asker, PreviewRequest};
 use super::container::Delivered;
 use qlite::launch::{self, Kind, Launch, Plan, Reason, Security};
 use qlite::handover::{ViewerExit, HELPER_WINDOW_CLASS, PREVIEW_KEY_CHANGED, RAISE_IF_SHOWING, THEME, VIEW, VIEWER_MUTEX};
@@ -281,6 +282,7 @@ pub fn run() {
     unsafe {
         let hinst: HINSTANCE = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
         create_pin_window(hinst);
+        create_request_window(hinst);
         // Foreground changes, to say once when a switched-on file manager runs as
         // administrator (the keyboard hook never hears from it then). Out of context, so it
         // runs on this thread's message loop and loads nothing into other processes.
@@ -344,30 +346,7 @@ fn check_elevated(fg: HWND) {
 /// The message-only window Viewers send their pin reports to (`qlite::handover`). It lives on
 /// the hook thread, whose message loop already runs, and only forwards to the inbox.
 unsafe fn create_pin_window(hinst: HINSTANCE) {
-    let class: Vec<u16> = HELPER_WINDOW_CLASS.encode_utf16().chain(Some(0)).collect();
-    let wc = WNDCLASSEXW {
-        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-        lpfnWndProc: Some(pin_window_proc),
-        hInstance: hinst,
-        lpszClassName: windows::core::PCWSTR(class.as_ptr()),
-        ..Default::default()
-    };
-    RegisterClassExW(&wc);
-    let made = CreateWindowExW(
-        WINDOW_EX_STYLE(0),
-        windows::core::PCWSTR(class.as_ptr()),
-        windows::core::PCWSTR::null(),
-        WINDOW_STYLE(0),
-        0,
-        0,
-        0,
-        0,
-        HWND_MESSAGE,
-        None,
-        hinst,
-        None,
-    );
-    if let Ok(h) = made {
+    if let Some(h) = message_window(hinst, HELPER_WINDOW_CLASS, pin_window_proc) {
         let _ = PIN_WINDOW.set(h.0 as isize);
         // Viewers run at low integrity when sandboxed, and Windows drops WM_COPYDATA sent
         // to a window of a higher-integrity process unless that window allows it.
@@ -380,7 +359,51 @@ unsafe fn create_pin_window(hinst: HINSTANCE) {
     }
 }
 
-extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+/// The message-only window the command line sends its requests to (`qlite::preview_request`).
+/// Never let low integrity in here, as the window above does: a request names any file, and a
+/// contained Viewer is handed the file it is to show. Windows only keeps low integrity out
+/// while UAC is on, so without it there is no such window and the command line goes to the
+/// Preview itself.
+unsafe fn create_request_window(hinst: HINSTANCE) {
+    if super::trust::uac_on() {
+        message_window(hinst, REQUEST_WINDOW_CLASS, request_window_proc);
+    }
+}
+
+unsafe fn message_window(
+    hinst: HINSTANCE,
+    class: &str,
+    proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+) -> Option<HWND> {
+    let class: Vec<u16> = class.encode_utf16().chain(Some(0)).collect();
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(proc),
+        hInstance: hinst,
+        lpszClassName: windows::core::PCWSTR(class.as_ptr()),
+        ..Default::default()
+    };
+    RegisterClassExW(&wc);
+    let name = windows::core::PCWSTR(class.as_ptr());
+    CreateWindowExW(WINDOW_EX_STYLE(0), name, windows::core::PCWSTR::null(), WINDOW_STYLE(0), 0, 0, 0, 0, HWND_MESSAGE, None, hinst, None).ok()
+}
+
+unsafe extern "system" fn request_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_COPYDATA {
+        let request = match win_instance::received(lparam) {
+            Some((PREVIEW_REQUEST, Some(data))) => PreviewRequest::decode(&data.to_string_lossy()),
+            _ => None,
+        };
+        let taken = request.is_some();
+        if let Some(request) = request {
+            post(Event::Asked(Asker::CommandLine, request));
+        }
+        return LRESULT(taken as isize);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+unsafe extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_WATCH_CLICKS {
         unsafe { set_mouse_hook(wparam.0 != 0) };
         return LRESULT(0);
@@ -528,6 +551,18 @@ impl Win32 {
         }
     }
 
+    /// Whether a Viewer with no window yet is on its way. It holds the mutex before its window
+    /// exists (one in the AppContainer, in that container's own namespace), but only some
+    /// milliseconds after its process starts. Until then the process this Helper started says
+    /// so: a close sent right after Space would otherwise find nothing to close, and the
+    /// Preview would come up and stay.
+    fn viewer_coming(&self) -> bool {
+        let running = |w: &Watched| unsafe { WaitForSingleObject(w.process, 0) } == WAIT_TIMEOUT;
+        self.viewer.as_ref().is_some_and(running)
+            || win_instance::held(VIEWER_MUTEX)
+            || super::container::held_in_container(VIEWER_MUTEX)
+    }
+
     /// The kind the Viewer `pid` runs as: as recorded when it is the one watched, else looked
     /// up (a few microseconds).
     fn kind_of(&self, pid: u32) -> Kind {
@@ -548,6 +583,7 @@ impl Win32 {
         base: &Launch,
         texts: Option<&(String, Option<String>)>,
         path: &Path,
+        host: Option<&str>,
     ) -> Result<(u32, HANDLE, Ran), (Reason, String)> {
         // Held from making the inheritable handles (the log's, and the container's) until the
         // Viewer exists and they are closed.
@@ -576,7 +612,7 @@ impl Win32 {
                         Some((user, admin)) => {
                             launch.settings_text = Some(user.clone());
                             launch.admin_text = admin.clone();
-                            super::container::start(exe, args, launch, path, log, self.ready_event)
+                            super::container::start(exe, args, launch, path, log, self.ready_event, host)
                                 .map(|(child, ran)| (child, ran.map_or(Ran::Unknown, Ran::Event)))
                         }
                         None => Err((Reason::SettingsNotPassed, "settings file unreadable".to_string())),
@@ -756,7 +792,7 @@ fn end_stuck(hwnd: HWND) {
 }
 
 impl ViewerProcess for Win32 {
-    fn hand_over(&mut self, path: &Path) -> Delivery {
+    fn hand_over(&mut self, path: &Path, host: Option<&str>) -> Delivery {
         match win_instance::our_viewer_window() {
             Some(hwnd) => {
                 let mut pid = 0u32;
@@ -775,8 +811,8 @@ impl ViewerProcess for Win32 {
                 }
                 // One in the AppContainer can't open the file by name: the handle goes with the path.
                 let delivered = match running {
-                    Kind::Contained => super::container::deliver_to(pid, hwnd, How::Show, path),
-                    _ => Delivered::Answered(win_instance::send_answer(hwnd, SHOW_PATH, Some(path))),
+                    Kind::Contained => super::container::deliver_to(pid, hwnd, How::Show, path, host),
+                    _ => super::container::deliver_by_name(hwnd, How::Show, path, host),
                 };
                 let answer = match delivered {
                     Delivered::Answered(answer) => answer,
@@ -814,9 +850,7 @@ impl ViewerProcess for Win32 {
                 self.watch_window(hwnd);
                 Delivery::Delivered
             }
-            // A Viewer that is still starting holds the mutex before its window exists (one
-            // in the AppContainer, in that container's own namespace).
-            None if win_instance::held(VIEWER_MUTEX) || super::container::held_in_container(VIEWER_MUTEX) => Delivery::Starting,
+            None if self.viewer_coming() => Delivery::Starting,
             None => {
                 if debug::on() {
                     // Preview windows that aren't ours to hand to (pinned, or another qlite.exe).
@@ -829,9 +863,9 @@ impl ViewerProcess for Win32 {
         }
     }
 
-    fn start(&mut self, path: &Path, failed: bool) {
+    fn start(&mut self, path: &Path, failed: bool, host: Option<&str>) {
         let Ok(exe) = std::env::current_exe() else { return };
-        let line = qlite::cli::viewer_args(path, failed, debug::on());
+        let line = qlite::cli::viewer_args(path, failed, host, debug::on());
         let args: Vec<&std::ffi::OsStr> = line.iter().map(|a| a.as_os_str()).collect();
         let base = Launch { settings_path: qlite::settings::default_path(), ..Launch::default() };
         let started = Instant::now();
@@ -845,14 +879,14 @@ impl ViewerProcess for Win32 {
             let refused_args: Vec<&std::ffi::OsStr>;
             let args: &[&std::ffi::OsStr] = if p.kind == Kind::Refused {
                 let why = last_error.clone().or_else(super::container::why_not).unwrap_or_default();
-                refused_line = qlite::cli::viewer_args_refused(path, false, Some(&why), debug::on());
+                refused_line = qlite::cli::viewer_args_refused(path, false, Some(&why), host, debug::on());
                 refused_args = refused_line.iter().map(|a| a.as_os_str()).collect();
                 &refused_args
             } else {
                 &args
             };
             let base = Launch { outside: launch::outside_text(p, last_error.clone().or_else(super::container::why_not)), ..base.clone() };
-            match self.start_kind(p, &exe, args, &base, texts.as_ref(), path) {
+            match self.start_kind(p, &exe, args, &base, texts.as_ref(), path, host) {
                 Ok((pid, process, ran)) => {
                     debug::emit(|| DebugEvent::ViewerSpawn {
                         viewer_pid: pid,
@@ -898,7 +932,7 @@ impl ViewerProcess for Win32 {
                 win_instance::close(hwnd);
                 Delivery::Delivered
             }
-            None if win_instance::held(VIEWER_MUTEX) || super::container::held_in_container(VIEWER_MUTEX) => Delivery::Starting,
+            None if self.viewer_coming() => Delivery::Starting,
             None => Delivery::NoViewer,
         }
     }

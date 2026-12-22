@@ -5,7 +5,7 @@
 //! One thread, started only while the switch is on, waits in `ConnectNamedPipe`: nothing runs
 //! while no app writes. A listening instance is always there (the next is made before a
 //! connection is read), and each connection is read on its own short-lived thread, so a client
-//! that never finishes holds up nobody else. Its lines become [`Event::Pipe`]s for the Helper's
+//! that never finishes holds up nobody else. Its lines become [`Event::Asked`]s for the Helper's
 //! worker. The pipe is created as the first instance of its name, so if QuickLook (or anything
 //! else) holds it already, qlite leaves it to them, logs why once, and tries again every few
 //! seconds, taking it once QuickLook quits. Remote clients are refused, only this user (and
@@ -24,6 +24,7 @@ use std::{
 
 use qlite::debug::Event as DebugEvent;
 use qlite::helper::Event;
+use qlite::preview_request::Asker;
 use qlite::quicklook_pipe::{parse_all, pipe_name, MAX_BYTES};
 use windows::{
     core::HSTRING,
@@ -349,7 +350,7 @@ fn read(raw: isize) {
     }
     if let Some(post) = POST.get() {
         for message in parse_all(&bytes) {
-            post(Event::Pipe(message));
+            post(Event::Asked(Asker::Pipe, message));
         }
     }
 }

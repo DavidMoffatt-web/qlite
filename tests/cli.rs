@@ -214,7 +214,7 @@ fn everything_after_double_dash_is_the_file() {
 fn viewer_command_line_round_trips() {
     use qlite::cli::viewer_args;
     for (path, failed, debug) in [(r"C:\a.pdf", false, false), ("--admin-window", true, true)] {
-        let line: Vec<String> = viewer_args(std::path::Path::new(path), failed, debug).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let line: Vec<String> = viewer_args(std::path::Path::new(path), failed, None, debug).iter().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(line.last().map(String::as_str), Some(path));
         assert_eq!(line[line.len() - 2], "--");
         assert!(matches!(parse(line.clone()), Role::Viewer(v) if v.file == PathBuf::from(path) && v.failed == failed));
@@ -228,7 +228,7 @@ fn a_refused_viewer_carries_its_reason_and_never_mistakes_it_for_a_flag() {
     let why = "apps in an AppContainer can't read qlite.exe in C:\\Program Files\\qlite-test";
     for reason in [why, "--helper", ""] {
         let line: Vec<String> =
-            viewer_args_refused(std::path::Path::new(r"C:\a.pdf"), false, Some(reason), true).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            viewer_args_refused(std::path::Path::new(r"C:\a.pdf"), false, Some(reason), None, true).iter().map(|a| a.to_string_lossy().into_owned()).collect();
         let role = parse(line.clone());
         assert!(matches!(&role, Role::Viewer(v) if v.refused.as_deref() == Some(reason) && v.file == PathBuf::from(r"C:\a.pdf")), "{reason}: {role:?}");
         assert!(debug_flag(&line));
@@ -252,4 +252,55 @@ fn the_copy_out_process_takes_its_paths_after_the_marker() {
     assert_eq!(parse(args(&["--copy-out", "x", "1", "--", "C:\\s", "C:\\r"])), Role::Remote(Remote::Nothing));
     assert_eq!(parse(args(&["--copy-out", "5", "1", "--", "C:\\s"])), Role::Remote(Remote::Nothing));
     assert_eq!(parse(args(&["--copy-out", "5", "1"])), Role::Remote(Remote::Nothing));
+}
+
+#[test]
+fn host_with_no_spec_leaves_the_file_a_file_and_never_starts_a_helper() {
+    for path in [r"C:\x.pdf", r"\\server\share\x=1.pdf"] {
+        match parse(args(&["--toggle", "--host", path])) {
+            Role::Viewer(v) => assert!(v.toggle && v.host.is_none() && v.file == PathBuf::from(path)),
+            other => panic!("{other:?}"),
+        }
+    }
+    for nothing in [&["--toggle"][..], &["--host", "theme=dark"], &["--toggle", "--host", "theme=dark"]] {
+        assert_eq!(parse(args(nothing)), Role::Remote(Remote::Nothing), "{nothing:?}");
+    }
+}
+
+#[test]
+fn the_helper_is_asked_for_everything_but_its_own_viewers_and_runs_with_a_job() {
+    use qlite::cli::{request, viewer_args};
+    use qlite::handover::How;
+    use qlite::preview_request::PreviewRequest;
+    let of = |a: &[&str]| request(&parse(args(a)), debug_flag(&args(a)));
+    let file = |how, host: Option<&str>| Some(PreviewRequest::File { how, path: PathBuf::from(r"C:\x.pdf"), host: host.map(str::to_string) });
+    assert_eq!(of(&[r"C:\x.pdf"]), file(How::Show, None));
+    assert_eq!(of(&["--toggle", r"C:\x.pdf", "--host", "theme=dark"]), file(How::Toggle, Some("theme=dark")));
+    assert_eq!(of(&["--switch", r"C:\x.pdf"]), file(How::Switch, None));
+    assert_eq!(of(&["--close"]), Some(PreviewRequest::Close));
+    for own in ["--bench", "--trace", "--debug", "--failed", "--from-helper"] {
+        assert_eq!(of(&[r"C:\x.pdf", own]), None, "{own}");
+    }
+    assert_eq!(of(&["--helper"]), None);
+    let line = viewer_args(std::path::Path::new(r"C:\x.pdf"), false, Some("theme=dark"), false);
+    let role = parse(line.iter().map(|a| a.to_string_lossy().into_owned()).collect());
+    assert_eq!(request(&role, false), None, "a Viewer the Helper starts never asks it back");
+    assert!(matches!(role, Role::Viewer(v) if v.host.as_deref() == Some("theme=dark")));
+}
+
+#[test]
+fn a_request_round_trips_and_names_only_files_to_preview() {
+    use qlite::handover::How;
+    use qlite::preview_request::PreviewRequest;
+    let of = |path: &str, host: Option<&str>| PreviewRequest::File { how: How::Toggle, path: PathBuf::from(path), host: host.map(str::to_string) };
+    for r in [of(r"C:\a|b \u{e9}.pdf", Some("theme=dark|x")), of(r"\\s\share\a.pdf", None), PreviewRequest::Close] {
+        assert_eq!(PreviewRequest::decode(&r.encode().unwrap()), Some(r));
+    }
+    for bad in ["x.pdf", r"\\.\pipe\x", "--admin-window", r"\\?\C:\a.pdf"] {
+        assert_eq!(of(bad, None).encode(), None, "{bad}");
+        assert_eq!(PreviewRequest::decode(&format!("t|0|{bad}")), None, "{bad}");
+    }
+    for bad in ["", "t", "t|", "t|99|C:\\a.pdf", "q|0|C:\\a.pdf"] {
+        assert_eq!(PreviewRequest::decode(bad), None, "{bad}");
+    }
 }

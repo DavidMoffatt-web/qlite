@@ -79,8 +79,6 @@ pub struct ShownFile {
     /// never reads it, or any other file. No reload, hand-over, Show all or pinning.
     refused: Option<String>,
     frame: Frame,
-    /// A `--host` spec whose file has not come yet (it is sent just before the path).
-    next_host: Option<HostSpec>,
     /// The Preview was closed and its Viewer waits, hidden and empty, for the next file.
     waiting: bool,
 }
@@ -139,7 +137,6 @@ impl ShownFile {
             previews: 1,
             refused: None,
             frame: Frame::Own,
-            next_host: None,
             waiting: false,
         };
         shown.show_pin();
@@ -177,16 +174,9 @@ impl ShownFile {
         self.host().is_none()
     }
 
-    /// The `--host` spec for the next file to arrive. None: that file comes without one.
-    pub fn set_next_host(&mut self, spec: Option<HostSpec>) {
-        self.next_host = spec;
-    }
-
-    /// What `path`, handed over as `how`, does to this Preview. Decides only: the window
+    /// What `path`, handed over as `how` with a `--host` spec or none, does to this Preview. Decides only: the window
     /// carries it out, then calls [`swap`](Self::swap).
-    pub fn arrive(&mut self, how: How, path: &Path) -> Arrival {
-        // A spec is for this file only, whatever becomes of it.
-        let spec = self.next_host.take();
+    pub fn arrive(&self, how: How, path: &Path, spec: Option<HostSpec>) -> Arrival {
         if self.pinned || self.refused.is_some() {
             return Arrival::Refuse;
         }

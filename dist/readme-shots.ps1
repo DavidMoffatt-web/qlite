@@ -97,7 +97,8 @@ try {
         $env:LOCALAPPDATA = Join-Path $tmp "$theme\local"
 
         foreach ($f in $files) {
-            $p = Start-Process -FilePath $Qlite -ArgumentList "`"$($f.FullName)`"" -PassThru
+            # --from-helper: its own window and settings, even while a Helper runs.
+            $p = Start-Process -FilePath $Qlite -ArgumentList "--from-helper `"$($f.FullName)`"" -PassThru
             $h = [IntPtr]::Zero
             $sw = [Diagnostics.Stopwatch]::StartNew()
             while ($h -eq [IntPtr]::Zero -and $sw.ElapsedMilliseconds -lt 10000) {

@@ -560,6 +560,28 @@ pub fn user_sid() -> Option<String> {
     }
 }
 
+/// Whether UAC is on. Off, Windows no longer keeps low integrity from sending messages to other
+/// windows. Unreadable counts as on, Windows' default.
+pub fn uac_on() -> bool {
+    use windows::{
+        core::w,
+        Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD},
+    };
+    let (mut on, mut len) = (1u32, 4u32);
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"),
+            w!("EnableLUA"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(std::ptr::from_mut(&mut on).cast()),
+            Some(&mut len),
+        )
+    };
+    read.is_err() || on != 0
+}
+
 /// Whether this process runs elevated (an administrator's token with its full rights).
 pub fn elevated() -> bool {
     unsafe {

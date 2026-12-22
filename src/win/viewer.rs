@@ -182,26 +182,15 @@ fn host_ready() {
     let Some(name) = STATE.with(|s| s.borrow().as_ref().and_then(|v| v.shown.host()?.ready.clone())) else { return };
     // Waits for the next composition pass (one refresh at most).
     let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };
-    set_host_event(&name);
+    super::container::set_host_event(&name);
     trace("host ready");
 }
 
 /// Tells a host the Preview left its frame (`closed=` in its spec), so it can animate back.
 fn host_closed(event: Option<String>) {
     let Some(name) = event else { return };
-    set_host_event(&name);
+    super::container::set_host_event(&name);
     trace("host closed");
-}
-
-fn set_host_event(name: &str) {
-    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-    unsafe {
-        use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
-        if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(wide.as_ptr())) {
-            let _ = SetEvent(event);
-            let _ = windows::Win32::Foundation::CloseHandle(event);
-        }
-    }
 }
 
 pub fn run(args: ViewerArgs, settings: Settings) {
@@ -213,11 +202,8 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     let (mutex, another) = win_instance::claim(handover::VIEWER_MUTEX);
     if handover::viewer_start(another, args.bench) == handover::ViewerStart::HandOver {
         if let Some(hwnd) = win_instance::viewer_window() {
-            if let Some(spec) = &args.host {
-                win_instance::send(hwnd, handover::HOST, Some(Path::new(spec)));
-            }
             let how = if args.toggle { handover::How::Toggle } else { handover::How::Show };
-            let delivered = super::container::deliver(hwnd, how, &args.file);
+            let delivered = super::container::deliver(hwnd, how, &args.file, args.host.as_deref());
             if delivered == super::container::Delivered::Answered(win_instance::Answer::Yes) {
                 return;
             }
@@ -273,6 +259,9 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     }
     let window = settings.window;
     let host = args.host.as_deref().map(HostSpec::parse);
+    if let Some(spec) = &host {
+        super::container::take_first_host_events(spec);
+    }
     let user_theme = settings.theme;
     STATE.with(|s| {
         *s.borrow_mut() = Some(Viewer {
@@ -372,8 +361,8 @@ unsafe fn set_title(hwnd: HWND) {
 
 /// A path handed to this Preview (what each [`How`] does to it is [`ShownFile::arrive`]).
 /// Nonzero if taken.
-unsafe fn path_message(hwnd: HWND, how: How, path: &Path) -> LRESULT {
-    let arrival = STATE.with(|s| s.borrow_mut().as_mut().map_or(Arrival::Refuse, |v| v.shown.arrive(how, path)));
+unsafe fn path_message(hwnd: HWND, how: How, path: &Path, host: Option<HostSpec>) -> LRESULT {
+    let arrival = STATE.with(|s| s.borrow().as_ref().map_or(Arrival::Refuse, |v| v.shown.arrive(how, path, host)));
     match arrival {
         Arrival::Refuse => return LRESULT(0),
         Arrival::Ignore => return LRESULT(1),
@@ -1298,19 +1287,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_COPYDATA => {
                 match win_instance::received(lparam) {
                     // A pinned window keeps its file: it never takes a hand-over.
-                    Some((tag, Some(path))) if How::from_tag(tag).is_some() => path_message(hwnd, How::from_tag(tag).unwrap_or(How::Show), &path),
+                    Some((tag, Some(path))) if How::from_tag(tag).is_some() => path_message(hwnd, How::from_tag(tag).unwrap_or(How::Show), &path, None),
                     // A path message with its file, for a Viewer in an AppContainer.
-                    Some((handover::GIVEN_PATH, Some(data))) => match handover::parse_given_path(&data.to_string_lossy()) {
-                        Some((how, value, path)) if super::container::take(value, &path) => path_message(hwnd, how, &path),
-                        _ => {
-                            // The spec sent for this file goes with it.
-                            STATE.with(|s| {
-                                if let Some(v) = s.borrow_mut().as_mut() {
-                                    v.shown.set_next_host(None);
-                                }
-                            });
-                            LRESULT(handover::FILE_REFUSED as isize)
+                    Some((handover::GIVEN_PATH, Some(data))) => match handover::Given::decode(&data.to_string_lossy()) {
+                        Some(given) if super::container::take(given.file, &given.path) => {
+                            if let Some(host) = &given.host {
+                                super::container::take_host_events(host);
+                            }
+                            path_message(hwnd, given.how, &given.path, given.host.map(|h| HostSpec::parse(&h.spec)))
                         }
+                        _ => LRESULT(handover::FILE_REFUSED as isize),
                     },
                     // The Helper finished a "Copy to...".
                     Some((handover::COPY_DONE, Some(data))) => LRESULT(super::copy_out::finished(&data.to_string_lossy()) as isize),
@@ -1325,17 +1311,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                             let _ = InvalidateRect(hwnd, None, false);
                         }
                         LRESULT(mine as isize)
-                    }
-                    // Kept for the path message that follows it.
-                    Some((handover::HOST, Some(spec))) => {
-                        let spec = spec.to_string_lossy();
-                        let parsed = (spec.len() <= qlite::host_frame::MAX_SPEC).then(|| HostSpec::parse(&spec));
-                        STATE.with(|s| {
-                            if let Some(v) = s.borrow_mut().as_mut() {
-                                v.shown.set_next_host(parsed);
-                            }
-                        });
-                        LRESULT(1)
                     }
                     Some((RAISE_IF_SHOWING, Some(path))) => {
                         let mine = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.shows_pinned(&path)));

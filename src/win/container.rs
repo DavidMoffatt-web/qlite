@@ -34,8 +34,9 @@ use qlite::{
         file_access::{self, open_shared, Allow, Broker, Entries, FolderEntry, Want},
         linked::{Check, Target, Trusted},
     },
-    handover::{self, FileKind, FileRequest, How},
+    handover::{self, FileKind, FileRequest, Given, How},
     helper::grant::{self, Anchor, Grant},
+    host_frame::HostSpec,
 };
 use windows::{
     core::{w, HRESULT, PCWSTR, PWSTR},
@@ -61,7 +62,10 @@ use windows::{
         },
         System::{
             Com::CoTaskMemFree,
-            Threading::{CreateEventW, SetEvent, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION},
+            Threading::{
+                CreateEventW, SetEvent, GetCurrentProcess, GetCurrentThreadId, OpenEventW, OpenProcess, OpenProcessToken, EVENT_MODIFY_STATE,
+                PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
         },
         UI::WindowsAndMessaging::{
             EnumThreadWindows, GetWindowThreadProcessId, MessageBoxW, PostMessageW, IDNO, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND,
@@ -343,7 +347,7 @@ fn with_temp<'a>(env: &[(&'a str, &'a std::ffi::OsStr)], temp: &'a Option<PathBu
 
 /// Starts `exe args` in the container to show `path`, with `launch` (which already holds the
 /// settings' text and the log handle; the file and ready handles are added here) and the
-/// Helper's `ready` event. On failure, why, for the caller's fallback to low integrity:
+/// Helper's `ready` event, in the frame of `host` (a `--host` spec) if given. On failure, why, for the caller's fallback to low integrity:
 /// [`Reason::SettingsNotPassed`], or [`Reason::ContainerStartFailed`] when the container can't
 /// be made or the process not started.
 /// A `path` that can't be opened here (gone, no access) still gets a Viewer in the container,
@@ -356,6 +360,7 @@ pub fn start(
     path: &Path,
     log: Option<HANDLE>,
     ready: Option<HANDLE>,
+    host: Option<&str>,
 ) -> Result<(Started, Option<HANDLE>), (Reason, String)> {
     // The first Space can come before `prepare` has checked: this waits for it.
     if let Some(why) = files_problem() {
@@ -369,11 +374,23 @@ pub fn start(
     // Set by the Viewer as its own code starts: the Helper keeps `ran`, the Viewer gets a copy.
     let ran = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok();
     let ran_copy = ran.and_then(inheritable_copy);
+    let named = host.map(HostSpec::parse).unwrap_or_default();
+    let host_event = |name: Option<String>| {
+        let event = open_event(&name?)?;
+        let copy = inheritable_copy(event);
+        unsafe {
+            let _ = CloseHandle(event);
+        }
+        copy
+    };
+    let (host_ready, host_closed) = (host_event(named.ready), host_event(named.closed));
+    launch.host_ready = host_ready.map(|h| h.0 as usize);
+    launch.host_closed = host_closed.map(|h| h.0 as usize);
     launch.file = file.map(|h| h.0 as usize);
     launch.ready = ready.map(|h| h.0 as usize);
     launch.started = ran_copy.map(|h| h.0 as usize);
     let close = || unsafe {
-        for h in [file, ready, ran_copy].into_iter().flatten() {
+        for h in [file, ready, ran_copy, host_ready, host_closed].into_iter().flatten() {
             let _ = CloseHandle(h);
         }
     };
@@ -400,6 +417,8 @@ pub fn start(
     inherit.extend(log);
     inherit.extend(ready);
     inherit.extend(ran_copy);
+    inherit.extend(host_ready);
+    inherit.extend(host_closed);
     let started = super::low_spawn::start_in_container(sid, exe, args, &env, None, &inherit);
     close();
     if started.is_err() {
@@ -465,15 +484,15 @@ pub enum Delivered {
     NotGiven,
 }
 
-/// Hands `path` to the Preview behind `hwnd` as path message `how`. A Viewer in the
-/// AppContainer gets the file opened here with it, in one message (`handover::GIVEN_PATH`);
-/// any other gets the plain path message.
-pub fn deliver(hwnd: HWND, how: How, path: &Path) -> Delivered {
-    let plain = || Delivered::Answered(super::instance::send_answer(hwnd, how.tag(), Some(path)));
+/// Hands `path` to the Preview behind `hwnd` as path message `how`, to show in the frame of
+/// `host` (a `--host` spec) or in its own. A Viewer in the AppContainer gets the file opened
+/// here with it, and the host's events; all of it is one message (`handover::GIVEN_PATH`). Any
+/// other gets the plain path message, or that one for a host.
+pub fn deliver(hwnd: HWND, how: How, path: &Path, host: Option<&str>) -> Delivered {
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     if pid == 0 || pid == std::process::id() {
-        return plain();
+        return deliver_by_name(hwnd, how, path, host);
     }
     unsafe {
         let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_DUP_HANDLE, false, pid) else {
@@ -488,47 +507,137 @@ pub fn deliver(hwnd: HWND, how: How, path: &Path) -> Delivered {
                 }
                 Err(_) => active(),
             };
-            return if contained { Delivered::NotGiven } else { plain() };
+            return if contained { Delivered::NotGiven } else { deliver_by_name(hwnd, how, path, host) };
         };
         let delivered = match token_is_container(process) {
-            true => give(process, hwnd, how, path),
-            false => plain(),
+            true => give(process, hwnd, how, path, host),
+            false => deliver_by_name(hwnd, how, path, host),
         };
         let _ = CloseHandle(process);
         delivered
     }
+}
+
+/// [`deliver`] to a Viewer known to run outside the container: it opens the file, and the
+/// host's events, by name.
+pub fn deliver_by_name(hwnd: HWND, how: How, path: &Path, host: Option<&str>) -> Delivered {
+    let Some(spec) = host else { return Delivered::Answered(super::instance::send_answer(hwnd, how.tag(), Some(path))) };
+    let host = Some(handover::GivenHost { spec: spec.to_string(), ready: None, closed: None });
+    send_given(hwnd, &Given { how, path: path.to_path_buf(), file: None, host })
 }
 
 /// [`deliver`] to a Viewer `pid` already known to run in the container (the Helper records
 /// the kind of each Viewer it starts).
-pub fn deliver_to(pid: u32, hwnd: HWND, how: How, path: &Path) -> Delivered {
+pub fn deliver_to(pid: u32, hwnd: HWND, how: How, path: &Path, host: Option<&str>) -> Delivered {
     unsafe {
         let Ok(process) = OpenProcess(PROCESS_DUP_HANDLE, false, pid) else { return Delivered::NotGiven };
-        let delivered = give(process, hwnd, how, path);
+        let delivered = give(process, hwnd, how, path, host);
         let _ = CloseHandle(process);
         delivered
     }
 }
 
-unsafe fn give(process: HANDLE, hwnd: HWND, how: How, path: &Path) -> Delivered {
+unsafe fn give(process: HANDLE, hwnd: HWND, how: How, path: &Path, host: Option<&str>) -> Delivered {
     let Ok(file) = file_access::open_to_pass(path) else { return Delivered::NotGiven };
     note_given(path);
     let mut theirs = HANDLE::default();
     if DuplicateHandle(GetCurrentProcess(), HANDLE(file.as_raw_handle()), process, &mut theirs, 0, false, DUPLICATE_SAME_ACCESS).is_err() {
         return Delivered::NotGiven;
     }
-    let data = handover::given_path_message(how, theirs.0 as isize, path);
-    let answer = super::instance::send_value(hwnd, handover::GIVEN_PATH, Some(Path::new(&data)));
-    // The Viewer took a copy if it wanted the file, and never closes this one: closed here,
-    // taken or not. A Viewer that answers late finds it gone (or another handle in its place,
-    // which the names then don't match) and refuses the file.
-    let mut none = HANDLE::default();
-    let _ = DuplicateHandle(process, theirs, HANDLE::default(), &mut none, 0, false, DUPLICATE_CLOSE_SOURCE);
-    match answer {
+    let host = host.map(|spec| {
+        let named = HostSpec::parse(spec);
+        let copy = |name: Option<String>| {
+            let event = open_event(&name?)?;
+            let mut theirs = HANDLE::default();
+            let copied = DuplicateHandle(GetCurrentProcess(), event, process, &mut theirs, 0, false, DUPLICATE_SAME_ACCESS);
+            let _ = CloseHandle(event);
+            copied.ok().map(|_| theirs.0 as isize)
+        };
+        handover::GivenHost { spec: spec.to_string(), ready: copy(named.ready), closed: copy(named.closed) }
+    });
+    let events = host.as_ref().map_or([None, None], |h| [h.ready, h.closed]);
+    let delivered = send_given(hwnd, &Given { how, path: path.to_path_buf(), file: Some(theirs.0 as isize), host });
+    // The Viewer took copies of what it wanted, and never closes these: closed here, taken or
+    // not. A Viewer that answers late finds them gone (or other handles in their place, which
+    // for the file the names then don't match) and refuses the file.
+    for theirs in events.into_iter().flatten().chain([theirs.0 as isize]) {
+        let mut none = HANDLE::default();
+        let _ = DuplicateHandle(process, HANDLE(theirs as *mut c_void), HANDLE::default(), &mut none, 0, false, DUPLICATE_CLOSE_SOURCE);
+    }
+    delivered
+}
+
+fn send_given(hwnd: HWND, given: &Given) -> Delivered {
+    match super::instance::send_value(hwnd, handover::GIVEN_PATH, Some(Path::new(&given.encode()))) {
         Ok(handover::FILE_REFUSED) => Delivered::NotGiven,
         Ok(0) => Delivered::Answered(Answer::No),
         Ok(_) => Delivered::Answered(Answer::Yes),
         Err(silence) => Delivered::Answered(silence),
+    }
+}
+
+/// The host's event `name`, to set only.
+fn open_event(name: &str) -> Option<HANDLE> {
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(wide.as_ptr())) }.ok()
+}
+
+/// The host events this Viewer was given as handles, by name, newest last.
+static HOST_EVENTS: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
+/// Two hosts' worth: one is told the Preview left while the next one's frame is entered.
+const MAX_HOST_EVENTS: usize = 4;
+
+/// Keeps `event` (this Viewer's own handle) for [`set_host_event`].
+fn keep_host_event(name: String, event: HANDLE) {
+    let mut kept = HOST_EVENTS.lock().unwrap_or_else(|p| p.into_inner());
+    let mut gone: Vec<usize> = kept.iter().filter(|(n, _)| *n == name).map(|e| e.1).collect();
+    kept.retain(|(n, _)| *n != name);
+    if kept.len() >= MAX_HOST_EVENTS {
+        gone.push(kept.remove(0).1);
+    }
+    kept.push((name, event.0 as usize));
+    for h in gone {
+        unsafe {
+            let _ = CloseHandle(HANDLE(h as *mut c_void));
+        }
+    }
+}
+
+/// Keeps copies of the host's events that came with a path message.
+pub fn take_host_events(host: &handover::GivenHost) {
+    let named = HostSpec::parse(&host.spec);
+    for (name, value) in [(named.ready, host.ready), (named.closed, host.closed)] {
+        let (Some(name), Some(value)) = (name, value) else { continue };
+        let mut mine = HANDLE::default();
+        let copied = unsafe {
+            let me = GetCurrentProcess();
+            DuplicateHandle(me, HANDLE(value as *mut c_void), me, &mut mine, 0, false, DUPLICATE_SAME_ACCESS)
+        };
+        if copied.is_ok() {
+            keep_host_event(name, mine);
+        }
+    }
+}
+
+/// Keeps the events of the host this Viewer was started for.
+pub fn take_first_host_events(spec: &HostSpec) {
+    for (name, which) in [(&spec.ready, Handle::HostReady), (&spec.closed, Handle::HostClosed)] {
+        if let (Some(name), Some(event)) = (name, given_handle(which)) {
+            keep_host_event(name.clone(), event);
+        }
+    }
+}
+
+/// Sets the host's event `name`: by the handle this Viewer was given, else by name.
+pub fn set_host_event(name: &str) {
+    let given = HOST_EVENTS.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(n, _)| n == name).map(|e| e.1);
+    unsafe {
+        if let Some(h) = given {
+            let _ = SetEvent(HANDLE(h as *mut c_void));
+        } else if let Some(event) = open_event(name) {
+            let _ = SetEvent(event);
+            let _ = CloseHandle(event);
+        }
     }
 }
 
@@ -903,20 +1012,23 @@ fn same(a: &Path, b: &Path) -> bool {
     a == b || grant::same(&a.to_string_lossy(), &b.to_string_lossy())
 }
 
-/// A `GIVEN_PATH` message reached this Viewer naming handle `value` for `path`: keeps a copy
-/// of that handle for the path message it carries. Only in a container Viewer, and only a
+/// A `GIVEN_PATH` message reached this Viewer naming handle `value` for `path` (none for a Viewer
+/// that opens files by name): keeps a copy of that handle for the path message it carries. Only in a container Viewer, and only a
 /// handle to a file on a disk with the name `path` gives. The handle named is copied, never
 /// taken: the sender closes it, so a message naming one of this Viewer's own handles can't
 /// make it close that one twice.
-pub fn take(value: isize, path: &Path) -> bool {
+pub fn take(value: Option<isize>, path: &Path) -> bool {
     let refused = |why: &str| {
         let error = format!("{why}: {}", path.display());
         super::debug::emit(|| qlite::debug::Event::ContainerError { step: "take", error: &error });
         false
     };
-    if !active() {
-        return refused("not in the container");
-    }
+    let value = match value {
+        Some(value) if active() => value,
+        None if !active() => return true,
+        Some(_) => return refused("not in the container"),
+        None => return refused("no handle"),
+    };
     let mut mine = HANDLE::default();
     let me = unsafe { GetCurrentProcess() };
     if unsafe { DuplicateHandle(me, HANDLE(value as *mut c_void), me, &mut mine, 0, false, DUPLICATE_SAME_ACCESS) }.is_err() {

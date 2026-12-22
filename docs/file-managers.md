@@ -147,7 +147,8 @@ file in place of `<the selected file>` (check its help for the exact name). Then
 to a key. The same key opens the preview and, pressed again on the same file, closes it. Pressed
 on another file, it moves the preview to that file.
 
-Previews opened this way always keep a debug log.
+While qlite is running in the tray, the preview is opened by it, as with Space. When it isn't,
+the preview still opens, and keeps a debug log.
 
 Two more commands help an app that wants the preview to follow its selection, when it can't use
 QuickLook's pipe (for example because QuickLook is running and holds it):

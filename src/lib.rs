@@ -22,6 +22,7 @@ pub mod media_pipe;
 pub mod photo_pipe;
 pub mod placement;
 pub mod preview;
+pub mod preview_request;
 mod preview_buttons;
 pub mod quicklook_pipe;
 pub mod settings;

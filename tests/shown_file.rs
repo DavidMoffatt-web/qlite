@@ -218,23 +218,20 @@ fn a_host_gets_the_preview_in_its_frame_moves_it_and_hears_it_close_once() {
     assert_eq!(shown.enter_host(wisp(), PLACE), None);
     assert_eq!(shown.host().and_then(|h| h.ready.as_deref()), Some(r"Local\wisp-ready"));
     // The launcher's selection moves, with a spec and without: the same frame, and no `closed`.
-    shown.set_next_host(Some(wisp()));
-    assert_eq!(shown.arrive(How::Switch, &b), Arrival::Show(FrameChange::Enter(wisp())));
+    assert_eq!(shown.arrive(How::Switch, &b, Some(wisp())), Arrival::Show(FrameChange::Enter(wisp())));
     assert_eq!(shown.enter_host(wisp(), FRAME), None);
     assert!(shown.swap(&b));
-    assert_eq!(shown.arrive(How::Switch, &a), Arrival::Show(FrameChange::Stay));
+    assert_eq!(shown.arrive(How::Switch, &a, None), Arrival::Show(FrameChange::Stay));
     assert!(shown.swap(&a));
     // Its key again on the same file closes it.
-    shown.set_next_host(Some(wisp()));
-    assert_eq!(shown.arrive(How::Toggle, &a), Arrival::Close);
+    assert_eq!(shown.arrive(How::Toggle, &a, Some(wisp())), Arrival::Close);
     shown.retire();
     let left = shown.leave_host();
     assert_eq!(left, Some(Left { closed: Some(r"Local\wisp-closed".into()), before: PLACE }));
     assert_eq!(shown.leave_host(), None, "closed is said once");
     // Closed: a switch does nothing, a toggle on the same file opens it again.
-    assert_eq!(shown.arrive(How::Switch, &b), Arrival::Ignore);
-    shown.set_next_host(Some(wisp()));
-    assert_eq!(shown.arrive(How::Toggle, &a), Arrival::Show(FrameChange::Enter(wisp())));
+    assert_eq!(shown.arrive(How::Switch, &b, None), Arrival::Ignore);
+    assert_eq!(shown.arrive(How::Toggle, &a, Some(wisp())), Arrival::Show(FrameChange::Enter(wisp())));
 }
 
 #[test]
@@ -255,7 +252,7 @@ fn a_hosted_preview_has_no_pin_no_place_and_the_hosts_theme() {
 fn a_file_from_explorer_takes_the_preview_out_of_the_frame_and_tells_the_host() {
     let (_dir, mut shown, _, b) = two_files("shown-host-explorer");
     shown.enter_host(wisp(), PLACE);
-    assert_eq!(shown.arrive(How::Show, &b), Arrival::Show(FrameChange::Leave));
+    assert_eq!(shown.arrive(How::Show, &b, None), Arrival::Show(FrameChange::Leave));
     let left = shown.leave_host().unwrap();
     assert_eq!(left.closed.as_deref(), Some(r"Local\wisp-closed"));
     assert_eq!(left.before, PLACE);
@@ -272,28 +269,9 @@ fn another_hosts_frame_tells_the_first_host() {
 
 #[test]
 fn a_host_asking_for_the_file_already_in_an_ordinary_preview_gets_it_in_its_frame() {
-    let (_dir, mut shown, a, _) = two_files("shown-host-same");
-    shown.set_next_host(Some(wisp()));
-    assert_eq!(shown.arrive(How::Toggle, &a), Arrival::Show(FrameChange::Enter(wisp())));
-    assert_eq!(shown.arrive(How::Toggle, &a), Arrival::Close, "without a host it closes");
-}
-
-#[test]
-fn a_spec_never_outlives_the_file_it_came_with() {
-    let (_dir, mut shown, a, b) = two_files("shown-host-stale");
-    shown.set_next_host(Some(wisp()));
-    shown.set_next_host(None);
-    assert_eq!(shown.arrive(How::Show, &b), Arrival::Show(FrameChange::Stay));
-    // Refused by a pinned window, and ignored by a closed one.
-    shown.pin(0);
-    shown.set_next_host(Some(wisp()));
-    assert_eq!(shown.arrive(How::Show, &b), Arrival::Refuse);
-    shown.unpin(false);
-    assert_eq!(shown.arrive(How::Show, &b), Arrival::Show(FrameChange::Stay));
-    shown.retire();
-    shown.set_next_host(Some(wisp()));
-    assert_eq!(shown.arrive(How::Switch, &b), Arrival::Ignore);
-    assert_eq!(shown.arrive(How::Show, &a), Arrival::Show(FrameChange::Stay));
+    let (_dir, shown, a, _) = two_files("shown-host-same");
+    assert_eq!(shown.arrive(How::Toggle, &a, Some(wisp())), Arrival::Show(FrameChange::Enter(wisp())));
+    assert_eq!(shown.arrive(How::Toggle, &a, None), Arrival::Close, "without a host it closes");
 }
 
 #[test]

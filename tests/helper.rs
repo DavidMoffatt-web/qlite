@@ -703,15 +703,16 @@ mod reload {
 /// QuickLook's pipe (`[apps] quicklook_apps`): RustyFiles and Arke send their own selection.
 mod quicklook_pipe {
     use super::*;
-    use qlite::quicklook_pipe::Message;
+    use qlite::handover::How;
+    use qlite::preview_request::{Asker, PreviewRequest};
     use qlite::helper::TrayCommand;
 
     fn toggle(h: &mut Helper, name: &str) -> Vec<Action> {
-        h.handle(Event::Pipe(Message::Toggle(file(name))))
+        h.handle(Event::Asked(Asker::Pipe, PreviewRequest::File { how: How::Toggle, path: file(name), host: None }))
     }
 
     fn switch(h: &mut Helper, name: &str) -> Vec<Action> {
-        h.handle(Event::Pipe(Message::Switch(file(name))))
+        h.handle(Event::Asked(Asker::Pipe, PreviewRequest::File { how: How::Switch, path: file(name), host: None }))
     }
 
     #[test]
@@ -736,9 +737,9 @@ mod quicklook_pipe {
     #[test]
     fn close_closes_an_open_preview() {
         let mut h = Helper::new();
-        assert_eq!(h.handle(Event::Pipe(Message::Close)), vec![]);
+        assert_eq!(h.handle(Event::Asked(Asker::Pipe, PreviewRequest::Close)), vec![]);
         toggle(&mut h, "a.pdf");
-        assert_eq!(h.handle(Event::Pipe(Message::Close)), vec![Action::Close]);
+        assert_eq!(h.handle(Event::Asked(Asker::Pipe, PreviewRequest::Close)), vec![Action::Close]);
     }
 
     #[test]
@@ -754,6 +755,106 @@ mod quicklook_pipe {
         assert_eq!(h.handle(Event::Key(Key::Space)), vec![Action::ReadSelection]);
         toggle(&mut h, "a.pdf");
         assert_eq!(h.handle(Event::Selected(Selection::One(file("b.pdf")))), vec![]);
+    }
+}
+
+/// Requests from the command line (`--toggle`, `--switch`, `--close`, a plain path), with a
+/// host's frame or without.
+mod command_line {
+    use super::*;
+    use qlite::handover::How;
+    use qlite::helper::TrayCommand;
+    use qlite::preview_request::{Asker, PreviewRequest};
+
+    const WISP: &str = "frame=1,2,3,4;closed=Local\\wisp";
+
+    fn ask(h: &mut Helper, how: How, name: &str, host: Option<&str>) -> Vec<Action> {
+        h.handle(Event::Asked(Asker::CommandLine, PreviewRequest::File { how, path: file(name), host: host.map(str::to_string) }))
+    }
+
+    fn close(h: &mut Helper) -> Vec<Action> {
+        h.handle(Event::Asked(Asker::CommandLine, PreviewRequest::Close))
+    }
+
+    fn in_frame(name: &str) -> Vec<Action> {
+        vec![Action::ShowHosted { path: file(name), host: WISP.into(), failed: false }]
+    }
+
+    fn space(h: &mut Helper, sel: Selection) -> Vec<Action> {
+        assert_eq!(h.handle(Event::Key(Key::Space)), vec![Action::ReadSelection]);
+        h.handle(Event::Selected(sel))
+    }
+
+    #[test]
+    fn a_launchers_key_opens_moves_and_closes_the_preview_in_its_frame() {
+        let mut h = Helper::new();
+        assert_eq!(ask(&mut h, How::Switch, "a.pdf", Some(WISP)), vec![], "a switch opens nothing");
+        assert_eq!(ask(&mut h, How::Toggle, "a.pdf", Some(WISP)), in_frame("a.pdf"));
+        assert_eq!(ask(&mut h, How::Switch, "b.pdf", Some(WISP)), in_frame("b.pdf"));
+        assert_eq!(ask(&mut h, How::Switch, "c.pdf", None), in_frame("c.pdf"), "without a spec it stays in its frame");
+        // The host may wait for `ready` after each spec it sends, the same file included.
+        assert_eq!(ask(&mut h, How::Switch, "c.pdf", Some(WISP)), in_frame("c.pdf"));
+        assert_eq!(ask(&mut h, How::Toggle, "c.pdf", Some(WISP)), vec![Action::Close]);
+        assert_eq!(ask(&mut h, How::Switch, "a.pdf", Some(WISP)), vec![]);
+        assert_eq!(ask(&mut h, How::Toggle, "c.pdf", Some(WISP)), in_frame("c.pdf"));
+        assert_eq!(close(&mut h), vec![Action::Close]);
+    }
+
+    #[test]
+    fn explorer_leaves_a_hosted_preview_alone_until_space_on_a_file() {
+        let mut h = Helper::new();
+        ask(&mut h, How::Toggle, "a.pdf", Some(WISP));
+        assert!(!h.follows_selection(), "clicks aren't watched");
+        for event in [Event::Key(Key::Arrow), Event::ArrowRepeat, Event::ArrowReleased, Event::Key(Key::Click), Event::Key(Key::Escape)] {
+            assert_eq!(h.handle(event), vec![]);
+        }
+        assert_eq!(space(&mut h, Selection::Nothing), vec![]);
+        assert_eq!(space(&mut h, Selection::One(file("a.pdf"))), vec![Action::Show(file("a.pdf"))], "taken over, not closed");
+        assert!(h.follows_selection());
+        assert_eq!(space(&mut h, Selection::One(file("a.pdf"))), vec![Action::Close]);
+    }
+
+    #[test]
+    fn a_launcher_takes_over_the_preview_explorer_opened() {
+        let mut h = Helper::new();
+        assert_eq!(space(&mut h, Selection::One(file("a.pdf"))), vec![Action::Show(file("a.pdf"))]);
+        assert_eq!(ask(&mut h, How::Toggle, "a.pdf", Some(WISP)), in_frame("a.pdf"), "moved into its frame, not closed");
+    }
+
+    #[test]
+    fn after_a_switch_the_helper_knows_what_is_showing() {
+        let mut h = Helper::new();
+        space(&mut h, Selection::One(file("a.pdf")));
+        assert_eq!(ask(&mut h, How::Switch, "b.pdf", None), vec![Action::Show(file("b.pdf"))]);
+        assert_eq!(space(&mut h, Selection::One(file("a.pdf"))), vec![Action::Show(file("a.pdf"))]);
+    }
+
+    #[test]
+    fn a_plain_path_shows_the_file_again_and_ignores_pause_and_type_switches() {
+        let mut h = Helper::new();
+        h.handle(Event::Tray(TrayCommand::Pause));
+        assert_eq!(ask(&mut h, How::Show, "a.pdf", None), vec![Action::Show(file("a.pdf"))]);
+        assert_eq!(ask(&mut h, How::Show, "a.pdf", None), vec![Action::Show(file("a.pdf"))]);
+        assert_eq!(ask(&mut h, How::Toggle, "A.PDF", None), vec![Action::Close], "paths compare as Windows does");
+    }
+
+    #[test]
+    fn close_reaches_a_preview_the_helper_does_not_know() {
+        assert_eq!(close(&mut Helper::new()), vec![Action::Close]);
+    }
+
+    #[test]
+    fn a_crash_in_a_hosts_frame_shows_its_card_there_once() {
+        let mut h = Helper::new();
+        ask(&mut h, How::Toggle, "a.pdf", Some(WISP));
+        assert_eq!(
+            h.handle(Event::ViewerCrashed),
+            vec![Action::ShowHosted { path: file("a.pdf"), host: WISP.into(), failed: true }]
+        );
+        assert_eq!(h.handle(Event::ViewerCrashed), vec![]);
+        assert!(!h.follows_selection());
+        // Closed another way: the next Space is an ordinary one.
+        assert_eq!(space(&mut h, Selection::One(file("b.pdf"))), vec![Action::Show(file("b.pdf"))]);
     }
 }
 

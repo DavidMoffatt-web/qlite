@@ -8,7 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use qlite::handover::{HELPER_WINDOW_CLASS, PINNED_PROP, VIEWER_READY_EVENT, VIEWER_WINDOW_CLASS};
+use qlite::preview_request::PreviewRequest;
+use qlite::handover::{HELPER_WINDOW_CLASS, PINNED_PROP, PREVIEW_REQUEST, REQUEST_WINDOW_CLASS, VIEWER_READY_EVENT, VIEWER_WINDOW_CLASS};
 use windows::{
     core::{PCWSTR, PWSTR},
     Win32::{
@@ -281,17 +282,36 @@ pub fn close(hwnd: HWND) {
     }
 }
 
-/// `qlite.exe --switch <path>` and `--close`: tell the live Preview, if one is open in this
-/// session, and never open one. Pinned windows are left alone.
+/// Asks the Helper of this same qlite.exe for `request`. False if none runs or it didn't take
+/// it (a path spelled a way it refuses, say): then the caller goes to the Preview itself.
+pub fn ask_helper(request: &PreviewRequest) -> bool {
+    let class = wide(REQUEST_WINDOW_CLASS);
+    let found = unsafe { FindWindowExW(HWND_MESSAGE, None, PCWSTR(class.as_ptr()), PCWSTR::null()) };
+    let Some(helper) = found.ok().filter(|h| !h.0.is_null() && runs_our_exe(*h)) else { return false };
+    let mut request = request.clone();
+    if let PreviewRequest::File { path, .. } = &mut request {
+        // The Helper has another current folder.
+        if let Ok(full) = std::path::absolute(&*path) {
+            *path = full;
+        }
+    }
+    let Some(data) = request.encode() else { return false };
+    match send_answer(helper, PREVIEW_REQUEST, Some(Path::new(&data))) {
+        Answer::Yes => true,
+        Answer::No => false,
+        // It may still take it: asking elsewhere too could show the file twice.
+        Answer::Silent => true,
+    }
+}
+
+/// `--switch <path>` and `--close` with no Helper to ask: tell the live Preview, if one is
+/// open in this session, and never open one. Pinned windows are left alone.
 pub fn remote(remote: &qlite::cli::Remote) {
     use qlite::cli::Remote;
     let Some(hwnd) = our_viewer_window() else { return };
     match remote {
         Remote::Switch(path, host) => {
-            if let Some(spec) = host {
-                let _ = send(hwnd, qlite::handover::HOST, Some(Path::new(spec)));
-            }
-            let _ = super::container::deliver(hwnd, qlite::handover::How::Switch, path);
+            let _ = super::container::deliver(hwnd, qlite::handover::How::Switch, path, host.as_deref());
         }
         Remote::Close => close(hwnd),
         Remote::Nothing => {}
