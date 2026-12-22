@@ -21,6 +21,13 @@ fn rect_of(r: RECT) -> WindowRect {
     WindowRect { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top }
 }
 
+/// Where this window is.
+pub fn window_rect(hwnd: HWND) -> WindowRect {
+    let mut r = RECT::default();
+    let _ = unsafe { GetWindowRect(hwnd, &mut r) };
+    rect_of(r)
+}
+
 /// `at`, stepped down and right off any of these pinned windows sitting on the same spot.
 pub fn off_pinned(at: WindowRect, pinned: &[HWND]) -> WindowRect {
     if pinned.is_empty() {

@@ -350,6 +350,11 @@ impl How {
         }
     }
 
+    /// The path message with this tag, or None for any other message.
+    pub fn from_tag(tag: usize) -> Option<How> {
+        [How::Show, How::Toggle, How::Switch].into_iter().find(|h| h.tag() == tag)
+    }
+
     fn letter(self) -> char {
         match self {
             How::Show => 's',

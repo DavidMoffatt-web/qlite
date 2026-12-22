@@ -20,8 +20,8 @@
 //!   host creates the event with a low mandatory label (SDDL `S:(ML;;NW;;;LW)`).
 //!
 //! - `closed=<event name>`: a named event the Preview sets when it closes (Esc, Space, the
-//!   close box, `--close`, or a toggle on the same file), so the host can animate back. Same
-//!   rules as `ready`.
+//!   close box, `--close`, or a toggle on the same file) or leaves the frame for a file from
+//!   somewhere else, so the host can animate back. Set once each time. Same rules as `ready`.
 //!
 //! Both events are set and never reset by qlite: create them auto-reset, or reset them
 //! before each request.

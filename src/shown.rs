@@ -3,7 +3,9 @@
 //! The Viewer turns window messages into calls here and does the Windows side itself (the
 //! Viewer mutex, telling the Helper, watching the file, timers, raising the window). This
 //! module owns the rules: what a swap, a reload, a pin and an unpin do to the document, and
-//! what a pinned window ignores.
+//! what a pinned window ignores. It also owns who holds the window's frame ([`Frame`]): the
+//! Preview itself, another program's `--host` frame, or a bench run, and what a file handed
+//! over does to it ([`ShownFile::arrive`]).
 //!
 //! Every open goes through [`ShownFile::open_doc`], so the copy-vs-map choice comes from one
 //! place: a pinned window reads files of up to [`documents::COPY_LIMIT`] into memory, so the
@@ -13,10 +15,57 @@ use std::path::{Path, PathBuf};
 
 use crate::{
     documents::{self, file_card, Document, OpenContext},
-    handover::{self, Unpin},
+    handover::{self, How, Unpin},
+    host_frame::HostSpec,
     preview::Preview,
-    settings::Settings,
+    settings::{Settings, WindowRect},
 };
+
+/// Who holds the window's frame.
+#[derive(Debug)]
+enum Frame {
+    /// An ordinary Preview: its own title bar, place and Pin button.
+    Own,
+    /// Another program's frame (`--host`).
+    Hosted {
+        spec: HostSpec,
+        /// Where the window was before the host moved it.
+        before: WindowRect,
+    },
+    /// A bench run: it is never pinned, never waits and remembers nothing.
+    Bench,
+}
+
+/// What a file handed to this Preview does ([`ShownFile::arrive`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Arrival {
+    /// This window takes no file (pinned, or showing a refusal): the sender opens its own.
+    Refuse,
+    /// Taken, and nothing changes (a switch while no Preview is open).
+    Ignore,
+    /// It shows that file already: the Preview closes.
+    Close,
+    /// Shown, after this happens to the frame.
+    Show(FrameChange),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FrameChange {
+    Stay,
+    /// Into this host's frame ([`ShownFile::enter_host`]).
+    Enter(HostSpec),
+    /// Out of the host's frame: an ordinary Preview again ([`ShownFile::leave_host`]).
+    Leave,
+}
+
+/// A host's frame the Preview has left.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Left {
+    /// The host's `closed` event, to set now.
+    pub closed: Option<String>,
+    /// Where the window was before.
+    pub before: WindowRect,
+}
 
 pub struct ShownFile {
     preview: Preview,
@@ -29,6 +78,11 @@ pub struct ShownFile {
     /// The file wasn't opened (`[security] container_only`), for this reason: this Viewer
     /// never reads it, or any other file. No reload, hand-over, Show all or pinning.
     refused: Option<String>,
+    frame: Frame,
+    /// A `--host` spec whose file has not come yet (it is sent just before the path).
+    next_host: Option<HostSpec>,
+    /// The Preview was closed and its Viewer waits, hidden and empty, for the next file.
+    waiting: bool,
 }
 
 /// What pinning did.
@@ -66,7 +120,7 @@ impl ShownFile {
         ctx.copy_files = false;
         let mut shown = Self::showing(path, ctx, file_card::refused(path, why));
         shown.refused = Some(why.to_string());
-        shown.preview.set_pinned(None);
+        shown.show_pin();
         shown
     }
 
@@ -76,19 +130,97 @@ impl ShownFile {
     }
 
     fn showing(path: &Path, ctx: OpenContext, doc: Box<dyn Document>) -> Self {
-        ShownFile {
-            preview: {
-                let mut p = Preview::new(doc);
-                p.set_pinned(Some(false));
-                p
-            },
+        let mut shown = ShownFile {
+            preview: Preview::new(doc),
             path: path.to_path_buf(),
             title: title_of(path),
             ctx,
             pinned: false,
             previews: 1,
             refused: None,
+            frame: Frame::Own,
+            next_host: None,
+            waiting: false,
+        };
+        shown.show_pin();
+        shown
+    }
+
+    /// Makes this a bench run's Preview.
+    pub fn set_bench(&mut self) {
+        self.frame = Frame::Bench;
+        self.show_pin();
+    }
+
+    /// Whether P or the window menu may pin or unpin this window: a hosted Preview belongs to
+    /// its host's frame.
+    pub fn can_pin(&self) -> bool {
+        matches!(self.frame, Frame::Own) && self.refused.is_none()
+    }
+
+    /// The Pin button follows from the rest: called after anything it depends on changes.
+    fn show_pin(&mut self) {
+        let pin = self.can_pin().then_some(self.pinned);
+        self.preview.set_pinned(pin);
+    }
+
+    /// The host whose frame the Preview is in.
+    pub fn host(&self) -> Option<&HostSpec> {
+        match &self.frame {
+            Frame::Hosted { spec, .. } => Some(spec),
+            _ => None,
         }
+    }
+
+    /// A hosted Preview keeps the host's theme; any other follows the user's.
+    pub fn follows_theme(&self) -> bool {
+        self.host().is_none()
+    }
+
+    /// The `--host` spec for the next file to arrive. None: that file comes without one.
+    pub fn set_next_host(&mut self, spec: Option<HostSpec>) {
+        self.next_host = spec;
+    }
+
+    /// What `path`, handed over as `how`, does to this Preview. Decides only: the window
+    /// carries it out, then calls [`swap`](Self::swap).
+    pub fn arrive(&mut self, how: How, path: &Path) -> Arrival {
+        // A spec is for this file only, whatever becomes of it.
+        let spec = self.next_host.take();
+        if self.pinned || self.refused.is_some() {
+            return Arrival::Refuse;
+        }
+        let leave = if self.host().is_some() { FrameChange::Leave } else { FrameChange::Stay };
+        match how {
+            // A host asks for the file in its frame: only a Preview in a frame shows that.
+            How::Toggle if !self.waiting && handover::same_file(&self.path, path) && (spec.is_none() || self.host().is_some()) => Arrival::Close,
+            How::Switch if self.waiting => Arrival::Ignore,
+            // A switch keeps the frame unless it brings a new spec.
+            How::Switch => Arrival::Show(spec.map_or(FrameChange::Stay, FrameChange::Enter)),
+            // Explorer's Space on another file must not land in the host's frame.
+            How::Show | How::Toggle => Arrival::Show(spec.map_or(leave, FrameChange::Enter)),
+        }
+    }
+
+    /// The Preview goes into a host's frame from `place`. Returns the `closed` event of another
+    /// host it was in until now, to set.
+    pub fn enter_host(&mut self, spec: HostSpec, place: WindowRect) -> Option<String> {
+        let (before, closed) = match std::mem::replace(&mut self.frame, Frame::Own) {
+            Frame::Hosted { spec: old, before } => (before, old.closed.filter(|c| spec.closed.as_ref() != Some(c))),
+            _ => (place, None),
+        };
+        self.frame = Frame::Hosted { spec, before };
+        self.show_pin();
+        closed
+    }
+
+    /// The Preview leaves the host's frame: closed, or on to a file of the user's own. None if
+    /// it is in none, so a host hears `closed` once.
+    pub fn leave_host(&mut self) -> Option<Left> {
+        self.host()?;
+        let Frame::Hosted { spec, before } = std::mem::replace(&mut self.frame, Frame::Own) else { return None };
+        self.show_pin();
+        Some(Left { closed: spec.closed, before })
     }
 
     fn open_doc(path: &Path, ctx: &OpenContext) -> Box<dyn Document> {
@@ -152,6 +284,7 @@ impl ShownFile {
         self.previews += 1;
         self.title = title_of(path);
         self.path = path.to_path_buf();
+        self.waiting = false;
         true
     }
 
@@ -207,11 +340,11 @@ impl ShownFile {
     /// P or Pin in the window menu, given how many other windows are pinned. From now on
     /// files are copied, not mapped; a file mapped now is opened again that way.
     pub fn pin(&mut self, others_pinned: usize) -> Pin {
-        if self.pinned || self.refused.is_some() || !handover::pin_allowed(others_pinned) {
+        if self.pinned || !self.can_pin() || !handover::pin_allowed(others_pinned) {
             return Pin::Refused;
         }
         self.pinned = true;
-        self.preview.set_pinned(Some(true));
+        self.show_pin();
         self.ctx.copy_files = true;
         let reloaded = self.ctx.mapped.get();
         if reloaded {
@@ -228,7 +361,7 @@ impl ShownFile {
         let what = handover::unpin(live_open);
         if what == Unpin::BecomeLive {
             self.pinned = false;
-            self.preview.set_pinned(Some(false));
+            self.show_pin();
             self.ctx.copy_files = false;
         }
         what
@@ -236,7 +369,12 @@ impl ShownFile {
 
     /// The live Preview's Viewer may wait hidden for the next file; a pinned window never does.
     pub fn lingers(&self) -> bool {
-        !self.pinned && self.refused.is_none()
+        !self.pinned && self.refused.is_none() && !matches!(self.frame, Frame::Bench)
+    }
+
+    /// The Preview is closed and its Viewer waits for the next file.
+    pub fn waiting(&self) -> bool {
+        self.waiting
     }
 
     /// The Preview closed but the Viewer waits: the document is let go (a small card stands in
@@ -246,6 +384,7 @@ impl ShownFile {
             return;
         }
         self.preview.reload(file_card::open(&self.path, None));
+        self.waiting = true;
     }
 
     /// Space closes the live Preview; a pinned window stays open (Esc or the close box close it).
@@ -268,9 +407,9 @@ impl ShownFile {
         self.pinned
     }
 
-    /// Only the live Preview's place is remembered; a pinned window's isn't.
+    /// Only the live Preview's place is remembered; a pinned window's or a host's isn't.
     pub fn remembers_place(&self) -> bool {
-        !self.pinned
+        !self.pinned && matches!(self.frame, Frame::Own)
     }
 }
 
