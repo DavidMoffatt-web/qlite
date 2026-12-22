@@ -75,6 +75,11 @@ impl Lines {
         if max_chars * (w.advance as i64) <= w.width as i64 && memchr::memchr(b'\t', line).is_none() {
             return 1;
         }
+        // An ASCII line is counted in place: no decoding, no row list. Most long lines in
+        // logs are ASCII, and pressing End counts every line in the file.
+        if self.encoding.unit() == 1 && line.is_ascii() {
+            return w.ascii_rows(line);
+        }
         w.rows(&self.encoding.decode(line)).len() as u64
     }
 }
@@ -101,6 +106,81 @@ impl Wrap {
     /// Splits a decoded line into rows.
     fn rows(&self, line: &str) -> Vec<std::ops::Range<usize>> {
         wrap_with(line, self.width, |s| s.chars().count() as i32 * self.advance)
+    }
+
+    /// How many rows [`rows`](Self::rows) gives for an ASCII line once decoded (tabs expanded),
+    /// counted straight from the bytes. Follows `wrap_with` step for step: words and the
+    /// whitespace after them, a word wider than a row broken between characters.
+    fn ascii_rows(&self, line: &[u8]) -> u64 {
+        let (max, adv) = (self.width as i64, self.advance as i64);
+        let ws = |b: u8| b == b' ' || (b'\t'..=b'\r').contains(&b);
+        // Without tabs every byte is one column, so a row holds `fit` of them, and only the
+        // bytes around each row's end need looking at: jump there.
+        let fit = if adv > 0 { (max / adv) as usize } else { 0 };
+        if fit > 0 && !line.first().is_some_and(|&b| ws(b)) && memchr::memchr(b'\t', line).is_none() {
+            return Self::ascii_rows_by_jumps(line, fit, ws);
+        }
+        let (mut rows, mut row_w, mut has_word) = (1u64, 0i64, false);
+        // Column in the tab-expanded line, for tab stops.
+        let mut col = 0usize;
+        let mut at = 0;
+        while at < line.len() {
+            let word = line[at..].iter().position(|&b| ws(b)).unwrap_or(line.len() - at);
+            at += word;
+            col += word;
+            let mut space = 0usize;
+            while at < line.len() && ws(line[at]) {
+                let n = if line[at] == b'\t' { TAB - (col + space) % TAB } else { 1 };
+                space += n;
+                at += 1;
+            }
+            col += space;
+            let word_w = word as i64 * adv;
+            if row_w + word_w > max && has_word {
+                rows += 1;
+                row_w = 0;
+            }
+            has_word |= word > 0;
+            if row_w + word_w <= max {
+                row_w += word_w;
+            } else {
+                for _ in 0..word {
+                    if row_w + adv > max && row_w > 0 {
+                        rows += 1;
+                        row_w = 0;
+                    }
+                    row_w += adv;
+                }
+            }
+            row_w += space as i64 * adv;
+        }
+        rows
+    }
+
+    /// [`ascii_rows`](Self::ascii_rows) for a line without tabs that starts with a word, where
+    /// a row holds `fit` (at least 1) bytes. A row starting at `s` takes every word that ends
+    /// by `s + fit` (whitespace after it may hang past the edge); the next row starts at the
+    /// first word that doesn't, or `fit` bytes on inside a word too long for any row.
+    fn ascii_rows_by_jumps(line: &[u8], fit: usize, ws: impl Fn(u8) -> bool) -> u64 {
+        let (mut rows, mut s) = (1u64, 0usize);
+        loop {
+            let e = s + fit;
+            if e >= line.len() {
+                return rows;
+            }
+            s = if ws(line[e]) {
+                // Every word up to here fits; the next one, if any, starts a row.
+                match line[e..].iter().position(|&b| !ws(b)) {
+                    Some(i) => e + i,
+                    None => return rows,
+                }
+            } else {
+                // The word under the row's end starts the next row, unless it starts this one.
+                let a = line[s..e].iter().rposition(|&b| ws(b)).map_or(s, |i| s + i + 1);
+                if a > s { a } else { e }
+            };
+            rows += 1;
+        }
     }
 }
 
@@ -456,4 +536,42 @@ fn segments(spans: &[(std::ops::Range<usize>, Color)], piece: std::ops::Range<us
     }
     push(at..piece.end, plain);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Wrap;
+
+    /// The in-place count matches the decoded wrap on every kind of ASCII line.
+    #[test]
+    fn ascii_rows_match_decoded_wrap() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let pieces: [&[u8]; 10] = [b"a", b"word", b" ", b"  ", b"\t", b"\r", b"\x0b", b"\x0c", b"averyveryverylongwordindeed", b"\x01"];
+        for _ in 0..20_000 {
+            let mut line = Vec::new();
+            for _ in 0..next() % 40 {
+                line.extend_from_slice(pieces[(next() % pieces.len() as u64) as usize]);
+            }
+            let w = Wrap { width: (next() % 30) as i32 * 7 + 1, advance: (next() % 9) as i32 + 1 };
+            let text = super::expand_tabs(String::from_utf8(line.clone()).unwrap());
+            assert_eq!(w.ascii_rows(&line), w.rows(&text).len() as u64, "{:?} {} {}", text, w.width, w.advance);
+        }
+        // Lines without tabs that start with a word take the jumping count.
+        for _ in 0..20_000 {
+            let mut line = b"w".to_vec();
+            for _ in 0..next() % 40 {
+                line.extend_from_slice(pieces[(next() % pieces.len() as u64) as usize]);
+            }
+            line.retain(|&b| b != b'\t');
+            let w = Wrap { width: (next() % 30) as i32 * 7 + 1, advance: (next() % 9) as i32 + 1 };
+            let text = String::from_utf8(line.clone()).unwrap();
+            assert_eq!(w.ascii_rows(&line), w.rows(&text).len() as u64, "{:?} {} {}", text, w.width, w.advance);
+        }
+    }
 }
