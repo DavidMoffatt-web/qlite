@@ -612,12 +612,40 @@ struct TempCopy(PathBuf);
 
 impl Drop for TempCopy {
     fn drop(&mut self) {
-        if std::fs::remove_file(&self.0).is_ok() {
-            if let Some(folder) = self.0.parent() {
-                let _ = std::fs::remove_dir(folder);
-            }
+        if !delete_copy(&self.0) {
+            LEFT.lock().unwrap_or_else(|p| p.into_inner()).push(Left::Copy(self.0.clone()));
         }
     }
+}
+
+/// Deletes the copy at `file`, then its folder. False if either is still there: a video's
+/// player closes in the background and has the file open for a moment longer.
+fn delete_copy(file: &Path) -> bool {
+    gone(std::fs::remove_file(file)) && file.parent().is_none_or(|folder| gone(std::fs::remove_dir(folder)))
+}
+
+fn gone(deleted: std::io::Result<()>) -> bool {
+    deleted.map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |()| true)
+}
+
+/// What a [`TempCopy`] or an [`OwnFolder`] couldn't delete as it closed.
+enum Left {
+    Copy(PathBuf),
+    Folder(PathBuf),
+}
+
+static LEFT: Mutex<Vec<Left>> = Mutex::new(Vec::new());
+
+/// Tries again to delete the copies (and their folders) that were still in use when their
+/// preview closed. True if none is left. The Viewer calls it before it exits.
+pub fn delete_leftovers() -> bool {
+    let mut left = LEFT.lock().unwrap_or_else(|p| p.into_inner());
+    // In the order they were let go: a copy comes before the folder it is in.
+    left.retain(|l| match l {
+        Left::Copy(file) => !delete_copy(file),
+        Left::Folder(dir) => !gone(std::fs::remove_dir(dir)),
+    });
+    left.is_empty()
 }
 
 /// A listing's own folder for copied-out files, removed with it: only once empty, never a
@@ -626,7 +654,9 @@ struct OwnFolder(PathBuf);
 
 impl Drop for OwnFolder {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir(&self.0);
+        if !gone(std::fs::remove_dir(&self.0)) {
+            LEFT.lock().unwrap_or_else(|p| p.into_inner()).push(Left::Folder(self.0.clone()));
+        }
     }
 }
 
@@ -733,6 +763,8 @@ impl Listing {
     /// copied opens as its File card, saying why.
     fn open_inside(&mut self, at: Place) {
         let Place { path, name, .. } = &at;
+        // A video opened before this one has let go of its copy by now.
+        delete_leftovers();
         self.copies += 1;
         let result = self.temp_dir().and_then(|dir| {
             // Each copy in a folder of its own, under (a safe form of) its own name, so a File

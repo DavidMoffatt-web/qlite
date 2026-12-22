@@ -75,7 +75,12 @@ fn an_archive_listing_deletes_only_the_copies_it_made() {
     assert_eq!(text.matches(".create_new(true).open(&file)").count(), 1, "a file opened from the listing");
     assert_eq!(text.matches(".create_new(true).open(&p)").count(), 1, "a file unpacked for Copy to");
     assert_eq!(text.matches("remove_file(").count(), 3, "the copy on Back, a copy that failed partway, and Made::clean");
-    assert!(text.contains("impl Drop for TempCopy {\n    fn drop(&mut self) {\n        if std::fs::remove_file(&self.0).is_ok() {"), "Back deletes the file it opened");
+    assert!(text.contains("impl Drop for TempCopy {\n    fn drop(&mut self) {\n        if !delete_copy(&self.0) {"), "Back deletes the file it opened");
+    assert_eq!(text.matches("delete_copy(").count(), 3, "its definition, TempCopy's drop, and the second try");
+    // What is tried again was a TempCopy's or an OwnFolder's own path, and nothing else.
+    assert_eq!(text.matches(".push(Left::").count(), 2);
+    assert_eq!(text.matches(".push(Left::Copy(self.0.clone()))").count(), 1, "from TempCopy's drop");
+    assert_eq!(text.matches(".push(Left::Folder(self.0.clone()))").count(), 1, "from OwnFolder's drop");
     assert_eq!(text.matches("TempCopy(").count(), 2, "TempCopy's own definition, and the file open_inside just made");
     assert!(text.contains("Ok(file) => (self.open_copy(&file, at.all), Some(TempCopy(file))),"));
     assert!(text.contains("Ok(()) => Ok(file),\n                Err(e) => {\n                    let _ = std::fs::remove_file(&file);"), "a failed copy deletes only itself");
@@ -87,7 +92,7 @@ fn an_archive_listing_deletes_only_the_copies_it_made() {
     assert_eq!(text.matches(".dirs.push(").count(), 1, "one place records a made folder");
     assert!(text.contains("Ok(()) => job.made.lock().unwrap_or_else(|p| p.into_inner()).dirs.push(dir.clone()),"), "right after create_dir made it");
     // Folders are removed only when empty (remove_dir, never remove_dir_all).
-    assert_eq!(text.matches("remove_dir(").count(), 5, "the copy's folder twice, the preview's folder twice, Made's folders once");
+    assert_eq!(text.matches("remove_dir(").count(), 6, "the copy's folder twice, the preview's folder three times, Made's folders once");
 }
 
 /// The files that may rename over, or write into, a path that might already exist, and what

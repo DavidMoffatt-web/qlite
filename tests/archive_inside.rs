@@ -100,6 +100,39 @@ fn the_copy_is_deleted_when_the_preview_closes() {
     assert_eq!(copies("left-open.txt"), 0);
 }
 
+/// Where this process's copy of `name` is.
+fn copy_of(name: &str) -> std::path::PathBuf {
+    let prefix = format!("qlite-archive-{}-", std::process::id());
+    let own = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|d| d.file_name().to_string_lossy().starts_with(&prefix));
+    let mut copies = own.flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten()).map(|sub| sub.path().join(name));
+    copies.find(|p| p.exists()).unwrap_or_else(|| panic!("no copy of {name}"))
+}
+
+/// Windows can't delete a copy that is still in use, as a video's is while its player closes.
+/// A folder in the copy's place, which can't be deleted as a file either, stands in for it.
+#[test]
+fn a_copy_in_use_as_the_preview_closes_is_deleted_by_a_later_try() {
+    let dir = TempDir::new("inside-in-use");
+    let p = dir.join("bundle.zip");
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+    z.start_file("in-use.txt", zip::write::SimpleFileOptions::default()).unwrap();
+    z.write_all(b"playing\n").unwrap();
+    z.finish().unwrap();
+    let mut doc = open(&p);
+    click(&mut doc, "in-use.txt");
+    let copy = copy_of("in-use.txt");
+    std::fs::remove_file(&copy).unwrap();
+    std::fs::create_dir(&copy).unwrap();
+    drop(doc);
+    documents::listing::delete_leftovers();
+    assert!(copy.exists(), "still in use");
+    std::fs::remove_dir(&copy).unwrap();
+    std::fs::write(&copy, b"playing\n").unwrap();
+    documents::listing::delete_leftovers();
+    let own = copy.parent().unwrap().parent().unwrap();
+    assert!(!own.exists(), "the copy, its folder and the preview's folder are gone");
+}
+
 #[test]
 fn an_encrypted_zip_entry_opens_as_a_card_saying_so() {
     let dir = TempDir::new("inside-locked");

@@ -296,8 +296,27 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     // the Preview for still open: the next Space "closed" it and nothing appeared. The debug
     // log is written unbuffered, and window placement was sent to the Helper on WM_DESTROY.
     drop(STATE.with(|s| s.borrow_mut().take()));
+    delete_leftovers();
     end_now();
 }
+
+/// Deletes the copy of a file opened inside an archive that was still in use as it closed: a
+/// video's player lets go of it in the background. Gives up after [`LEFTOVER_LIMIT`]. Costs
+/// nothing when there is none.
+fn delete_leftovers() {
+    use qlite::documents::listing;
+    if listing::delete_leftovers() {
+        return;
+    }
+    super::media::wait_closed();
+    let since = Instant::now();
+    while !listing::delete_leftovers() && since.elapsed() < LEFTOVER_LIMIT {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// How long the exit goes on trying to delete a copy still in use. The window is gone by then.
+const LEFTOVER_LIMIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// How long a media Viewer may take to stop its player once its window has closed.
 const MEDIA_EXIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
