@@ -50,12 +50,10 @@ enum Call {
     Adopt,
     Save(qlite::settings::Change),
     Keys(qlite::settings::HookKeys),
-    PreviewKey(qlite::hotkey::Hotkey),
     Debug(bool),
     Theme(qlite::documents::theme::Choice),
-    /// A Fill/Fit choice sent to the open Previews.
-    PushView(&'static str, qlite::documents::ViewMode),
-    PushPageWheel(&'static str, bool),
+    /// The settings sent to the open Previews.
+    Push(Box<qlite::settings::Settings>),
 }
 
 /// One recorded wait: how far off its deadline was, and whether it listened for ready.
@@ -191,12 +189,6 @@ impl Tray for Fake {
     fn save_setting(&mut self, change: &qlite::settings::Change) {
         self.calls.push(Call::Save(change.clone()));
     }
-    fn push_view(&mut self, key: &'static str, mode: qlite::documents::ViewMode) {
-        self.calls.push(Call::PushView(key, mode));
-    }
-    fn push_page_wheel(&mut self, key: &'static str, on: bool) {
-        self.calls.push(Call::PushPageWheel(key, on));
-    }
     fn exit(&mut self) {}
 }
 
@@ -204,14 +196,14 @@ impl Apply for Fake {
     fn apply_keys(&mut self, keys: &qlite::settings::HookKeys) {
         self.calls.push(Call::Keys(*keys));
     }
-    fn send_preview_key(&mut self, key: qlite::hotkey::Hotkey) {
-        self.calls.push(Call::PreviewKey(key));
-    }
     fn set_debug(&mut self, on: bool) {
         self.calls.push(Call::Debug(on));
     }
     fn show_theme(&mut self, choice: qlite::documents::theme::Choice) {
         self.calls.push(Call::Theme(choice));
+    }
+    fn push_settings(&mut self, settings: &qlite::settings::Settings) {
+        self.calls.push(Call::Push(Box::new(settings.clone())));
     }
 }
 
@@ -531,35 +523,21 @@ fn a_viewers_settings_changes_reach_the_file_in_order() {
     let view = Change::View("tiff", ViewMode::Fit);
     let place = Change::Window(WindowRect { x: 5, y: 6, width: 700, height: 500 });
     let f = run(Viewer::Open, vec![Step::Wake(Wake::Event(Event::SaveSetting(view.clone()))), Step::Wake(Wake::Event(Event::SaveSetting(place.clone())))]);
-    assert_eq!(f.calls, vec![Call::Save(view), Call::PushView("tiff", ViewMode::Fit), Call::Save(place)]);
+    let mut now = qlite::settings::Settings::default();
+    now.set_view_mode("tiff", ViewMode::Fit);
+    assert_eq!(f.calls, vec![Call::Save(view), Call::Push(Box::new(now)), Call::Save(place)]);
 }
 
 #[test]
-fn a_fill_fit_change_in_the_settings_file_reaches_the_open_previews_once() {
-    use qlite::documents::ViewMode;
+fn a_changed_settings_file_reaches_the_open_previews_once() {
     use qlite::settings::Settings;
     let loaded = |text: &str| Step::Wake(Wake::Event(Event::SettingsLoaded(Settings::parse(text))));
-    let f = run(
-        Viewer::Open,
-        vec![
-            loaded(""),
-            // The settings window saved: only what changed is sent.
-            loaded("[view]\npdf = \"fit\"\n"),
-            loaded("[view]\npdf = \"fit\"\n"),
-            // Back to the default.
-            loaded(""),
-        ],
-    );
-    assert_eq!(f.calls, vec![Call::PushView("pdf", ViewMode::Fit), Call::PushView("pdf", ViewMode::Fill)]);
-}
-
-#[test]
-fn a_page_wheel_switch_in_the_settings_file_reaches_the_open_previews_once() {
-    use qlite::settings::Settings;
-    let loaded = |text: &str| Step::Wake(Wake::Event(Event::SettingsLoaded(Settings::parse(text))));
-    let on = "[wheel_turns_pages]\npptx = true\n";
-    let f = run(Viewer::Open, vec![loaded(""), loaded(on), loaded(on), loaded("")]);
-    assert_eq!(f.calls, vec![Call::PushPageWheel("pptx", true), Call::PushPageWheel("pptx", false)]);
+    for text in ["[view]\npdf = \"fit\"\n", "[wheel_turns_pages]\npptx = true\n", "[sheet]\nmax_rows = 9\n"] {
+        // Saved, saved again unchanged, then back to the default.
+        let f = run(Viewer::Open, vec![loaded(""), loaded(text), loaded(text), loaded("")]);
+        let sent = |text: &str| Call::Push(Box::new(Settings::parse(text).settings));
+        assert_eq!(f.calls, vec![sent(text), sent("")], "{text}");
+    }
 }
 
 #[test]
@@ -572,8 +550,8 @@ fn a_settings_reload_reaches_only_the_ports_for_what_changed() {
     let keys = loaded.settings.keys();
     rt.handle(Event::SettingsLoaded(loaded.clone()));
     rt.handle(Event::SettingsLoaded(loaded));
-    let key = qlite::hotkey::Hotkey::parse("ctrl+space").unwrap();
-    assert_eq!(rt.ports().calls, vec![Call::Keys(keys), Call::PreviewKey(key), Call::Theme(Choice::Dark)]);
+    let sent = Box::new(Settings::parse(text).settings);
+    assert_eq!(rt.ports().calls, vec![Call::Keys(keys), Call::Theme(Choice::Dark), Call::Push(sent)]);
 }
 
 fn request(how: qlite::handover::How, name: &str) -> Step {

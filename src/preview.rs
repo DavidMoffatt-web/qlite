@@ -213,6 +213,13 @@ impl Preview {
         self.vp.mode = mode;
     }
 
+    /// [`set_mode`](Self::set_mode) for the file on show, opened again: a new mode keeps the
+    /// page at the top of the window in view, as the toggle does.
+    pub fn follow_mode(&mut self, mode: ViewMode) {
+        // Nothing to save: the settings already say so.
+        let _ = self.set_view(mode);
+    }
+
     /// Whether a wheel notch turns a whole page, from the settings, for the document just
     /// opened or swapped in. Documents without pages scroll as before either way.
     pub fn set_page_wheel(&mut self, on: bool) {

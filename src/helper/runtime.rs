@@ -14,9 +14,8 @@ use std::{
 };
 
 use super::{Action, Event, Helper, PinCheck, Selection};
-use crate::documents::{theme::Choice, ViewMode};
-use crate::hotkey::Hotkey;
-use crate::settings::{Change, HookKeys};
+use crate::documents::theme::Choice;
+use crate::settings::{Change, HookKeys, Settings};
 use crate::handover::ViewerExit;
 
 /// How long a file waits for a starting Viewer's ready signal before the Helper gives up on
@@ -101,14 +100,10 @@ pub trait Tray {
     /// Writes the startup entry with this command, or removes it.
     fn set_startup(&mut self, command: Option<&str>);
     fn open_settings(&mut self);
-    /// Saves the theme choice, marks it in the tray menu and tells the open Previews.
+    /// Saves the theme choice and marks it in the tray menu.
     fn set_theme(&mut self, choice: Choice);
     /// Makes `change` in the settings file.
     fn save_setting(&mut self, change: &Change);
-    /// Tells every open Preview the Fill/Fit choice for `key` is now `mode`.
-    fn push_view(&mut self, key: &'static str, mode: ViewMode);
-    /// Tells every open Preview that page-at-a-time wheel is on or off for `key`.
-    fn push_page_wheel(&mut self, key: &'static str, on: bool);
     /// Removes the icon and stops the Helper.
     fn exit(&mut self);
 }
@@ -118,12 +113,12 @@ pub trait Tray {
 pub trait Apply {
     /// The keyboard hook and the shell side go by these from now on.
     fn apply_keys(&mut self, keys: &HookKeys);
-    /// Tells every open Preview, pinned ones too, the new preview key.
-    fn send_preview_key(&mut self, key: Hotkey);
     /// Debug mode as the settings file asks (a `--debug` flag keeps it on regardless).
     fn set_debug(&mut self, on: bool);
-    /// Marks the theme choice in the tray menu and tells the open Previews, saving nothing.
+    /// Marks the theme choice in the tray menu, saving nothing.
     fn show_theme(&mut self, choice: Choice);
+    /// Sends every open Preview, pinned ones too, these settings.
+    fn push_settings(&mut self, settings: &Settings);
 }
 
 /// What the runtime reports to the debug log. Built only while [`Log::debug_on`] says so.
@@ -266,11 +261,9 @@ impl<P: Ports> Runtime<P> {
             Action::SetTheme(choice) => self.ports.set_theme(choice),
             Action::SaveSetting(change) => self.ports.save_setting(&change),
             Action::ApplyKeys(keys) => self.ports.apply_keys(&keys),
-            Action::SendPreviewKey(key) => self.ports.send_preview_key(key),
             Action::SetDebug(on) => self.ports.set_debug(on),
             Action::ShowTheme(choice) => self.ports.show_theme(choice),
-            Action::PushView(key, mode) => self.ports.push_view(key, mode),
-            Action::PushPageWheel(key, on) => self.ports.push_page_wheel(key, on),
+            Action::PushSettings => self.ports.push_settings(self.helper.settings()),
             Action::Exit => self.ports.exit(),
             Action::RaisePinned(path) => return Some(Event::PinnedChecked(self.ports.raise_pinned(&path))),
             Action::Forget => self.ports.forget(),

@@ -3,9 +3,10 @@
 //! The Viewer turns window messages into calls here and does the Windows side itself (the
 //! Viewer mutex, telling the Helper, watching the file, timers, raising the window). This
 //! module owns the rules: what a swap, a reload, a pin and an unpin do to the document, and
-//! what a pinned window ignores. It also owns who holds the window's frame ([`Frame`]): the
-//! Preview itself, another program's `--host` frame, or a bench run, and what a file handed
-//! over does to it ([`ShownFile::arrive`]).
+//! what a pinned window ignores. It also holds the settings the Preview goes by, and when a
+//! change to each takes effect ([`ShownFile::apply_settings`]), and owns who holds the
+//! window's frame ([`Frame`]): the Preview itself, another program's `--host` frame, or a
+//! bench run, and what a file handed over does to it ([`ShownFile::arrive`]).
 //!
 //! Every open goes through [`ShownFile::open_doc`], so the copy-vs-map choice comes from one
 //! place: a pinned window reads files of up to [`documents::COPY_LIMIT`] into memory, so the
@@ -14,7 +15,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    documents::{self, file_card, Document, OpenContext},
+    documents::{self, file_card, shield::Protection, Document, OpenContext, ViewMode},
     handover::{self, How, Unpin},
     host_frame::HostSpec,
     preview::Preview,
@@ -72,6 +73,13 @@ pub struct ShownFile {
     path: PathBuf,
     title: String,
     ctx: OpenContext,
+    /// The settings this Preview goes by, kept current by the Helper.
+    settings: Settings,
+    /// They changed since the file on show was opened: a reload takes the new view settings.
+    settings_changed: bool,
+    /// How this Viewer is protected, for the shield when the settings ask for it. None: no
+    /// shield either way (a bench run, a refusal).
+    protection: Option<Protection>,
     pinned: bool,
     /// Files shown in this Preview so far.
     previews: u32,
@@ -99,6 +107,7 @@ impl ShownFile {
     pub fn take_volume(&mut self) -> Option<u8> {
         let volume = self.preview.take_volume()?;
         self.ctx.volume = volume;
+        self.settings.volume = volume;
         Some(volume)
     }
 
@@ -133,6 +142,9 @@ impl ShownFile {
             path: path.to_path_buf(),
             title: title_of(path),
             ctx,
+            settings: Settings::default(),
+            settings_changed: false,
+            protection: None,
             pinned: false,
             previews: 1,
             refused: None,
@@ -167,6 +179,73 @@ impl ShownFile {
             Frame::Hosted { spec, .. } => Some(spec),
             _ => None,
         }
+    }
+
+    /// The settings this Viewer started with (the [`OpenContext`] it opened its file with came
+    /// from them), and how it is protected.
+    pub fn with_settings(mut self, settings: Settings, protection: Option<Protection>) -> Self {
+        self.settings = settings;
+        self.protection = protection;
+        self.show_shield();
+        self.apply_view_settings();
+        self
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// The settings changed while this Preview was running. True when the window must repaint.
+    ///
+    /// At once: the theme and the preview key (the window's to apply), the shield, and whether
+    /// the wheel turns pages; none of them moves what is on screen. From the next open (another
+    /// file, one opened from the archive on show, or this one again by F5, a pinned window's
+    /// save or "Show all"): everything else.
+    /// Whether and how the Viewer is sandboxed is fixed when it starts.
+    pub fn apply_settings(&mut self, settings: Settings) -> bool {
+        let shield = self.settings.shield;
+        self.settings = Settings { window: self.settings.window, ..settings };
+        self.settings_changed = true;
+        // What isn't a setting stays as this Preview has it. Nothing reads these before the
+        // next open, which may be of a file inside the archive on show.
+        self.settings.refresh(&mut self.ctx);
+        self.preview.document_mut().settings_changed(&self.settings);
+        self.show_shield();
+        self.set_page_wheel();
+        self.settings.shield != shield
+    }
+
+    fn show_shield(&mut self) {
+        let protection = self.protection.clone().filter(|_| self.settings.shield);
+        self.preview.set_protection(protection);
+    }
+
+    fn set_page_wheel(&mut self) {
+        let on = self.preview.document().view_key().is_some_and(|key| self.settings.wheel_turns_pages(key));
+        self.preview.set_page_wheel(on);
+    }
+
+    /// The saved Fill/Fit, wheel and thumbnail choices, for the document in front: called when
+    /// a file is opened or swapped in, and when a click opened one from an archive.
+    pub fn apply_view_settings(&mut self) {
+        if let Some(key) = self.preview.document().view_key() {
+            self.preview.set_mode(self.settings.view_mode(key));
+        }
+        self.set_page_wheel();
+        self.preview.set_thumbnails(self.settings.thumbnails);
+    }
+
+    /// The user chose Fill or Fit in this Preview: the next file it opens goes by it.
+    pub fn note_view(&mut self, key: &'static str, mode: ViewMode) {
+        self.settings.set_view_mode(key, mode);
+    }
+
+    /// T: shows or hides the page thumbnails. The new choice, to save, when the document has
+    /// pages; `None` for other documents (nothing changes).
+    pub fn toggle_thumbnails(&mut self) -> Option<bool> {
+        let on = self.preview.toggle_thumbnails()?;
+        self.settings.thumbnails = on;
+        Some(on)
     }
 
     /// A hosted Preview keeps the host's theme; any other follows the user's.
@@ -238,15 +317,6 @@ impl ShownFile {
         }
     }
 
-    /// The saved Fill/Fit and wheel choices for the document in front. Called when a file is
-    /// opened or swapped in, and when a click opened one from an archive.
-    pub fn apply_view_settings(&mut self, settings: &Settings) {
-        if let Some(key) = self.preview.document().view_key() {
-            self.preview.set_mode(settings.view_mode(key));
-            self.preview.set_page_wheel(settings.wheel_turns_pages(key));
-        }
-    }
-
     /// The window's title bar text.
     pub fn window_title(&self) -> String {
         let pin = if self.pinned { "Pinned: " } else { "" };
@@ -271,6 +341,8 @@ impl ShownFile {
         self.ctx.show_all = false;
         let doc = Self::open_doc(path, &self.ctx);
         self.preview.swap(doc);
+        self.settings_changed = false;
+        self.apply_view_settings();
         self.previews += 1;
         self.title = title_of(path);
         self.path = path.to_path_buf();
@@ -312,6 +384,13 @@ impl ShownFile {
             documents::restore_tab(doc.as_mut(), &name, index);
         }
         self.preview.reload(doc);
+        if changed && std::mem::take(&mut self.settings_changed) {
+            if let Some(key) = self.preview.document().view_key() {
+                self.preview.follow_mode(self.settings.view_mode(key));
+            }
+            self.set_page_wheel();
+            self.preview.set_thumbnails(self.settings.thumbnails);
+        }
     }
 
     /// "Show all" on a preview that stopped at a cap: opens the file again, keeping the scroll

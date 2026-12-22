@@ -194,6 +194,173 @@ fn reload_stays_on_the_sheet_that_was_shown() {
     assert_eq!(shown.preview().document().active_tab(), 3, "same sheet name after a save");
 }
 
+mod settings {
+    //! Settings changed while a Preview runs: what takes effect at once, and what waits for the
+    //! next open.
+    use super::*;
+    use qlite::documents::{shield::Protection, theme::Choice, ViewMode};
+    use qlite::preview::{Hit, Press};
+    use qlite::settings::Settings;
+
+    fn parse(text: &str) -> Settings {
+        Settings::parse(text).settings
+    }
+
+    /// A Preview started with the settings in `text`, as the Viewer starts one.
+    fn started(path: &std::path::Path, text: &str) -> ShownFile {
+        let settings = parse(text);
+        let ctx = settings.open_context(None);
+        ShownFile::open(path, ctx, false).with_settings(settings, Some(Protection::Contained))
+    }
+
+    fn csv(dir: &TempDir, name: &str) -> std::path::PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, "a,b\n1,2\n").unwrap();
+        p
+    }
+
+    /// Eight empty slides.
+    fn slides(dir: &TempDir, name: &str) -> std::path::PathBuf {
+        let ns = r#"xmlns:office="o" xmlns:style="s" xmlns:fo="f" xmlns:draw="d" xmlns:svg="v" xmlns:presentation="p" xmlns:text="t""#;
+        let pages = (0..8).map(|n| format!(r#"<draw:page draw:name="{n}"/>"#)).collect::<String>();
+        let content = format!("<office:document-content {ns}><office:body><office:presentation>{pages}</office:presentation></office:body></office:document-content>");
+        let p = dir.join(name);
+        support::write_zip(&p, &[("mimetype", b"application/vnd.oasis.opendocument.presentation"), ("content.xml", content.as_bytes())]);
+        p
+    }
+
+    #[test]
+    fn the_next_file_opens_with_the_new_settings_and_this_one_stays() {
+        let dir = TempDir::new("shown-settings-swap");
+        let (a, b) = (csv(&dir, "a.csv"), csv(&dir, "b.csv"));
+        let mut shown = started(&a, "");
+        let kind = shown.preview().document().kind();
+        assert!(!shown.apply_settings(parse("[types]\ncsv = false\n")), "nothing on screen changes");
+        assert_eq!(shown.preview().document().kind(), kind);
+        assert!(shown.swap(&b));
+        assert_eq!(shown.preview().document().kind(), "file-card");
+        // And back on.
+        shown.apply_settings(parse(""));
+        assert!(shown.swap(&a));
+        assert_eq!(shown.preview().document().kind(), kind);
+    }
+
+    #[test]
+    fn opening_the_same_file_again_takes_the_new_settings() {
+        let dir = TempDir::new("shown-settings-reload");
+        let a = csv(&dir, "a.csv");
+        let off = "[types]\ncsv = false\n";
+        let mut shown = started(&a, "");
+        shown.apply_settings(parse(off));
+        shown.reload();
+        assert_eq!(shown.preview().document().kind(), "file-card", "F5");
+        let mut shown = started(&a, "");
+        assert!(matches!(shown.pin(0), Pin::Pinned { .. }));
+        shown.apply_settings(parse(off));
+        shown.reload();
+        assert_eq!(shown.preview().document().kind(), "file-card", "a pinned window's file was saved");
+        assert!(shown.pinned());
+    }
+
+    #[test]
+    fn a_pinned_window_still_copies_files_after_a_settings_change() {
+        let dir = TempDir::new("shown-settings-pinned");
+        let a = dir.join("a.txt");
+        std::fs::write(&a, lines(5)).unwrap();
+        let mut shown = started(&a, "");
+        shown.pin(0);
+        shown.apply_settings(parse("[sheet]\nmax_rows = 5\n"));
+        shown.reload();
+        // Not mapped: an editor can cut it short in place, and unpinning finds a copy.
+        shown.unpin(false);
+        assert_eq!(shown.pin(0), Pin::Pinned { reloaded: false });
+    }
+
+    #[test]
+    fn the_shield_shows_and_goes_at_once() {
+        let dir = TempDir::new("shown-settings-shield");
+        let a = csv(&dir, "a.csv");
+        let on = "[security]\nshield = true\n";
+        let mut shown = started(&a, "");
+        let shield_seen = |s: &mut ShownFile| {
+            s.preview_mut().paint(400, 300, &FixedMeasure);
+            (0..400).any(|x| s.preview().button_at(x, 12) == Some(Hit::Shield))
+        };
+        assert!(!shield_seen(&mut shown));
+        assert!(shown.apply_settings(parse(on)), "repaints");
+        assert!(shield_seen(&mut shown));
+        assert!(!shown.apply_settings(parse(on)), "already there");
+        assert!(shown.apply_settings(parse("")));
+        assert!(!shield_seen(&mut shown));
+        // A bench run or a refusal has no shield to show.
+        let mut bare = ShownFile::open(&a, OpenContext::default(), false).with_settings(Settings::default(), None);
+        bare.apply_settings(parse(on));
+        assert!(!shield_seen(&mut bare));
+    }
+
+    #[test]
+    fn the_window_keeps_its_own_place_and_knows_the_new_theme() {
+        let dir = TempDir::new("shown-settings-window");
+        let a = csv(&dir, "a.csv");
+        let mut shown = started(&a, "[window]\nx = 1\ny = 2\nwidth = 300\nheight = 400\n");
+        let place = shown.settings().window;
+        assert!(place.is_some());
+        shown.apply_settings(parse("[view]\ntheme = \"dark\"\n"));
+        assert_eq!((shown.settings().window, shown.settings().theme), (place, Choice::Dark));
+    }
+
+    #[test]
+    fn fill_or_fit_and_thumbnails_wait_for_the_next_open() {
+        let dir = TempDir::new("shown-settings-view");
+        let (a, b) = (slides(&dir, "a.odp"), slides(&dir, "b.odp"));
+        for f5 in [true, false] {
+            let mut shown = started(&a, "[view]\npptx = \"fit\"\n");
+            assert_eq!(shown.preview().document().view_key(), Some("pptx"));
+            shown.apply_settings(parse("[view]\npptx = \"fill\"\nthumbnails = false\n"));
+            assert_eq!(shown.preview().viewport().mode, ViewMode::Fit, "the slides on show stay");
+            if f5 {
+                shown.reload();
+            } else {
+                assert!(shown.swap(&b));
+            }
+            assert_eq!(shown.preview().viewport().mode, ViewMode::Fill);
+            assert_eq!(shown.toggle_thumbnails(), Some(true), "they were off");
+        }
+    }
+
+    #[test]
+    fn a_reload_that_changes_fill_or_fit_stays_on_the_same_page() {
+        let dir = TempDir::new("shown-settings-page");
+        let mut shown = started(&slides(&dir, "a.odp"), "[view]\npptx = \"fit\"\n");
+        for _ in 0..3 {
+            shown.preview_mut().paint(900, 400, &FixedMeasure);
+            shown.preview_mut().navigate(Nav::PageDown);
+        }
+        shown.preview_mut().paint(900, 400, &FixedMeasure);
+        let page = |s: &ShownFile| s.preview().document().page_at(&s.preview().viewport());
+        let at = page(&shown);
+        assert!(at.is_some_and(|p| p > 0), "{at:?}");
+        shown.apply_settings(parse("[view]\npptx = \"fill\"\n"));
+        shown.reload();
+        assert_eq!(shown.preview().viewport().mode, ViewMode::Fill);
+        shown.preview_mut().paint(900, 400, &FixedMeasure);
+        assert_eq!(page(&shown), at);
+    }
+
+    #[test]
+    fn a_choice_made_in_this_window_holds_for_its_next_file() {
+        let dir = TempDir::new("shown-settings-own");
+        let (a, b) = (slides(&dir, "a.odp"), slides(&dir, "b.odp"));
+        let mut shown = started(&a, "");
+        let Press::SaveView(key, mode) = shown.preview_mut().toggle_view() else { panic!("a choice to save") };
+        shown.note_view(key, mode);
+        assert_eq!(shown.toggle_thumbnails(), Some(false));
+        shown.swap(&b);
+        assert_eq!((key, shown.preview().viewport().mode), ("pptx", mode));
+        assert!(!shown.settings().thumbnails);
+    }
+}
+
 /// A Preview of `name` in a new folder, and the paths of it and another file there.
 fn two_files(name: &str) -> (TempDir, ShownFile, PathBuf, PathBuf) {
     let dir = TempDir::new(name);

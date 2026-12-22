@@ -330,6 +330,14 @@ pub trait Document {
         self.front_mut().and_then(|d| d.take_volume())
     }
 
+    /// The settings changed while this is on show. Only for a document that opens further files
+    /// itself (an archive): the next one opens with them, what is on show stays.
+    fn settings_changed(&mut self, settings: &crate::settings::Settings) {
+        if let Some(d) = self.front_mut() {
+            d.settings_changed(settings);
+        }
+    }
+
     /// While something changes with no input (an audio file's clock while it plays): the
     /// window paints again after this many milliseconds.
     fn repaint_after(&self) -> Option<u32> {

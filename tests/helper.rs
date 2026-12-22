@@ -612,8 +612,29 @@ fn a_viewers_settings_change_is_saved_in_the_order_asked_and_fill_fit_reaches_th
     let mut h = Helper::new();
     let view = Change::View("pdf", ViewMode::Fit);
     let place = Change::Window(WindowRect { x: 1, y: 2, width: 300, height: 400 });
-    assert_eq!(h.handle(Event::SaveSetting(view.clone())), vec![Action::SaveSetting(view), Action::PushView("pdf", ViewMode::Fit)]);
+    assert_eq!(h.handle(Event::SaveSetting(view.clone())), vec![Action::SaveSetting(view), Action::PushSettings]);
+    assert_eq!(h.settings().view_mode("pdf"), ViewMode::Fit);
+    // T and the volume reach the other Previews too.
+    for change in [Change::Thumbnails(false), Change::Volume(30)] {
+        assert_eq!(h.handle(Event::SaveSetting(change.clone())), vec![Action::SaveSetting(change), Action::PushSettings]);
+    }
+    assert_eq!((h.settings().thumbnails, h.settings().volume), (false, 30));
     assert_eq!(h.handle(Event::SaveSetting(place.clone())), vec![Action::SaveSetting(place)]);
+}
+
+#[test]
+fn a_choice_the_administrator_made_is_not_changed_for_the_other_previews() {
+    use qlite::documents::theme::Choice;
+    use qlite::helper::TrayCommand;
+    use qlite::settings::{Change, Settings};
+    let mut h = Helper::new();
+    let mut loaded = Settings::parse("[view]\ntheme = \"dark\"\n");
+    loaded.locked = vec![("view", "theme"), ("view", "thumbnails")];
+    h.handle(Event::SettingsLoaded(loaded));
+    assert_eq!(h.handle(Event::SaveSetting(Change::Thumbnails(false))), vec![Action::SaveSetting(Change::Thumbnails(false))]);
+    assert_eq!(h.handle(Event::Tray(TrayCommand::Theme(Choice::Light))), vec![Action::SetTheme(Choice::Light)]);
+    // What a later push carries is still the administrator's.
+    assert_eq!((h.settings().theme, h.settings().thumbnails), (Choice::Dark, true));
 }
 
 mod reload {
@@ -621,15 +642,10 @@ mod reload {
 
     use qlite::documents::theme::Choice;
     use qlite::helper::{Action, Event, Helper, TrayCommand};
-    use qlite::hotkey::Hotkey;
     use qlite::settings::Settings;
 
     fn load(h: &mut Helper, text: &str) -> Vec<Action> {
         h.handle(Event::SettingsLoaded(Settings::parse(text)))
-    }
-
-    fn key(name: &str) -> Hotkey {
-        Hotkey::parse(name).unwrap()
     }
 
     #[test]
@@ -645,10 +661,10 @@ mod reload {
         let mut h = Helper::new();
         let actions = load(&mut h, "[keys]\npreview = \"ctrl+space\"\n");
         let keys = Settings::parse("[keys]\npreview = \"ctrl+space\"\n").settings.keys();
-        assert_eq!(actions, vec![Action::ApplyKeys(keys), Action::SendPreviewKey(key("ctrl+space"))]);
+        assert_eq!(actions, vec![Action::ApplyKeys(keys), Action::PushSettings]);
         // Back to Space: both again.
         let actions = load(&mut h, "");
-        assert_eq!(actions, vec![Action::ApplyKeys(Settings::default().keys()), Action::SendPreviewKey(Hotkey::default())]);
+        assert_eq!(actions, vec![Action::ApplyKeys(Settings::default().keys()), Action::PushSettings]);
     }
 
     #[test]
@@ -661,14 +677,14 @@ mod reload {
     #[test]
     fn a_new_theme_is_shown_once_without_saving_it_again() {
         let mut h = Helper::new();
-        assert_eq!(load(&mut h, "[view]\ntheme = \"dark\"\n"), vec![Action::ShowTheme(Choice::Dark)]);
+        assert_eq!(load(&mut h, "[view]\ntheme = \"dark\"\n"), vec![Action::ShowTheme(Choice::Dark), Action::PushSettings]);
         assert_eq!(load(&mut h, "[view]\ntheme = \"dark\"\n"), vec![]);
     }
 
     #[test]
     fn a_theme_picked_in_the_tray_is_not_shown_twice_when_the_file_is_read_again() {
         let mut h = Helper::new();
-        assert_eq!(h.handle(Event::Tray(TrayCommand::Theme(Choice::Light))), vec![Action::SetTheme(Choice::Light)]);
+        assert_eq!(h.handle(Event::Tray(TrayCommand::Theme(Choice::Light))), vec![Action::SetTheme(Choice::Light), Action::PushSettings]);
         assert_eq!(load(&mut h, "[view]\ntheme = \"light\"\n"), vec![]);
     }
 
@@ -680,11 +696,25 @@ mod reload {
     }
 
     #[test]
-    fn what_each_preview_reads_when_it_opens_needs_nothing() {
-        let mut h = Helper::new();
-        let text = "[sheet]\nmax_rows = 100\n[media]\nautoplay = false\n[security]\nsandbox = false\n\
-                    [types]\nsheet = false\n[window]\nx = 10\ny = 10\nwidth = 800\nheight = 600\n";
-        assert_eq!(load(&mut h, text), vec![]);
+    fn every_setting_a_preview_goes_by_is_sent() {
+        for text in [
+            "[types]\nsheet = false\n",
+            "[sheet]\nmax_rows = 100\n",
+            "[media]\nautoplay = false\n",
+            "[program]\nhash = true\n",
+            "[view]\nthumbnails = false\n",
+            "[security]\nshield = true\n",
+            "[security]\ntrusted_servers = [\"fs01\"]\n",
+        ] {
+            assert_eq!(load(&mut Helper::new(), text), vec![Action::PushSettings], "{text}");
+        }
+    }
+
+    #[test]
+    fn what_no_running_preview_goes_by_is_not_sent() {
+        let text = "[security]\nsandbox = false\ncontainer = false\n[updates]\ncheck = false\n\
+                    [window]\nx = 10\ny = 10\nwidth = 800\nheight = 600\n";
+        assert_eq!(load(&mut Helper::new(), text), vec![]);
     }
 
     #[test]
@@ -695,7 +725,7 @@ mod reload {
         let keys = Settings::parse(text).settings.keys();
         assert_eq!(
             actions,
-            vec![Action::ApplyKeys(keys), Action::SendPreviewKey(key("f2")), Action::SetDebug(true), Action::ShowTheme(Choice::Dark)]
+            vec![Action::ApplyKeys(keys), Action::SetDebug(true), Action::ShowTheme(Choice::Dark), Action::PushSettings]
         );
     }
 }

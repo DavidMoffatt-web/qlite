@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::documents::ViewMode;
-use crate::settings::{Change, WindowRect, PAGE_WHEELS, VIEWS};
+use crate::settings::{apply_edits, edits, Change, Settings, WindowRect, VIEWS};
 
 /// Named objects under `Local\` live in the session's own namespace, so each user on a
 /// Shared host gets their own Viewer and never blocks anyone else's.
@@ -139,17 +139,11 @@ pub const RETIRED: usize = 0x716c_7274; // "qlrt"
 /// it exits. A hand-over into it skips the process start (about 12 ms).
 pub const LINGER_MS: u32 = 5000;
 pub const RAISE_IF_SHOWING: usize = 0x716c_7266; // "qlrf"
-/// Helper -> every Preview: the theme choice changed; the data is its settings name.
-pub const THEME: usize = 0x716c_7468; // "qlth"
-/// Helper -> every Preview: the preview key changed; the data is its settings name
-/// ([`crate::hotkey::Hotkey::name`]).
-pub const PREVIEW_KEY_CHANGED: usize = 0x716c_706b; // "qlpk"
-
-/// Helper -> every Preview: a Fill/Fit choice changed (F in another Preview, or the settings
-/// window), or a `[wheel_turns_pages]` switch did (the settings window); the data is a
-/// [`push_message`]. A Preview keeps the settings it read at start and takes this instead of
-/// reading the file again on each hand-over.
-pub const VIEW: usize = 0x716c_7677; // "qlvw"
+/// Helper -> every Preview: the settings changed (the settings window, the tray's theme, or F,
+/// T or the volume in another Preview); the data is a [`settings_message`] with all of them.
+/// A Preview takes this instead of reading the file again, which one in the AppContainer
+/// couldn't. When each setting takes effect is [`crate::shown::ShownFile::apply_settings`]'s.
+pub const SETTINGS: usize = 0x716c_7374; // "qlst"
 
 /// Viewer -> Helper: make a [`Change`] in the settings file ([`save_message`]). The Helper
 /// writes qlite's own changes: a sandboxed Viewer can't write the file. The settings window
@@ -573,36 +567,20 @@ pub fn parse_save(data: &str) -> Option<Change> {
     }
 }
 
-/// A view setting the Helper tells open Previews about ([`VIEW`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pushed {
-    /// The Fill/Fit choice for a key from [`VIEWS`].
-    View(&'static str, ViewMode),
-    /// Whether the wheel turns whole pages for a key from [`PAGE_WHEELS`].
-    PageWheel(&'static str, bool),
+/// First line of a [`SETTINGS`] message, so data that isn't one never reads as "all defaults".
+const SETTINGS_HEAD: &str = "# qlite settings\n";
+
+/// The data of a [`SETTINGS`] message: what a Preview goes by ([`Settings::for_previews`]), as
+/// the settings file would hold it, with only the values that aren't the default.
+pub fn settings_message(settings: &Settings) -> String {
+    apply_edits(SETTINGS_HEAD, &edits(&Settings::default(), &settings.for_previews()))
 }
 
-/// The data of a [`VIEW`] message.
-pub fn push_message(pushed: Pushed) -> String {
-    match pushed {
-        Pushed::View(key, mode) => format!("view:{key}={}", mode.name()),
-        Pushed::PageWheel(key, on) => format!("wheel:{key}={on}"),
-    }
-}
-
-/// What a [`VIEW`] message says: a known Fill/Fit choice or page-wheel switch, else `None`.
-/// Only a Preview takes these: a page-wheel switch is never a [`SAVE_SETTING`] a Viewer may ask
-/// for (see [`parse_save`]).
-pub fn parse_push(data: &str) -> Option<Pushed> {
-    match data.split_once(':')? {
-        ("view", view) => parse_view(view).map(|(key, mode)| Pushed::View(key, mode)),
-        ("wheel", wheel) => {
-            let (key, on) = wheel.split_once('=')?;
-            let &key = PAGE_WHEELS.iter().find(|k| **k == key)?;
-            Some(Pushed::PageWheel(key, crate::settings::parse_bool(on)?))
-        }
-        _ => None,
-    }
+/// The settings in a [`SETTINGS`] message, read as the settings file is; `None` for anything
+/// else. Only a Preview takes these: a Viewer asks for a change with [`SAVE_SETTING`], which
+/// allows far less (see [`parse_save`]).
+pub fn parse_settings(data: &str) -> Option<Settings> {
+    data.starts_with(SETTINGS_HEAD).then(|| Settings::parse(data).settings.for_previews())
 }
 
 /// Farthest from the origin, and largest, a saved placement may be: far beyond any desktop.

@@ -30,7 +30,7 @@ use qlite::handover::{How, PREVIEW_REQUEST, REQUEST_WINDOW_CLASS};
 use qlite::preview_request::{Asker, PreviewRequest};
 use super::container::Delivered;
 use qlite::launch::{self, Kind, Launch, Plan, Reason, Security};
-use qlite::handover::{ViewerExit, HELPER_WINDOW_CLASS, PREVIEW_KEY_CHANGED, RAISE_IF_SHOWING, THEME, VIEW, VIEWER_MUTEX};
+use qlite::handover::{ViewerExit, HELPER_WINDOW_CLASS, RAISE_IF_SHOWING, VIEWER_MUTEX};
 use qlite::helper::intake::{self, Request};
 use qlite::helper::runtime::{Apply, Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
 use qlite::file_managers::{spec, FileManager, Read};
@@ -86,7 +86,7 @@ fn apply_hook_settings(k: &qlite::settings::HookKeys) {
 
 /// The settings window saved: read the file again, off the hook thread (a slow profile
 /// folder must never hold up a key press). The worker then applies what changed (see
-/// `qlite::helper`'s `SettingsLoaded`); each Preview reads the rest when it opens.
+/// `qlite::helper`'s `SettingsLoaded`) and tells the open Previews.
 fn reload_settings() {
     std::thread::spawn(|| {
         let loaded = super::load_settings();
@@ -1000,12 +1000,6 @@ impl Tray for Win32 {
             let _ = super::settings_save::locked(|| qlite::settings::save_edits(&path, &edits));
         }
     }
-    fn push_view(&mut self, key: &'static str, mode: qlite::documents::ViewMode) {
-        push(qlite::handover::Pushed::View(key, mode));
-    }
-    fn push_page_wheel(&mut self, key: &'static str, on: bool) {
-        push(qlite::handover::Pushed::PageWheel(key, on));
-    }
     fn set_theme(&mut self, choice: Choice) {
         // The administrator's theme stays.
         if super::locked_keys().contains(&("view", "theme")) {
@@ -1019,31 +1013,11 @@ impl Tray for Win32 {
     }
 }
 
-/// Tells every open Preview about a changed view setting.
-fn push(pushed: qlite::handover::Pushed) {
-    let data = qlite::handover::push_message(pushed);
-    let data = std::path::Path::new(&data);
-    for hwnd in open_previews() {
-        win_instance::send(hwnd, VIEW, Some(data));
-    }
-}
-
-/// Every open Preview: the live one and the pinned ones.
-fn open_previews() -> impl Iterator<Item = HWND> {
-    win_instance::viewer_window().into_iter().chain(win_instance::pinned_windows())
-}
-
 impl Apply for Win32 {
     fn apply_keys(&mut self, keys: &qlite::settings::HookKeys) {
         apply_hook_settings(keys);
         let key_name = keys.preview_key.name();
         debug::emit(|| DebugEvent::PreviewKey { name: &key_name });
-    }
-    fn send_preview_key(&mut self, key: Hotkey) {
-        let name = key.name();
-        for hwnd in open_previews() {
-            win_instance::send(hwnd, PREVIEW_KEY_CHANGED, Some(std::path::Path::new(&name)));
-        }
     }
     fn set_debug(&mut self, on: bool) {
         let cli = qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>());
@@ -1051,11 +1025,9 @@ impl Apply for Win32 {
     }
     fn show_theme(&mut self, choice: Choice) {
         tray::set_theme(choice);
-        // The live Preview and every pinned one redraw now.
-        let name = std::path::Path::new(choice.name());
-        for hwnd in open_previews() {
-            win_instance::send(hwnd, THEME, Some(name));
-        }
+    }
+    fn push_settings(&mut self, settings: &qlite::settings::Settings) {
+        super::settings_save::push(settings);
     }
 }
 

@@ -9,6 +9,11 @@ pub struct Probe;
 /// How many pages the [`Probe`] says it has.
 const PAGES: usize = 7;
 
+thread_local! {
+    /// The row cap in the settings the [`Probe`] was last told of (0 for none).
+    static TOLD: Cell<usize> = const { Cell::new(0) };
+}
+
 impl Document for Probe {
     fn kind(&self) -> &'static str {
         "probe"
@@ -82,6 +87,9 @@ impl Document for Probe {
     fn take_volume(&mut self) -> Option<u8> {
         Some(33)
     }
+    fn settings_changed(&mut self, settings: &crate::settings::Settings) {
+        TOLD.set(settings.max_rows);
+    }
     fn repaint_after(&self) -> Option<u32> {
         Some(44)
     }
@@ -118,6 +126,9 @@ pub fn answers_as_the_probe(mut doc: Box<dyn Document>, own: &[&str]) {
     assert!(doc.media_key(PlayKey::Toggle));
     assert!(doc.drag(&vp, 5, 6) && !doc.drag(&vp, 0, 0));
     assert_eq!((doc.take_volume(), doc.repaint_after()), (Some(33), Some(44)));
+    TOLD.set(0);
+    doc.settings_changed(&crate::settings::Settings { max_rows: 77, ..Default::default() });
+    assert_eq!(TOLD.get(), 77);
     assert!(doc.servers_answered(9, true) && !doc.servers_answered(8, true));
 }
 

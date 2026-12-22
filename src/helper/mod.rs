@@ -12,12 +12,11 @@ use std::{
     time::Duration,
 };
 
-use crate::documents::{theme::Choice, ViewMode};
+use crate::documents::theme::Choice;
 use crate::file_managers::{focus_on, spec, FileManager, FocusOn};
 use crate::handover::{same_file, How};
-use crate::hotkey::Hotkey;
 use crate::preview_request::{Asker, PreviewRequest};
-use crate::settings::{Change, HookKeys, Loaded, Settings, PAGE_WHEELS, VIEWS};
+use crate::settings::{Change, HookKeys, Loaded, Settings};
 
 pub mod grant;
 pub mod intake;
@@ -285,15 +284,12 @@ pub struct PinCheck {
 
 /// What has to happen for settings read from the file to take effect, given the settings the
 /// Helper had before (at start: the defaults, which the Win32 side starts out with). Only
-/// what changed: the rest (types, sheet caps, sandbox, autoplay, placement) each
-/// Preview reads when it opens.
+/// what changed. Open Previews get all of theirs in one message, and know themselves when each
+/// takes effect ([`crate::shown::ShownFile::apply_settings`]).
 fn applied(before: &Settings, after: &Settings) -> Vec<Action> {
     let mut actions = Vec::new();
     if before.keys() != after.keys() {
         actions.push(Action::ApplyKeys(after.keys()));
-    }
-    if before.preview_key != after.preview_key {
-        actions.push(Action::SendPreviewKey(after.preview_key));
     }
     if before.debug_on() != after.debug_on() {
         actions.push(Action::SetDebug(after.debug_on()));
@@ -301,17 +297,8 @@ fn applied(before: &Settings, after: &Settings) -> Vec<Action> {
     if before.theme != after.theme {
         actions.push(Action::ShowTheme(after.theme));
     }
-    for &(key, _) in VIEWS {
-        let mode = after.view_mode(key);
-        if before.view_mode(key) != mode {
-            actions.push(Action::PushView(key, mode));
-        }
-    }
-    for &key in PAGE_WHEELS {
-        let on = after.wheel_turns_pages(key);
-        if before.wheel_turns_pages(key) != on {
-            actions.push(Action::PushPageWheel(key, on));
-        }
+    if before.for_previews() != after.for_previews() {
+        actions.push(Action::PushSettings);
     }
     actions
 }
@@ -411,28 +398,21 @@ pub enum Action {
     SetStartup(Option<String>),
     /// Open the settings window (`qlite.exe --settings`).
     OpenSettings,
-    /// Save this theme choice to the settings file, show it in the tray menu, and tell every
-    /// open Preview (pinned ones too) to redraw in it.
+    /// Save this theme choice to the settings file and show it in the tray menu.
     SetTheme(Choice),
     /// Make this change in the settings file, after any asked for before it.
     SaveSetting(Change),
     /// The settings file was read again with new hook values: the keyboard hook and the
     /// shell side go by these from now on.
     ApplyKeys(HookKeys),
-    /// The preview key changed: tell every open Preview (pinned ones too), so it closes on
-    /// the new key.
-    SendPreviewKey(Hotkey),
     /// Debug mode as the settings file now asks (the `--debug` flag still forces it on).
     SetDebug(bool),
-    /// The settings file has a new theme choice: show it in the tray menu and tell every
-    /// open Preview to redraw in it. Unlike [`Action::SetTheme`], nothing is saved.
+    /// The settings file has a new theme choice: show it in the tray menu. Unlike
+    /// [`Action::SetTheme`], nothing is saved.
     ShowTheme(Choice),
-    /// Tell every open Preview (pinned ones too) that this Fill/Fit choice changed, so the
-    /// next file handed over opens in it.
-    PushView(&'static str, ViewMode),
-    /// Tell every open Preview (pinned ones too) that the wheel now turns whole pages, or no
-    /// longer does, for this key from [`PAGE_WHEELS`].
-    PushPageWheel(&'static str, bool),
+    /// A setting Previews go by changed: send every open one (pinned ones too)
+    /// [`Helper::settings`].
+    PushSettings,
     /// Remove the tray icon and stop the Helper.
     Exit,
     /// If a pinned window shows this file, bring it to the front; report
@@ -468,6 +448,9 @@ pub struct Helper {
     last_crash: Option<PathBuf>,
     /// File types Space previews, from the settings file.
     settings: Settings,
+    /// What the administrator's file sets ([`Loaded::locked`]): no Viewer or tray choice
+    /// changes these.
+    locked: Vec<(&'static str, &'static str)>,
     /// Notices already given, so each is given once per Helper run.
     noticed: Vec<String>,
     /// Paused from the tray: Space opens no Preview.
@@ -482,6 +465,23 @@ pub struct Helper {
 impl Helper {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The settings as last read, with what Viewers and the tray changed since.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Follows a change made outside the settings window with a message to the open Previews,
+    /// unless they don't go by it or the administrator's file decides it.
+    fn make(&mut self, change: &Change, first: Action) -> Vec<Action> {
+        let before = self.settings.for_previews();
+        self.settings.make(change, &self.locked);
+        let mut actions = vec![first];
+        if self.settings.for_previews() != before {
+            actions.push(Action::PushSettings);
+        }
+        actions
     }
 
     pub fn handle(&mut self, event: Event) -> Vec<Action> {
@@ -540,6 +540,7 @@ impl Helper {
                 let apps = loaded.settings.experimental_apps();
                 let mut actions = applied(&self.settings, &loaded.settings);
                 self.settings = loaded.settings;
+                self.locked = loaded.locked;
                 if !loaded.problems.is_empty() {
                     let text = format!(
                         "Some qlite settings couldn't be read and use their defaults:\n{}",
@@ -560,10 +561,7 @@ impl Helper {
                 vec![Action::SetStartup((!on_now).then(|| startup_command(&exe)))]
             }
             Event::Tray(TrayCommand::OpenSettings) => vec![Action::OpenSettings],
-            Event::Tray(TrayCommand::Theme(choice)) => {
-                self.settings.theme = choice;
-                vec![Action::SetTheme(choice)]
-            }
+            Event::Tray(TrayCommand::Theme(choice)) => self.make(&Change::Theme(choice), Action::SetTheme(choice)),
             Event::Tray(TrayCommand::Exit) => {
                 let mut actions = self.close();
                 actions.push(Action::Exit);
@@ -590,13 +588,7 @@ impl Helper {
             Event::PipeHeldElsewhere => self.notice_once(PIPE_ELSEWHERE_NOTICE.to_string()),
             Event::CopyOut(_) => Vec::new(),
             Event::PinRefused => vec![Action::Notice(PIN_LIMIT_NOTICE.to_string())],
-            Event::SaveSetting(change) => match change {
-                Change::View(key, mode) => {
-                    self.settings.set_view_mode(key, mode);
-                    vec![Action::SaveSetting(change), Action::PushView(key, mode)]
-                }
-                _ => vec![Action::SaveSetting(change)],
-            },
+            Event::SaveSetting(change) => self.make(&change, Action::SaveSetting(change.clone())),
             Event::Asked(by, request) => self.asked(by, request),
             Event::PinnedChecked(check) => {
                 self.pins_open = check.any_open;

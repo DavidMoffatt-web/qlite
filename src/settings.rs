@@ -486,6 +486,44 @@ impl Settings {
         }
     }
 
+    /// The settings an open Preview goes by, the rest at their defaults: what the Helper sends
+    /// it ([`crate::handover::settings_message`]), and whose change is worth sending. Every
+    /// field is named, so a new setting has to be put on one side or the other.
+    pub fn for_previews(&self) -> Settings {
+        let Settings {
+            types, max_rows, max_cols, views, page_wheels, theme, trusted_servers, shield, thumbnails, autoplay, volume,
+            program_hash, virustotal, preview_key,
+            // Each Preview's own.
+            window: _,
+            // Fixed when a Viewer starts: a hand-over that needs another kind of Viewer
+            // starts a fresh one (`launch::fits`).
+            sandbox: _, container: _, container_only: _,
+            // The Helper's and the settings window's.
+            debug: _, apps: _, space_to_app: _, update_check: _, update_channel: _,
+        } = self.clone();
+        Settings {
+            types, max_rows, max_cols, views, page_wheels, theme, trusted_servers, shield, thumbnails, autoplay, volume,
+            program_hash, virustotal, preview_key,
+            ..Settings::default()
+        }
+    }
+
+    /// Makes `change` here as [`save`] makes it in the file. False, changing nothing, for a
+    /// setting the administrator's file sets (`locked`, see [`Loaded::locked`]).
+    pub fn make(&mut self, change: &Change, locked: &[(&str, &str)]) -> bool {
+        if unlocked(change.edits(), locked).is_empty() {
+            return false;
+        }
+        match *change {
+            Change::Window(rect) => self.window = Some(rect),
+            Change::View(key, mode) => self.set_view_mode(key, mode),
+            Change::Theme(choice) => self.theme = choice,
+            Change::Volume(v) => self.volume = v.min(MAX_VOLUME),
+            Change::Thumbnails(on) => self.thumbnails = on,
+        }
+        true
+    }
+
     /// The experimental file manager supports switched on, by name, for the notice.
     pub fn experimental_apps(&self) -> Vec<&'static str> {
         self.apps.opt_in_on().into_iter().map(|m| spec(m).name).collect()
@@ -519,6 +557,19 @@ impl Settings {
             trusted_servers: self.trusted_servers.clone(),
             ..OpenContext::default()
         }
+    }
+
+    /// Changes `ctx` to these settings for the files it opens from now on; what isn't a
+    /// setting (pinned, "Show all", the platform) stays.
+    pub fn refresh(&self, ctx: &mut OpenContext) {
+        *ctx = OpenContext {
+            copy_files: ctx.copy_files,
+            mapped: ctx.mapped.clone(),
+            embedded_rows: ctx.embedded_rows,
+            host: ctx.host,
+            show_all: ctx.show_all,
+            ..self.open_context(ctx.pdfium.take())
+        };
     }
 
     pub fn parse(text: &str) -> Loaded {

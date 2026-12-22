@@ -24,7 +24,7 @@ use qlite::{
     preview::{Click, PaintKind, Pointer, Press},
     shown::{Arrival, FrameChange, Pin, ShownFile},
     settings::{Change, Settings, WindowRect},
-    handover::{self, How, Unpin, PINNED, PIN_REFUSED, PREVIEW_KEY_CHANGED, RAISE_IF_SHOWING, THEME, UNPINNED, VIEW, VIEWER_MUTEX, VIEWER_WINDOW_CLASS},
+    handover::{self, How, Unpin, PINNED, PIN_REFUSED, RAISE_IF_SHOWING, SETTINGS, UNPINNED, VIEWER_MUTEX, VIEWER_WINDOW_CLASS},
     wheel::{WheelTally, WheelUse},
 };
 use windows::{
@@ -67,9 +67,6 @@ struct Viewer {
     mutex: Option<HANDLE>,
     /// While pinned: the watch on the file, for reloading it when it is saved.
     watch: Option<Watch>,
-    /// The settings read when this Viewer started, kept current by the Helper: the theme
-    /// (tray menu) and the Fill/Fit choices (F in another Preview, the settings window).
-    settings: Settings,
 }
 
 /// The window menu's Pin item (a system command id: below 0xF000, low four bits clear).
@@ -89,8 +86,8 @@ const MEDIA_TIMER: usize = 3;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// The preview key from the settings file ([`qlite::hotkey::Hotkey::pack`]): it closes the
-/// Preview as Space does. Read when the Preview opens, and changed by the Helper when the
-/// settings window saves a new one.
+/// Preview as Space does. Set when the Preview opens and whenever the Helper sends new
+/// settings.
 static PREVIEW_KEY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(qlite::hotkey::vk::SPACE as u32);
 
 /// What this key press does, from the shared key map (the preview key comes first).
@@ -148,7 +145,7 @@ unsafe fn leave_host(hwnd: HWND) {
     let Some(left) = STATE.with(|s| s.borrow_mut().as_mut().and_then(|v| v.shown.leave_host())) else { return };
     host_closed(left.closed);
     documents::theme::set_host_colours(None);
-    let choice = STATE.with(|s| s.borrow().as_ref().map_or(Choice::System, |v| v.settings.theme));
+    let choice = STATE.with(|s| s.borrow().as_ref().map_or(Choice::System, |v| v.shown.settings().theme));
     let dark = win_theme::resolve(choice);
     documents::theme::set_dark(dark);
     win_theme::title_bar(hwnd, dark);
@@ -247,22 +244,18 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     trace(&format!("loaded {}", shown.preview().document().kind()));
     log_open(false, &shown, opening, args.failed);
     let title = shown.window_title();
-    let mut shown = shown;
-    shown.apply_view_settings(&settings);
-    shown.preview_mut().set_thumbnails(settings.thumbnails);
+    // The shield, if asked for: in the AppContainer or not, and why. Never on a bench run, or
+    // a refusal card (which opened nothing).
+    let protection = (!args.bench && refused.is_none()).then(protection);
+    let (window, user_theme) = (settings.window, settings.theme);
+    let mut shown = shown.with_settings(settings, protection);
     if args.bench {
         shown.set_bench();
-    } else if refused.is_none() && settings.shield {
-        // The shield, if asked for: in the AppContainer or not, and why (a refusal card
-        // opened nothing).
-        shown.preview_mut().set_protection(Some(protection()));
     }
-    let window = settings.window;
     let host = args.host.as_deref().map(HostSpec::parse);
     if let Some(spec) = &host {
         super::container::take_first_host_events(spec);
     }
-    let user_theme = settings.theme;
     STATE.with(|s| {
         *s.borrow_mut() = Some(Viewer {
             shown,
@@ -273,7 +266,6 @@ pub fn run(args: ViewerArgs, settings: Settings) {
             swapped_at: None,
             mutex,
             watch: None,
-            settings,
         })
     });
 
@@ -372,7 +364,7 @@ unsafe fn path_message(hwnd: HWND, how: How, path: &Path, host: Option<HostSpec>
         }
         // The frame first: the host's colours are there when the file opens.
         Arrival::Show(FrameChange::Enter(spec)) => {
-            let theme = STATE.with(|s| s.borrow().as_ref().map_or(Choice::System, |v| v.settings.theme));
+            let theme = STATE.with(|s| s.borrow().as_ref().map_or(Choice::System, |v| v.shown.settings().theme));
             apply_host(hwnd, spec, theme);
         }
         Arrival::Show(FrameChange::Leave) => leave_host(hwnd),
@@ -395,8 +387,6 @@ fn swap_to(hwnd: HWND, path: &Path) -> bool {
             return false;
         }
         super::copy_out::note_shown(std::process::id(), path);
-        // As last saved: a change in a pinned window or the settings window is sent here.
-        v.shown.apply_view_settings(&v.settings);
         log_open(true, &v.shown, opening, false);
         v.swapped_at = Some(opening);
         true
@@ -463,7 +453,7 @@ fn carry_out(hwnd: HWND, press: Press) {
         Press::NewFront => {
             STATE.with(|s| {
                 if let Some(v) = s.borrow_mut().as_mut() {
-                    v.shown.apply_view_settings(&v.settings);
+                    v.shown.apply_view_settings();
                 }
             });
             unsafe {
@@ -480,8 +470,7 @@ fn save_view(key: &'static str, mode: ViewMode) {
     let saves = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let Some(v) = s.as_mut().filter(|v| !v.bench) else { return false };
-        // The next file handed to this window opens the same way.
-        v.settings.set_view_mode(key, mode);
+        v.shown.note_view(key, mode);
         true
     });
     if !saves {
@@ -497,9 +486,7 @@ fn save_volume_change() {
     let volume = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let v = s.as_mut().filter(|v| !v.bench)?;
-        let volume = v.shown.take_volume()?;
-        v.settings.volume = volume;
-        Some(volume)
+        v.shown.take_volume()
     });
     let Some(volume) = volume else { return };
     trace(&format!("volume = {volume}"));
@@ -542,8 +529,7 @@ fn toggle_thumbnails(hwnd: HWND) {
     let on = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let v = s.as_mut()?;
-        let on = v.shown.preview_mut().toggle_thumbnails()?;
-        v.settings.thumbnails = on;
+        let on = v.shown.toggle_thumbnails()?;
         Some((on, v.bench))
     });
     let Some((on, bench)) = on else { return };
@@ -1085,7 +1071,7 @@ fn set_pointer(hwnd: HWND) {
 /// Draws in the theme the Viewer's choice means now (Windows' app mode for "system"), title
 /// bar included. Repaints only if that changed.
 fn apply_theme(hwnd: HWND) {
-    let Some(choice) = STATE.with(|s| s.borrow().as_ref().filter(|v| v.shown.follows_theme()).map(|v| v.settings.theme)) else { return };
+    let Some(choice) = STATE.with(|s| s.borrow().as_ref().filter(|v| v.shown.follows_theme()).map(|v| v.shown.settings().theme)) else { return };
     let dark = win_theme::resolve(choice);
     if dark == documents::theme::is_dark() {
         return;
@@ -1320,47 +1306,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         }
                         LRESULT(mine as isize)
                     }
-                    Some((THEME, Some(name))) => {
-                        let choice = name.to_str().and_then(Choice::from_name);
-                        if let Some(choice) = choice {
-                            STATE.with(|s| {
-                                if let Some(v) = s.borrow_mut().as_mut() {
-                                    v.settings.theme = choice;
-                                }
-                            });
+                    Some((SETTINGS, Some(data))) => {
+                        let settings = data.to_str().and_then(handover::parse_settings);
+                        let taken = settings.is_some();
+                        if let Some(settings) = settings {
+                            PREVIEW_KEY.store(settings.preview_key.pack(), std::sync::atomic::Ordering::Relaxed);
+                            if STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.apply_settings(settings))) {
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
                             apply_theme(hwnd);
                         }
-                        LRESULT(choice.is_some() as isize)
+                        LRESULT(taken as isize)
                     }
-                    Some((PREVIEW_KEY_CHANGED, Some(name))) => {
-                        let key = name.to_str().and_then(|n| qlite::hotkey::Hotkey::parse(n).ok());
-                        if let Some(key) = key {
-                            PREVIEW_KEY.store(key.pack(), std::sync::atomic::Ordering::Relaxed);
-                        }
-                        LRESULT(key.is_some() as isize)
-                    }
-                    // Only a known Fill/Fit choice or page-wheel switch is taken. A Fill/Fit
-                    // choice applies from the next file handed over; the wheel switch at once,
-                    // as it moves nothing on screen.
-                    Some((VIEW, Some(data))) => match data.to_str().and_then(handover::parse_push) {
-                        Some(pushed) => {
-                            STATE.with(|s| {
-                                if let Some(v) = s.borrow_mut().as_mut() {
-                                    match pushed {
-                                        handover::Pushed::View(key, mode) => v.settings.set_view_mode(key, mode),
-                                        handover::Pushed::PageWheel(key, on) => {
-                                            v.settings.set_wheel_turns_pages(key, on);
-                                            if v.shown.preview().document().view_key() == Some(key) {
-                                                v.shown.preview_mut().set_page_wheel(on);
-                                            }
-                                        }
-                                    }
-                                }
-                            });
-                            LRESULT(1)
-                        }
-                        None => LRESULT(0),
-                    },
                     _ => LRESULT(0),
                 }
             }

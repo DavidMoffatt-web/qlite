@@ -231,8 +231,8 @@ fn theme_choice_reads_and_writes_in_the_settings_file() {
 #[test]
 fn picking_a_theme_in_the_tray_saves_and_applies_it() {
     let mut h = Helper::new();
-    assert_eq!(h.handle(Event::Tray(TrayCommand::Theme(Choice::Dark))), vec![Action::SetTheme(Choice::Dark)]);
-    assert_eq!(h.handle(Event::Tray(TrayCommand::Theme(Choice::System))), vec![Action::SetTheme(Choice::System)]);
+    assert_eq!(h.handle(Event::Tray(TrayCommand::Theme(Choice::Dark))), vec![Action::SetTheme(Choice::Dark), Action::PushSettings]);
+    assert_eq!(h.handle(Event::Tray(TrayCommand::Theme(Choice::System))), vec![Action::SetTheme(Choice::System), Action::PushSettings]);
 }
 
 #[test]

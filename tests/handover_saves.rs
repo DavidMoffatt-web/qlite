@@ -61,20 +61,30 @@ fn a_volume_that_is_not_0_to_100_is_refused() {
 }
 
 #[test]
-fn every_pushed_view_setting_survives_the_trip() {
-    use qlite::handover::{parse_push, push_message, Pushed};
-    for (key, _) in VIEWS {
-        for mode in [ViewMode::Fill, ViewMode::Fit] {
-            assert_eq!(parse_push(&push_message(Pushed::View(key, mode))), Some(Pushed::View(key, mode)));
-        }
-    }
-    for key in qlite::settings::PAGE_WHEELS {
-        for on in [true, false] {
-            assert_eq!(parse_push(&push_message(Pushed::PageWheel(key, on))), Some(Pushed::PageWheel(key, on)));
-        }
-    }
-    for bad in ["wheel:image=true", "wheel:pdf=yes", "wheel:pdf", "theme:dark"] {
-        assert_eq!(parse_push(bad), None, "{bad:?}");
+fn the_settings_a_preview_goes_by_survive_the_trip() {
+    use qlite::handover::{parse_settings, settings_message};
+    use qlite::settings::Settings;
+    let text = "[types]\nsheet = false\n[sheet]\nmax_rows = 7\nmax_cols = 8\n\
+        [view]\ntheme = \"dark\"\npdf = \"fit\"\nthumbnails = false\n[wheel_turns_pages]\npptx = true\n\
+        [media]\nautoplay = false\nvolume = 20\n[program]\nhash = true\nvirustotal = true\n\
+        [keys]\npreview = \"ctrl+space\"\n[security]\nshield = true\ntrusted_servers = [\"fs01\", \"*.corp.local\"]\n";
+    let loaded = Settings::parse(text);
+    assert_eq!(loaded.problems, Vec::<String>::new());
+    assert_eq!(parse_settings(&settings_message(&loaded.settings)), Some(loaded.settings));
+    // All defaults is a message too, not an empty one.
+    let defaults = settings_message(&Settings::default());
+    assert!(!defaults.is_empty());
+    assert_eq!(parse_settings(&defaults), Some(Settings::default()));
+}
+
+#[test]
+fn what_isnt_a_previews_business_isnt_sent() {
+    use qlite::handover::{parse_settings, settings_message};
+    use qlite::settings::Settings;
+    let s = Settings::parse("[security]\nsandbox = false\n[debug]\nenabled = true\n[window]\nx = 1\ny = 1\nwidth = 9\nheight = 9\n").settings;
+    assert_eq!(parse_settings(&settings_message(&s)), Some(Settings::default()));
+    for bad in ["", "[view]\ntheme = \"dark\"\n", "view:pdf=fit"] {
+        assert_eq!(parse_settings(bad), None, "{bad:?}");
     }
 }
 

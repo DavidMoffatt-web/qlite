@@ -1347,6 +1347,16 @@ impl Document for Listing {
         }
     }
 
+    fn settings_changed(&mut self, settings: &crate::settings::Settings) {
+        if let Some(ctx) = &mut self.ctx {
+            settings.refresh(ctx);
+        }
+        // An archive open in this one opens files too.
+        if let Some(inside) = &mut self.inside {
+            inside.doc.settings_changed(settings);
+        }
+    }
+
     /// The next file opened from the archive plays as loud too.
     fn take_volume(&mut self) -> Option<u8> {
         let volume = self.inside.as_mut()?.doc.take_volume()?;

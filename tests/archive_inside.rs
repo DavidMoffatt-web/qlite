@@ -349,9 +349,10 @@ fn slides_in_an_archive_have_thumbnails_a_page_count_and_the_saved_view() {
     let mut settings = Settings::default();
     let other = settings.view_mode("pptx").other();
     settings.set_view_mode("pptx", other);
-    let mut s = shown(&p);
+    let mut s = shown(&p).with_settings(settings, None);
+    paint(&mut s);
     assert_eq!(press(&mut s, "deck-a.odp"), Press::NewFront);
-    s.apply_view_settings(&settings);
+    s.apply_view_settings();
     assert_eq!(s.preview().viewport().mode, other);
     // The page itself first, as for a file alone; its thumbnails in the next paint.
     s.preview_mut().paint(SIZE.0, SIZE.1, &FixedMeasure);
@@ -483,4 +484,43 @@ fn a_song_in_an_archive_keeps_its_volume_and_plays_on_when_pinned() {
     assert!(steps.contains(&Step::Volume(volume)), "the next song is as loud: {steps:?}");
     drop(s);
     assert_eq!(copies("song-two.mp3"), 0);
+}
+
+#[test]
+fn a_settings_change_reaches_the_next_file_opened_from_the_archive_on_show() {
+    let dir = TempDir::new("inside-settings");
+    let inner = dir.join("inner.zip");
+    write_zip(&inner, &[("deep-data.csv", b"a,b\n1,2\n")]);
+    let p = dir.join("bundle.zip");
+    write_zip(&p, &[("data.csv", b"a,b\n1,2\n"), ("inner.zip", &std::fs::read(&inner).unwrap())]);
+    let off = Settings::parse("[types]\ncsv = false\n").settings;
+    let mut s = shown(&p);
+    s.apply_settings(off.clone());
+    assert_eq!(press(&mut s, "data.csv"), Press::NewFront);
+    assert_eq!(s.preview().document().kind(), "file-card");
+    // And in an archive open inside that one.
+    let mut s = shown(&p);
+    assert_eq!(press(&mut s, "inner.zip"), Press::NewFront);
+    s.apply_settings(off);
+    assert_eq!(press(&mut s, "deep-data.csv"), Press::NewFront);
+    assert_eq!(s.preview().document().inside_path().len(), 2);
+    assert_eq!(s.preview().document().kind(), "file-card");
+}
+
+#[test]
+fn pinning_keeps_the_view_of_a_file_open_from_an_archive() {
+    let dir = TempDir::new("inside-pin-view");
+    let p = dir.join("bundle.zip");
+    write_zip(&p, &[("deck-a.odp", &deck(&dir, 5))]);
+    let mut s = shown(&p).with_settings(Settings::default(), None);
+    assert_eq!(press(&mut s, "deck-a.odp"), Press::NewFront);
+    s.apply_view_settings();
+    let was = s.preview().viewport().mode;
+    let mut settings = Settings::default();
+    settings.set_view_mode("pptx", was.other());
+    s.apply_settings(settings);
+    s.pin(0);
+    assert_eq!(s.preview().viewport().mode, was, "only a new hold on the same file");
+    s.reload();
+    assert_eq!(s.preview().viewport().mode, was.other());
 }

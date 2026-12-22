@@ -10,8 +10,8 @@ use windows::{
     },
 };
 
-use qlite::handover::{save_message, SAVE_SETTING, VIEW};
-use qlite::settings::{self, Change};
+use qlite::handover::{save_message, settings_message, SAVE_SETTING, SETTINGS};
+use qlite::settings::{self, Change, Settings};
 
 /// Makes `change` in the settings file. The Helper writes it when one is running: a
 /// sandboxed Viewer can't, and one writer keeps saves in order and off this window's thread.
@@ -30,11 +30,25 @@ pub fn save(change: Change) {
         let edits = settings::unlocked(change.edits(), &super::locked_keys());
         let _ = locked(|| settings::save_edits(&path, &edits));
     }
-    // No Helper to tell the other Previews (it does when there is one): tell them here.
-    if let (Change::View(..), Some(data)) = (&change, save_message(&change)) {
-        for hwnd in super::instance::viewer_window().into_iter().chain(super::instance::pinned_windows()) {
-            super::instance::send(hwnd, VIEW, Some(Path::new(&data)));
-        }
+    if matches!(change, Change::Window(_)) {
+        return;
+    }
+    // No Helper to tell the open Previews (it does when there is one): tell them here. Read
+    // afresh, as the file may hold newer settings than this Viewer; the change is made again
+    // in case it couldn't be written.
+    let mut now = super::load_settings();
+    if now.settings.make(&change, &now.locked) {
+        push(&now.settings);
+    }
+}
+
+/// Sends every open Preview, the live one and the pinned ones, the settings it goes by. Only
+/// this qlite.exe's windows get them (see [`super::instance::our_viewer_window`]): they name
+/// the user's trusted servers.
+pub fn push(settings: &Settings) {
+    let data = settings_message(settings);
+    for hwnd in super::instance::our_viewer_window().into_iter().chain(super::instance::our_pinned_windows()) {
+        super::instance::send(hwnd, SETTINGS, Some(Path::new(&data)));
     }
 }
 
