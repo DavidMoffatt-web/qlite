@@ -369,6 +369,9 @@ pub fn start(
     let sid = sid().ok_or((Reason::ContainerStartFailed, "no AppContainer profile".to_string()))?;
     let opened = open_shared(path);
     launch.file_error = opened.as_ref().err().map(|e| e.raw_os_error().unwrap_or(ERROR_ACCESS_DENIED_CODE));
+    if let Ok(f) = &opened {
+        note_document(path, f);
+    }
     let file = opened.ok().map(|f| HANDLE(f.into_raw_handle()));
     let ready = ready.and_then(inheritable_copy);
     // Set by the Viewer as its own code starts: the Helper keeps `ran`, the Viewer gets a copy.
@@ -540,6 +543,7 @@ pub fn deliver_to(pid: u32, hwnd: HWND, how: How, path: &Path, host: Option<&str
 unsafe fn give(process: HANDLE, hwnd: HWND, how: How, path: &Path, host: Option<&str>) -> Delivered {
     let Ok(file) = file_access::open_to_pass(path) else { return Delivered::NotGiven };
     note_given(path);
+    note_document(path, &file);
     let mut theirs = HANDLE::default();
     if DuplicateHandle(GetCurrentProcess(), HANDLE(file.as_raw_handle()), process, &mut theirs, 0, false, DUPLICATE_SAME_ACCESS).is_err() {
         return Delivered::NotGiven;
@@ -690,6 +694,21 @@ fn given_by_us(path: &str) -> bool {
     GIVEN_BY_US.lock().unwrap_or_else(|p| p.into_inner()).contains(path)
 }
 
+/// Where the documents given to a Viewer in the container really are, for those that link
+/// pictures: only from these may one ask for pictures. A list of their own, so many other
+/// previews don't push out a pinned document that is saved and read again.
+static DOCUMENTS: Mutex<grant::Given> = Mutex::new(grant::Given::new());
+
+/// `file`, open at `path`, is given to a Viewer in the container.
+fn note_document(path: &Path, file: &File) {
+    if !grant::links_pictures(path) {
+        return;
+    }
+    if let Some(real) = final_path(file) {
+        DOCUMENTS.lock().unwrap_or_else(|p| p.into_inner()).note(&real.to_string_lossy());
+    }
+}
+
 /// `[security] trusted_servers`, as the Helper last read it, for pictures on servers.
 static TRUSTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Servers the user allowed for one file (lower-case real path), in the Helper's own window.
@@ -780,9 +799,11 @@ fn decide(kind: FileKind, r: &FileRequest, anchor: Option<&(File, PathBuf)>) -> 
     let real = anchor.map(|(file, path)| {
         // Whether it is a folder matters only to a folder request: one call saved otherwise.
         let is_dir = matches!(kind, FileKind::Folder | FileKind::Any) && file.metadata().is_ok_and(|m| m.is_dir());
-        (path.to_string_lossy(), is_dir)
+        let real = path.to_string_lossy();
+        let given = matches!(kind, FileKind::Picture | FileKind::AllowServers) && DOCUMENTS.lock().unwrap_or_else(|p| p.into_inner()).contains(&real);
+        (real, is_dir, given)
     });
-    let anchor = real.as_ref().map(|(real, is_dir)| Anchor { real, is_dir: *is_dir });
+    let anchor = real.as_ref().map(|(real, is_dir, given)| Anchor { real, is_dir: *is_dir, given: *given });
     let given = matches!(kind, FileKind::File | FileKind::Folder | FileKind::Any) && given_by_us(&r.text);
     grant::grant(kind, &r.text, anchor, given)
 }

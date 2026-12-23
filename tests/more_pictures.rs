@@ -419,6 +419,19 @@ fn psd_raw_sixteen_bit_grey_cmyk_and_indexed_pictures() {
 }
 
 #[test]
+fn a_psd_whose_packed_rows_are_not_there_is_damaged() {
+    // 30,000 x 30,000 of empty rows: 180 KB that would be 2.7 billion samples to average.
+    let (w, h) = (30_000u32, 30_000u32);
+    let mut file = psd_file(3, w, h, 8, 3, &[], 1, &vec![0; (h * 3 * 2) as usize]);
+    let start = std::time::Instant::now();
+    assert!(psd::decode_bytes(&file, sz(100, 100)).is_err());
+    assert!(start.elapsed().as_secs() < 5);
+    // One damaged row among good ones still shows: 1 x 4 grey, the second row empty.
+    file = psd_file(1, 1, 4, 8, 1, &[], 1, &[0, 2, 0, 0, 0, 2, 0, 2, 0, 9, 0, 9, 0, 9]);
+    assert_eq!(rgb_at(&psd::decode_bytes(&file, sz(10, 10)).unwrap(), 0, 3), [9; 3]);
+}
+
+#[test]
 fn a_damaged_or_zip_compressed_psd_says_so() {
     let file = psd_file(3, 4, 2, 8, 3, &[], 2, &[1, 2, 3]);
     assert!(psd::decode_bytes(&file, sz(10, 10)).unwrap_err().contains("zip"));

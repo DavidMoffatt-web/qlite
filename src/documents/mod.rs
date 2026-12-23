@@ -90,6 +90,7 @@ pub mod show_all;
 pub mod sheet;
 pub mod sqlite;
 pub mod svg;
+mod svg_work;
 pub mod syntax;
 pub mod text;
 pub mod theme;

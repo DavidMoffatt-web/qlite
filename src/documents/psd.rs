@@ -86,6 +86,30 @@ fn packed_limit(n: usize) -> usize {
     n + n.div_ceil(128) + 16
 }
 
+/// The fewest bytes PackBits can say a row of `n` bytes in: two per run of 128.
+fn packed_least(n: usize) -> usize {
+    n.div_ceil(128) * 2
+}
+
+/// Whether rows of these packed lengths can be a picture's, each `row_bytes` unpacked: at
+/// least half are long enough to fill their row. A few damaged rows still show, but a small file
+/// can't claim a huge picture of rows that aren't there and have every one of them averaged.
+fn rows_there(mut lens: impl ExactSizeIterator<Item = usize>, row_bytes: usize) -> bool {
+    let (n, least) = (lens.len(), packed_least(row_bytes));
+    let needed = n.div_ceil(2);
+    let mut full = 0;
+    lens.any(|l| {
+        full += usize::from(l >= least);
+        full >= needed
+    })
+}
+
+/// The most layer samples read for one picture, whatever the file's size (about ten seconds'
+/// work); a larger file gets [`SAMPLES_PER_BYTE`].
+const LAYER_SAMPLES: u64 = 4 << 30;
+/// As many as PackBits can pack in a byte.
+const SAMPLES_PER_BYTE: u64 = 64;
+
 /// Reads one packed row of `len` bytes into `packed` and unpacks it into `row`. A row
 /// claiming more than PackBits could need is read only that far and the rest skipped, so a
 /// damaged length can't ask for gigabytes.
@@ -192,6 +216,9 @@ impl Psd {
                 let mut table = vec![0u8; used * h * width];
                 read_exact_at(r, self.data_at + 2, &mut table)?;
                 let lens: Vec<u32> = table.chunks_exact(width).map(|b| if width == 4 { be32(b) } else { be16(b) as u32 }).collect();
+                if !rows_there(lens.iter().map(|&l| l as usize), row_bytes) {
+                    return Err(bad());
+                }
                 let mut at = self.data_at + 2 + (channels * h * width) as u64;
                 let mut starts = Vec::with_capacity(used);
                 for ch in 0..used {
@@ -377,6 +404,8 @@ impl Psd {
         let colours: &[i16] = if self.mode == RGB { &[0, 1, 2] } else { &[0] };
         let mut canvas = vec![255u8; tw * th * 3];
         let mut drew = false;
+        let file_len = r.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
+        let mut samples_left = LAYER_SAMPLES.max(file_len.saturating_mul(SAMPLES_PER_BYTE));
         for layer in &layers {
             let data_at = at;
             at = layer.channels.iter().fold(at, |a, c| a.saturating_add(c.1));
@@ -394,12 +423,16 @@ impl Psd {
             if !layer.visible || layer.opacity == 0 || lw == 0 || lh == 0 || !colours.iter().all(|id| layer.channels.iter().any(|c| c.0 == *id)) {
                 continue;
             }
+            // Past the limit, the layers so far are the picture.
+            let Some(left) = samples_left.checked_sub((lw * lh * (colours.len() + 1)) as u64) else { break };
+            samples_left = left;
             let geo = Geometry { lw, lh, left: layer.left, top: layer.top, w, h, tw, th };
             let mut planes: Vec<(i16, Plane)> = Vec::new();
             let mut ch_at = data_at;
             let mut damaged = false;
             for &(id, len) in &layer.channels {
-                if colours.contains(&id) || id == -1 {
+                // Each once: a layer that lists a channel again is damaged.
+                if (colours.contains(&id) || id == -1) && !planes.iter().any(|p| p.0 == id) {
                     match self.layer_plane(r, ch_at, len, &geo)? {
                         Some(plane) => planes.push((id, plane)),
                         None => damaged = true,
@@ -455,6 +488,9 @@ impl Psd {
                 let mut table = vec![0u8; lh * width];
                 r.read_exact(&mut table).map_err(|_| bad())?;
                 let lens: Vec<usize> = table.chunks_exact(width).map(|b| if width == 4 { be32(b) as usize } else { be16(b) as usize }).collect();
+                if !rows_there(lens.iter().copied(), lw) {
+                    return Ok(None);
+                }
                 let mut y = 0;
                 let mut packed = Vec::new();
                 Box::new(move |r: &mut R, row: &mut [u8]| {

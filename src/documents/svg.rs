@@ -100,6 +100,9 @@ impl Source for Svg {
         let s = self.tree.size();
         let (sx, sy) = (full.width as f32 / s.width(), full.height as f32 / s.height());
         let t = tiny_skia::Transform::from_row(sx, 0.0, 0.0, sy, -src.x as f32, -src.y as f32);
+        if super::svg_work::too_much(self.tree.root(), t, w as f32, h as f32) {
+            return Err("This drawing's effects would take too long to draw".to_string());
+        }
         resvg::render(&self.tree, t, &mut pixmap.as_mut());
         // Premultiplied RGBA to premultiplied BGRA, in place.
         let mut px = pixmap.take();

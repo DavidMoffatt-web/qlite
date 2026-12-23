@@ -7,11 +7,11 @@ use qlite::handover::FileKind;
 use qlite::helper::grant::{anchor_for, grant, same, Anchor, Given, Grant, Refusal};
 
 fn file(real: &str) -> Option<Anchor<'_>> {
-    Some(Anchor { real, is_dir: false })
+    Some(Anchor { real, is_dir: false, given: true })
 }
 
 fn dir(real: &str) -> Option<Anchor<'_>> {
-    Some(Anchor { real, is_dir: true })
+    Some(Anchor { real, is_dir: true, given: true })
 }
 
 fn open_beside(p: &str) -> Grant {
@@ -93,6 +93,14 @@ fn pictures_only_for_documents_that_link_them() {
     }
     assert_eq!(grant(FileKind::Picture, r"C:\n\a.png", file(r"C:\n\report.pdf"), false), Grant::Refuse(Refusal::LinksNoPictures));
     assert_eq!(grant(FileKind::Picture, r"C:\n\secret.txt", file(r"C:\n\readme.md"), false), Grant::Refuse(Refusal::NotAPicture));
+}
+
+#[test]
+fn a_document_the_helper_never_gave_reaches_no_pictures() {
+    // Say one a Viewer wrote in its own temporary folder.
+    let own = Some(Anchor { real: r"C:\Users\d\AppData\Local\Packages\qlite.preview\AC\Temp\x.md", is_dir: false, given: false });
+    assert_eq!(grant(FileKind::Picture, r"C:\Users\d\Pictures\a.png", own, false), Grant::Refuse(Refusal::NotGiven));
+    assert_eq!(grant(FileKind::AllowServers, r"\\nas", own, false), Grant::Refuse(Refusal::NotGiven));
 }
 
 #[test]

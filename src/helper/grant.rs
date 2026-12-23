@@ -20,6 +20,10 @@ use crate::handover::FileKind;
 pub struct Anchor<'a> {
     pub real: &'a str,
     pub is_dir: bool,
+    /// Whether the Helper gave a Viewer this document to show ([`Given`], by where it really
+    /// is). A Viewer can write files in its own folder and open some others itself, so holding
+    /// a handle to a document says nothing about who chose it.
+    pub given: bool,
 }
 
 /// What the Helper may do for a request.
@@ -50,6 +54,8 @@ pub enum Refusal {
     OtherFolder,
     /// Pictures asked for by a file that doesn't link pictures by path.
     LinksNoPictures,
+    /// Pictures asked for from a document the Helper gave no Viewer.
+    NotGiven,
     /// A "picture" that isn't one, by its extension.
     NotAPicture,
 }
@@ -62,6 +68,7 @@ impl Refusal {
             Refusal::NotBeside => "not beside the anchor",
             Refusal::OtherFolder => "not the anchor's folder",
             Refusal::LinksNoPictures => "the anchor links no pictures",
+            Refusal::NotGiven => "the anchor is no document the Helper gave",
             Refusal::NotAPicture => "not a picture",
         }
     }
@@ -113,6 +120,9 @@ pub fn grant(kind: FileKind, request: &str, anchor: Option<Anchor<'_>>, given_by
             if !links_pictures(Path::new(anchor.real)) {
                 return Grant::Refuse(LinksNoPictures);
             }
+            if !anchor.given {
+                return Grant::Refuse(NotGiven);
+            }
             if !is_picture(Path::new(request)) {
                 return Grant::Refuse(NotAPicture);
             }
@@ -121,6 +131,7 @@ pub fn grant(kind: FileKind, request: &str, anchor: Option<Anchor<'_>>, given_by
         FileKind::AllowServers => {
             let Some(anchor) = anchor else { return Grant::Refuse(NoAnchor) };
             match links_pictures(Path::new(anchor.real)) {
+                true if !anchor.given => Grant::Refuse(NotGiven),
                 true => Grant::AskUser { from: PathBuf::from(anchor.real) },
                 false => Grant::Refuse(LinksNoPictures),
             }
