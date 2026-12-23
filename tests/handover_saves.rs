@@ -2,7 +2,7 @@
 
 use qlite::documents::{theme::Choice, ViewMode};
 use qlite::handover::{parse_save, save_message};
-use qlite::settings::{Change, WindowRect, VIEWS};
+use qlite::settings::{Change, Settings, WindowRect, VIEWS};
 
 #[test]
 fn a_placement_survives_the_trip() {
@@ -91,4 +91,31 @@ fn what_isnt_a_previews_business_isnt_sent() {
 #[test]
 fn a_viewer_never_saves_a_page_wheel_switch() {
     assert_eq!(parse_save("wheel:pdf=true"), None);
+}
+
+#[test]
+fn a_panes_choices_are_its_own() {
+    use qlite::pane::{Host, HOSTS};
+    for host in HOSTS {
+        for change in [Change::PaneView(host, "pdf", ViewMode::Fit), Change::PaneThumbnails(host, false)] {
+            assert_eq!(parse_save(&save_message(&change).unwrap()), Some(change));
+        }
+    }
+    for bad in ["view-word:pdf=fit", "view-:pdf=fit", "view-outlook:theme=fit", "volume-outlook:5", "window-outlook:1,2,300,400", "thumbnails-outlook:maybe"] {
+        assert_eq!(parse_save(bad), None, "{bad}");
+    }
+
+    let text = Change::PaneView(Host::Outlook, "pdf", ViewMode::Fit).apply(qlite::settings::DEFAULT_FILE);
+    let text = Change::PaneThumbnails(Host::Outlook, false).apply(&text);
+    let s = Settings::parse(&text).settings;
+    assert_eq!(s.view_mode("pdf"), ViewMode::Fill, "Space keeps its own");
+    assert!(s.thumbnails);
+    assert_eq!(s.clone().in_pane(Host::Explorer).view_mode("pdf"), ViewMode::Fill);
+    let outlook = s.clone().in_pane(Host::Outlook);
+    assert_eq!((outlook.view_mode("pdf"), outlook.thumbnails), (ViewMode::Fit, false));
+
+    let mut made = Settings::parse(qlite::settings::DEFAULT_FILE).settings;
+    assert!(made.make(&Change::PaneView(Host::Outlook, "pdf", ViewMode::Fit), &[]));
+    assert!(made.make(&Change::PaneThumbnails(Host::Outlook, false), &[]));
+    assert_eq!(made, s, "as the file reads afterwards");
 }

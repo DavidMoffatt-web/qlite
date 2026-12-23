@@ -93,10 +93,10 @@ fn player_requests_go_to_the_broker_only() {
     assert!(matches!(read(Window::DecoderBroker, qlite::handover::SPAWN_PLAYER, Some(&player)), Some(Request::SpawnPlayer(_))));
     assert!(helper(qlite::handover::SPAWN_PLAYER, Some(&player)).is_none());
     let pane = qlite::handover::SPAWN_PANE_VIEWER;
-    let good = qlite::handover::pane_request(12, 64);
-    assert!(matches!(read(Window::DecoderBroker, pane, Some(&good)), Some(Request::PaneViewer { pid: 12, file: 64 })));
+    let good = qlite::handover::pane_request(12, 64, qlite::pane::Host::Outlook);
+    assert!(matches!(read(Window::DecoderBroker, pane, Some(&good)), Some(Request::PaneViewer { pid: 12, file: 64, host: qlite::pane::Host::Outlook })));
     assert!(helper(pane, Some(&good)).is_none());
-    for bad in ["", "12", "0|64", "12|0", "12|-4", "12|63", "12|64|1", "x|64"] {
+    for bad in ["", "12", "12|64", "0|64|outlook", "12|0|outlook", "12|-4|outlook", "12|63|outlook", "12|64|1", "12|64|outlook|1", "x|64|outlook"] {
         assert!(read(Window::DecoderBroker, pane, Some(bad)).is_none(), "{bad}");
     }
 }

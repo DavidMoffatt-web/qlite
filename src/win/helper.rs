@@ -206,9 +206,11 @@ fn admin_changed() {
     super::test_copy::check(exit_for_restart);
 }
 
-/// The administrator's file written again unchanged: only the test users list is looked at
-/// again (one held read; nothing starts unless this user is due to move).
+/// The administrator's file written again unchanged: the test users list is looked at
+/// again (one held read; nothing starts unless this user is due to move), and so is whether
+/// classic Outlook is set up for the preview pane.
 fn admin_touched() {
+    super::pane::apply(super::load_settings().settings.preview_pane);
     super::test_copy::check(exit_for_restart);
 }
 

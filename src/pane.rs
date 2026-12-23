@@ -50,7 +50,74 @@ impl Types {
         all.dedup();
         all
     }
+
+    /// The extensions to register on Windows build `build`, whose own text previewer says
+    /// (`declared`) that it may show downloaded files without asking. Where Explorer has no such
+    /// exception it refuses every handler a downloaded file, but not a picture it shows without
+    /// one, so those pictures stay with Windows.
+    pub fn extensions_on(self, build: u32, declared: bool) -> Vec<&'static str> {
+        let mut all = self.extensions();
+        if build < SHOWS_DOWNLOADED || !declared {
+            all.retain(|e| !SHOWN_BY_WINDOWS.contains(e));
+        }
+        all
+    }
 }
+
+/// Whose preview pane it is. Each remembers how its previews open apart from the other and from
+/// Space (`[explorer_pane]`, `[outlook_pane]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Host {
+    /// Explorer, and any other program with such a pane (a file dialog, say).
+    Explorer,
+    Outlook,
+}
+
+pub const HOSTS: [Host; 2] = [Host::Explorer, Host::Outlook];
+
+impl Host {
+    pub fn name(self) -> &'static str {
+        match self {
+            Host::Explorer => "explorer",
+            Host::Outlook => "outlook",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Host> {
+        HOSTS.into_iter().find(|h| h.name() == name)
+    }
+
+    /// The section of the settings file its choices are in.
+    pub fn section(self) -> &'static str {
+        match self {
+            Host::Explorer => "explorer_pane",
+            Host::Outlook => "outlook_pane",
+        }
+    }
+
+    /// The program whose window the pane is in, by its exe.
+    pub fn of_program(exe: &str) -> Host {
+        let name = exe.rsplit(['/', '\\']).next().unwrap_or("");
+        if name.eq_ignore_ascii_case("outlook.exe") { Host::Outlook } else { Host::Explorer }
+    }
+}
+
+/// Of the types `want`ed, those qlite may take over. Classic Outlook uses only a previewer that
+/// an administrator has set up for the whole computer (`set_up`), and one previewer serves both
+/// programs: taking over a type that isn't set up would leave Outlook with none.
+pub fn allowed(mut want: Vec<&'static str>, classic_outlook: bool, set_up: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    if classic_outlook {
+        want.retain(|e| set_up(e));
+    }
+    want
+}
+
+/// The first Windows build (Windows 11 24H2) the exception was seen on; Windows Server 2022
+/// (20348) refuses.
+const SHOWS_DOWNLOADED: u32 = 26100;
+
+/// The pictures Windows shows in a preview pane with no preview handler.
+const SHOWN_BY_WINDOWS: [&str; 11] = ["bmp", "dib", "gif", "ico", "jfif", "jpe", "jpeg", "jpg", "png", "tif", "tiff"];
 
 /// The first half of every class id of [`clsid`].
 const FIRST: u128 = 0x7b1d_53c2_90e4_4d6a;
@@ -103,6 +170,11 @@ pub fn copy_name(given: Option<&str>, ext: &str) -> String {
 
 /// How the names of the copies begin.
 pub const COPY_PREFIX: &str = "qlite-pane-";
+
+/// Whether `path` is named like a copy made for a pane.
+pub fn is_copy_name(path: &std::path::Path) -> bool {
+    path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(COPY_PREFIX))
+}
 
 /// The file name of `path` as the user knows it: a copy made for a pane
 /// (`qlite-pane-<process>-<number>-<name>`) by the name of the original.
@@ -163,6 +235,35 @@ mod tests {
     }
 
     #[test]
+    fn pictures_stay_with_a_windows_that_refuses_downloaded_files() {
+        assert_eq!(Types::All.extensions_on(26100, true), Types::All.extensions());
+        for (build, declared) in [(20348, true), (20348, false), (26100, false)] {
+            let some = Types::All.extensions_on(build, declared);
+            assert!(!some.contains(&"jpg") && !some.contains(&"png"), "{build} {declared}");
+            assert!(some.contains(&"zip") && some.contains(&"docx") && some.contains(&"svg"), "{build} {declared}");
+        }
+        assert_eq!(Types::Markdown.extensions_on(20348, false), ["md"]);
+    }
+
+    #[test]
+    fn outlook_keeps_its_previewers_until_qlite_is_set_up_for_it() {
+        let want = Types::All.extensions();
+        assert_eq!(allowed(want.clone(), false, |_| false), want);
+        assert!(allowed(want.clone(), true, |_| false).is_empty());
+        assert_eq!(allowed(want, true, |e| e == "zip"), ["zip"]);
+    }
+
+    #[test]
+    fn the_program_says_whose_pane_it_is() {
+        assert_eq!(Host::of_program(r"C:\Program Files\Microsoft Office\root\Office16\OUTLOOK.EXE"), Host::Outlook);
+        assert_eq!(Host::of_program(r"C:\Windows\explorer.exe"), Host::Explorer);
+        assert_eq!(Host::of_program(""), Host::Explorer);
+        for h in HOSTS {
+            assert_eq!(Host::from_name(h.name()), Some(h));
+        }
+    }
+
+    #[test]
     fn a_class_id_is_written_as_windows_does() {
         assert_eq!(braced(0x8895b1c6_b41f_4c1c_a562_0d564250836f), "{8895B1C6-B41F-4C1C-A562-0D564250836F}");
     }
@@ -195,9 +296,9 @@ mod tests {
         use crate::cli::{pane_viewer_args, parse, Role};
         let role = parse(["--preview-pane", ".md", "-Embedding"].map(String::from).to_vec());
         assert_eq!(role, Role::PreviewPane(".md".into()));
-        let args = pane_viewer_args(std::path::Path::new("--x.md"), false).into_iter().map(|a| a.into_string().unwrap()).collect();
+        let args = pane_viewer_args(std::path::Path::new("--x.md"), Host::Outlook, false).into_iter().map(|a| a.into_string().unwrap()).collect();
         let Role::Viewer(v) = parse(args) else { panic!("not a Viewer") };
-        assert!(v.pane && v.from_helper && v.file.to_str() == Some("--x.md"));
+        assert!(v.pane == Some(Host::Outlook) && v.from_helper && v.file.to_str() == Some("--x.md"));
     }
 
     #[test]
@@ -205,6 +306,8 @@ mod tests {
         let shown = |n: &str| shown_name(std::path::Path::new(n));
         assert_eq!(shown("/t/qlite-pane-57296-2-corrupt-1.docx"), "corrupt-1.docx");
         assert_eq!(shown("/t/a.docx"), "a.docx");
+        let from_internet = |n: &str| crate::documents::linked::from_internet(std::path::Path::new(n));
+        assert!(from_internet("/t/qlite-pane-57296-2-a.md") && !from_internet("/t/a.md"));
         assert_eq!(shown("/t/qlite-pane-x-2-a.md"), "qlite-pane-x-2-a.md");
         assert_eq!(shown("/t/qlite-pane-1-2-"), "qlite-pane-1-2-");
     }

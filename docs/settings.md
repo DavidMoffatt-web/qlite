@@ -27,6 +27,7 @@ A new file lists every setting with a comment saying what it does. The main sect
 | `[keys]` | `preview`: the key that opens and closes a preview. |
 | `[apps]` | [Other file managers](file-managers.md) (experimental). |
 | `[preview_pane]` | `types`: qlite in Outlook's and File Explorer's own preview pane: `"off"` (the default), `"markdown"` or `"all"`. See [Outlook's and Explorer's preview pane](#outlooks-and-explorers-preview-pane). |
+| `[explorer_pane]`, `[outlook_pane]` | `pdf`, `pptx`, `tiff`, `image` (`"fill"` or `"fit"`) and `thumbnails`, as under `[view]`, for previews in File Explorer's pane and in classic Outlook. The Fill / Fit button and T there change these; `[view]` is for the preview Space opens. |
 | `[security]` | `sandbox`: the preview lock-down. `container`: also run previews in an AppContainer, so a preview can read only the file it shows and can't use the network (on by default; needs `sandbox`). `trusted_servers`: computers pictures in a Markdown or SVG file may load from without asking, like `["fs01", "files.corp.local", "*.corp.local"]`: exact names, `*.corp.local` for a whole domain, and a short name also covers its full name in this computer's own domain; a WebDAV address with a port needs its own entry. See [Security and privacy](security-and-privacy.md). |
 | `[updates]` | `check`: the update check when the settings window opens. `channel`: which builds it offers: `"stable"` (releases, the default), `"beta"` (beta builds too) or `"test"` (test builds too). See [Beta and test builds](security-and-privacy.md#beta-and-test-builds). |
 | `[window]` | Where the preview was last left. Delete these lines to have it open beside Explorer again. |
@@ -96,10 +97,20 @@ sandbox as its other previews. On the File managers tab, set **In Outlook's and 
 - It takes the place of the previewers used now for those types, for you only, in both programs.
   **Off** puts them back. Set it to Off before you delete qlite's folder.
 - qlite has to be running; otherwise the pane says so.
+- Classic Outlook needs one step by an administrator first, once per computer: install qlite in
+  Program Files, right-click `qlite.exe`, choose **Run as administrator** and tick **Let classic
+  Outlook use qlite's previews**. Until then, on a computer with classic Outlook, this setting has
+  no effect in either program and the previews used now stay. Restart Outlook after turning it on.
+- Outlook may first ask you to confirm each kind of file, with a page about trustworthy sources.
+  That page is Outlook's.
+- Fill / Fit and the page thumbnails are remembered separately for File Explorer's pane, for
+  Outlook and for Space.
 - Double-clicking a file and Space work as before.
-- Files marked as downloaded show on Windows 11. Elsewhere File Explorer may still show its own
-  warning in their place. qlite never removes the mark.
-- It has been tested in File Explorer on Windows 11, not yet in Outlook. The new Outlook can't use it.
+- Files marked as downloaded show on Windows 11 24H2 and later. Elsewhere File Explorer may still
+  show its own warning in their place, so there qlite leaves JPEG, PNG, GIF, BMP, TIFF and icon
+  files to Windows, which shows them without it. qlite never removes the mark.
+- Tested so far in File Explorer on Windows 11 and, for zip and PDF files, in classic Outlook
+  (Microsoft 365) on Windows Server 2022. The new Outlook can't use it.
 
 ## Portable
 

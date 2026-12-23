@@ -86,6 +86,7 @@ const ID_APP: i32 = 240; // .. +3
 const ID_SPACE: i32 = 245;
 /// Outlook's and Explorer's preview panes: a list of [`PANE_LABELS`].
 const ID_PANE: i32 = 246;
+const ID_PANENOTE: i32 = 247;
 const ID_ROWS: i32 = 250;
 const ID_COLS: i32 = 251;
 const ID_SANDBOX: i32 = 252;
@@ -126,6 +127,8 @@ const ID_OK: i32 = 1; // IDOK: Enter
 const ID_CANCEL: i32 = 2; // IDCANCEL: Esc
 const ID_APPLY: i32 = 262;
 
+/// Under the list while classic Outlook is there and not set up.
+const PANE_NOT_SET_UP: &str = "No effect yet: classic Outlook needs an administrator to allow it first, in the qlite administrator window. Your current previews stay.";
 /// What [`qlite::pane::TYPES`] are called, in its order.
 const PANE_LABELS: [&str; 3] = ["Off", "Markdown (.md) only, to try it", "Every type qlite reads"];
 
@@ -595,14 +598,18 @@ unsafe fn build(hinst: HINSTANCE) {
     let keepers: Vec<&str> = opt_in_apps().filter(|m| spec(*m).keeps_space).map(|m| spec(m).name).collect();
     let space_y = 64 + group_h + 12;
     check(apps, ID_SPACE, &format!("Let Space reach {} too", keepers.join(" or ")), (10, space_y, 440, 22));
-    note(apps, -1, "Off keeps their own side panel or preview from opening next to qlite's.", (28, space_y + 24, 420, 30));
+    note(apps, -1, "Off keeps their own side panel or preview from opening next to qlite's.", (28, space_y + 24, 432, 18));
 
-    let pane_y = space_y + 60;
+    let pane_y = space_y + 48;
     label(apps, "In Outlook's and Explorer's pane (test):", (10, pane_y + 4, 246, 20));
     let pane = add(apps, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_PANE, (258, pane_y, 202, 200), Ink::Normal);
     for name in PANE_LABELS.iter().chain(admin.then_some(&USERS_CHOOSE)) {
         let t = wide(name);
         SendMessageW(pane, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
+    }
+
+    if super::pane::classic_outlook() && super::pane::machine() == super::pane::Machine::No {
+        note(apps, ID_PANENOTE, PANE_NOT_SET_UP, (28, pane_y + 26, 432, 32));
     }
 
     // Advanced.

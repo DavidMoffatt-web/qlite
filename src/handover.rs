@@ -14,6 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::documents::ViewMode;
+use crate::pane::Host;
 use crate::settings::{apply_edits, edits, Change, Settings, WindowRect, VIEWS};
 
 /// Named objects under `Local\` live in the session's own namespace, so each user on a
@@ -300,17 +301,18 @@ pub fn parse_player_request(data: &str) -> Option<DecoderRequest> {
 /// process handle in the handler, or 0.
 pub const SPAWN_PANE_VIEWER: usize = 0x716c_7076; // "qlpv"
 
-/// The data of a [`SPAWN_PANE_VIEWER`] message: `pid|file`.
-pub fn pane_request(pid: u32, file: isize) -> String {
-    format!("{pid}|{file}")
+/// The data of a [`SPAWN_PANE_VIEWER`] message: `pid|file|host`.
+pub fn pane_request(pid: u32, file: isize, host: Host) -> String {
+    format!("{pid}|{file}|{}", host.name())
 }
 
-/// The handler's process id and its handle to the file in a [`SPAWN_PANE_VIEWER`] message, or
+/// The handler's process id, its handle to the file and whose pane it is in, from a [`SPAWN_PANE_VIEWER`] message, or
 /// None. Whose handle it is and which file it opened are the broker's checks.
-pub fn parse_pane_request(data: &str) -> Option<(u32, isize)> {
-    let (pid, file) = data.split_once('|')?;
-    let (pid, file) = (pid.parse().ok()?, file.parse().ok()?);
-    (pid != 0 && file > 0 && file % 4 == 0).then_some((pid, file))
+pub fn parse_pane_request(data: &str) -> Option<(u32, isize, Host)> {
+    let mut parts = data.splitn(3, '|');
+    let (pid, file) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    let host = Host::from_name(parts.next()?)?;
+    (pid != 0 && file > 0 && file % 4 == 0).then_some((pid, file, host))
 }
 
 /// The request in a [`SPAWN_DECODER`] message. A sandboxed Viewer sends it, so anything
@@ -568,6 +570,8 @@ pub fn save_message(change: &Change) -> Option<String> {
         Change::View(key, mode) => Some(format!("view:{key}={}", mode.name())),
         Change::Volume(v) => Some(format!("volume:{v}")),
         Change::Thumbnails(on) => Some(format!("thumbnails:{on}")),
+        Change::PaneView(host, key, mode) => Some(format!("view-{}:{key}={}", host.name(), mode.name())),
+        Change::PaneThumbnails(host, on) => Some(format!("thumbnails-{}:{on}", host.name())),
         Change::Theme(_) => None,
     }
 }
@@ -576,7 +580,17 @@ pub fn save_message(change: &Change) -> Option<String> {
 /// nobody vouches for, so anything but a sensible placement, a known Fill/Fit choice, a
 /// volume from 0 to 100 or thumbnails on or off is refused.
 pub fn parse_save(data: &str) -> Option<Change> {
-    match data.split_once(':')? {
+    let (what, value) = data.split_once(':')?;
+    if let Some((what, host)) = what.split_once('-') {
+        let host = Host::from_name(host)?;
+        return match (what, value) {
+            ("view", view) => parse_view(view).map(|(key, mode)| Change::PaneView(host, key, mode)),
+            ("thumbnails", "true") => Some(Change::PaneThumbnails(host, true)),
+            ("thumbnails", "false") => Some(Change::PaneThumbnails(host, false)),
+            _ => None,
+        };
+    }
+    match (what, value) {
         ("window", rect) => parse_window(rect).map(Change::Window),
         ("view", view) => parse_view(view).map(|(key, mode)| Change::View(key, mode)),
         ("volume", v) => crate::settings::parse_volume(v).map(Change::Volume),

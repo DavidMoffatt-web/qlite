@@ -31,6 +31,7 @@ fn kind(p: &Path) -> &'static str {
         Opened::File(_) => "file",
         Opened::Dir(_) => "dir",
         Opened::Skip => "skip",
+        Opened::Sparse => "sparse",
     }
 }
 

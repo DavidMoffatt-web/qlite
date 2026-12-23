@@ -168,7 +168,7 @@ impl LinkStrip {
             _ if self.failed.is_some() => (format!("Pictures on {names} couldn't be loaded"), self.failed.clone().unwrap_or_default()),
             _ if self.from_internet => (
                 format!("Pictures on {names} weren't loaded"),
-                "This file came from the Internet. Opening them would send your Windows sign-in to that computer.".to_string(),
+                "Not for a file from the Internet or in a preview pane: opening them would send your Windows sign-in to that computer.".to_string(),
             ),
             _ => (
                 format!("Pictures on {names} weren't loaded"),
@@ -461,7 +461,7 @@ mod tests {
         let vp = Viewport::new(900, 600);
         let f = doc.view(&vp, &FixedMeasure);
         let texts = f.texts();
-        assert!(texts.iter().any(|t| t.contains("came from the Internet")), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("from the Internet")), "{texts:?}");
         assert!(!texts.contains(&"Load pictures"));
         assert!(texts.contains(&"Hide"));
     }

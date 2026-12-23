@@ -22,7 +22,7 @@ use std::{
 use qlite::{
     debug::Event,
     launch::Launch,
-    pane::{self, Before, Types},
+    pane::{self, Before, Host, Types},
 };
 use windows::{
     core::{implement, w, Error, IUnknown, Interface, Result, GUID, HRESULT, PCWSTR, PWSTR},
@@ -37,7 +37,7 @@ use windows::{
             Ole::{IObjectWithSite, IObjectWithSite_Impl, IOleWindow, IOleWindow_Impl},
             Registry::{
                 RegCloseKey, RegDeleteKeyValueW, RegDeleteKeyW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegSetKeyValueW, HKEY,
-                HKEY_CURRENT_USER, KEY_READ, REG_DWORD, REG_SZ, RRF_RT_REG_SZ,
+                HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
             },
             Threading::{
                 GetProcessId, TerminateProcess, WaitForSingleObject,
@@ -51,7 +51,7 @@ use windows::{
                 SHChangeNotify, ASSOCF_NONE, ASSOCSTR, ASSOCSTR_PROGID, ASSOCSTR_SHELLEXTENSION, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
             },
             WindowsAndMessaging::{
-                DefWindowProcW, LoadCursorW, CS_DBLCLKS, IDC_ARROW, WM_CAPTURECHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                DefWindowProcW, GetAncestor, LoadCursorW, GA_ROOT, CS_DBLCLKS, IDC_ARROW, WM_CAPTURECHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
                 WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WS_DISABLED, GetWindow, RegisterClassW, ShowWindow, GW_CHILD, WM_ERASEBKGND, WM_KEYDOWN, WNDCLASSW,
                 WS_EX_NOPARENTNOTIFY, CreateWindowExW, DestroyWindow, SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_VISIBLE, DispatchMessageW, FindWindowExW, GetMessageW, GetWindowThreadProcessId, PostMessageW, PostQuitMessage, SetParent, SetTimer,
                 SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, TranslateMessage, GWL_STYLE, HWND_TOP, MSG, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED,
@@ -74,9 +74,12 @@ const HANDLER_KIND: &str = "{8895b1c6-b41f-4c1c-a562-0d564250836f}";
 /// one file, and this module starts it in the AppContainer or not at all. The mark stays on the
 /// file. Not documented by Microsoft; seen working on Windows 11 (2026-12-23).
 const UNTRUSTED: &str = "AutomaticallyPreviewUntrustedFiles";
+/// A class's name for people. Outlook leaves a previewer without one out of its list, and then
+/// says no previewer is installed (seen on Outlook 16.0.20625, 2026-12-23).
+const DISPLAY_NAME: &str = "DisplayName";
 /// The mouse left the window (Win32::UI::Controls, a feature qlite doesn't build).
 const WM_MOUSELEAVE: u32 = 0x02A3;
-/// The user's list of preview handlers.
+/// The list of preview handlers, the user's or the machine's.
 const HANDLER_LIST: &str = r"Software\Microsoft\Windows\CurrentVersion\PreviewHandlers";
 /// qlite's own notes of what was there before: one value per key it wrote.
 const NOTES: &str = r"Software\qlite\Pane\Before";
@@ -85,6 +88,10 @@ const REGISTERED: &str = r"Software\qlite\Pane\Types";
 /// Holds [`LIST_PARTS`]: how much of [`HANDLER_LIST`] was there before qlite.
 const PANE: &str = r"Software\qlite\Pane";
 const LIST_PARTS: &str = "ListParts";
+/// And how much of [`CLASSES_32`] was.
+const CLASS_PARTS: &str = "ClassParts";
+/// Where 32-bit programs, such as a 32-bit Outlook, look classes up.
+const CLASSES_32: &str = r"Software\Classes\Wow6432Node\CLSID";
 
 /// The largest attachment copied for a preview.
 const MAX_COPY: u64 = 256 << 20;
@@ -362,7 +369,7 @@ impl Handler {
         let source = source.ok_or_else(|| failed("no attachment given"))?;
         let copy = copy_out(&source, &self.ext)?;
         let copied = started.elapsed();
-        let (process, window) = ask_for_viewer(&copy)?;
+        let (process, window) = ask_for_viewer(&copy, host_of(parent))?;
         let ready = started.elapsed();
         let frame;
         unsafe {
@@ -495,6 +502,20 @@ impl IPreviewHandler_Impl for Handler_Impl {
     }
 }
 
+/// Whose pane the window `parent` is: the program of the window it is in at the top. The pane's
+/// own window may be one of Windows' helper prevhost.exe.
+fn host_of(parent: HWND) -> Host {
+    let program = |hwnd: HWND| {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        super::file_managers::image_name(pid).unwrap_or_default()
+    };
+    let exe = program(unsafe { GetAncestor(parent, GA_ROOT) });
+    let host = Host::of_program(&exe);
+    trace(&format!("pane: in {} ({exe}, {})", host.name(), program(parent)));
+    host
+}
+
 /// Where [`copy_out`] writes: in LocalLow, since Windows starts a preview handler at low
 /// integrity, which can't write in %TEMP%.
 fn copies_folder() -> Option<PathBuf> {
@@ -566,17 +587,17 @@ fn copy_out(source: &Source, ext: &str) -> Result<std::fs::File> {
 
 /// Whether `path` is a copy [`copy_out`] made.
 pub fn is_copy(path: &Path) -> bool {
-    let named = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(pane::COPY_PREFIX));
     let folder = |p: &Path| p.to_string_lossy().to_lowercase();
-    named && copies_folder().zip(path.parent()).is_some_and(|(ours, its)| folder(&ours) == folder(its))
+    pane::is_copy_name(path) && copies_folder().zip(path.parent()).is_some_and(|(ours, its)| folder(&ours) == folder(its))
 }
 
-/// In the Helper: starts a Viewer for `path` in the AppContainer, and nowhere else.
-pub fn start_viewer(path: &Path) -> std::result::Result<HANDLE, String> {
+/// In the Helper: starts a Viewer for `path`, for a pane of `host`, in the AppContainer and
+/// nowhere else.
+pub fn start_viewer(path: &Path, host: Host) -> std::result::Result<HANDLE, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let settings_path = qlite::settings::default_path();
     let (user, admin) = super::helper::container_texts(settings_path.as_deref()).ok_or("settings file unreadable")?;
-    let line = qlite::cli::pane_viewer_args(path, super::debug::on());
+    let line = qlite::cli::pane_viewer_args(path, host, super::debug::on());
     let args: Vec<&std::ffi::OsStr> = line.iter().map(|a| a.as_os_str()).collect();
     let _spawning = super::low_spawn::spawn_lock();
     let log = super::debug::for_viewer();
@@ -589,9 +610,9 @@ pub fn start_viewer(path: &Path) -> std::result::Result<HANDLE, String> {
 }
 
 /// Has the Helper start a Viewer for the copy open in `file`, and waits for its window.
-fn ask_for_viewer(file: &std::fs::File) -> Result<(HANDLE, HWND)> {
+fn ask_for_viewer(file: &std::fs::File, host: Host) -> Result<(HANDLE, HWND)> {
     let broker = super::decoder_broker::window().ok_or_else(|| failed("qlite isn't running. Start it, then select the file again"))?;
-    let request = qlite::handover::pane_request(std::process::id(), file.as_raw_handle() as isize);
+    let request = qlite::handover::pane_request(std::process::id(), file.as_raw_handle() as isize, host);
     let answer = super::decoder_broker::ask(broker, qlite::handover::SPAWN_PANE_VIEWER, &request, START_LIMIT_MS);
     let process = answer.filter(|&h| h != 0).map(|h| HANDLE(h as *mut c_void)).ok_or_else(|| failed("the Helper started no Viewer"))?;
     let pid = unsafe { GetProcessId(process) };
@@ -630,7 +651,102 @@ fn window_of(pid: u32) -> Option<HWND> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The registration: this user's part of the registry only (HKEY_CURRENT_USER).
+// The registration: this user's part of the registry (HKEY_CURRENT_USER). Classic Outlook also
+// wants the classes in the machine's part, which an administrator writes once
+// ([`set_machine`]); those alone take over no file type.
+
+const USER: HKEY = HKEY_CURRENT_USER;
+const MACHINE: HKEY = HKEY_LOCAL_MACHINE;
+
+/// Whether classic Outlook is installed.
+pub fn classic_outlook() -> bool {
+    let exe = value(MACHINE, r"Software\Microsoft\Windows\CurrentVersion\App Paths\OUTLOOK.EXE", "");
+    exe.is_some_and(|e| Path::new(e.trim().trim_matches('"')).is_file())
+}
+
+/// Whether `ext`'s class is in the machine's part as Outlook wants it: with the name, and a
+/// program to start, for 64-bit and 32-bit programs, and in the list of previewers.
+fn machine_has(ext: &str) -> bool {
+    let class = |k: &String| value(MACHINE, k, DISPLAY_NAME).is_some() && value(MACHINE, &format!("{k}\\LocalServer32"), "").is_some();
+    class_keys(ext).iter().all(class) && value(MACHINE, HANDLER_LIST, &pane::braced(pane::clsid(ext))).is_some()
+}
+
+/// What an administrator has set up for the whole computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Machine {
+    No,
+    /// Some types only: this version reads more than the one that did it, or it was cut short.
+    Some,
+    All,
+}
+
+pub fn machine() -> Machine {
+    let all = Types::All.extensions();
+    match all.iter().filter(|e| machine_has(e)).count() {
+        0 => Machine::No,
+        n if n == all.len() => Machine::All,
+        _ => Machine::Some,
+    }
+}
+
+/// The qlite.exe the machine's classes start, as the command line there gives it.
+pub fn machine_command() -> Option<String> {
+    let [class, _] = class_keys("zip");
+    value(MACHINE, &format!("{class}\\LocalServer32"), "")
+}
+
+/// Writes the machine's classes, starting `exe`, for every type qlite reads. Needs an
+/// administrator. If one can't be written, none stays.
+pub fn set_machine(exe: &Path) -> Result<()> {
+    let write = |ext: &str| -> Result<()> {
+        let name = class_name(ext);
+        for class in class_keys(ext) {
+            set(MACHINE, &class, "", &name)?;
+            set(MACHINE, &class, DISPLAY_NAME, &name)?;
+            set(MACHINE, &format!("{class}\\LocalServer32"), "", &command(exe, ext))?;
+        }
+        set(MACHINE, HANDLER_LIST, &pane::braced(pane::clsid(ext)), &name)
+    };
+    Types::All.extensions().into_iter().try_for_each(write).inspect_err(|_| {
+        let _ = clear_machine();
+    })
+}
+
+/// Removes them again: only ids of qlite's own, those of a type only another version reads
+/// included. Each value is removed by name, and a key only once it is empty.
+pub fn clear_machine() -> Result<()> {
+    let ours = || values(MACHINE, HANDLER_LIST).into_iter().filter(|v| pane::is_ours(v));
+    let mut classes: Vec<String> = Types::All.extensions().iter().map(|e| pane::braced(pane::clsid(e))).chain(ours()).collect();
+    classes.sort_unstable();
+    classes.dedup();
+    for class in &classes {
+        remove_class(MACHINE, class);
+        clear(MACHINE, HANDLER_LIST, class);
+    }
+    let left = ours().next().is_some() || machine() != Machine::No;
+    if left { Err(Error::from(windows::Win32::Foundation::E_ACCESSDENIED)) } else { Ok(()) }
+}
+
+/// Removes the values qlite writes for the class `id` under `root`, and its keys once empty.
+fn remove_class(root: HKEY, id: &str) {
+    for class in class_keys_of(id) {
+        let server = format!("{class}\\LocalServer32");
+        clear(root, &server, "");
+        for name in ["", DISPLAY_NAME, UNTRUSTED] {
+            clear(root, &class, name);
+        }
+        remove_empty(root, &server, class.split('\\').count() - 1);
+    }
+}
+
+/// What starts the handler for `ext`.
+fn command(exe: &Path, ext: &str) -> String {
+    format!("\"{}\" --preview-pane .{ext}", exe.display())
+}
+
+fn class_name(ext: &str) -> String {
+    format!("qlite preview (.{ext})")
+}
 
 /// Makes this user's registration match `types`, on a thread of its own. With the pane off and
 /// never used, this reads one registry key.
@@ -639,40 +755,53 @@ pub fn apply(types: Types) {
     std::thread::spawn(move || {
         let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(exe) = std::env::current_exe() else { return };
-        let command = |ext: &str| format!("\"{}\" --preview-pane .{ext}", exe.display());
-        let want = types.extensions();
-        let have = values(REGISTERED);
-        if value(PANE, LIST_PARTS).is_none() && !want.is_empty() {
-            let _ = set(PANE, LIST_PARTS, &parts_there(HANDLER_LIST).to_string());
+        let command = |ext: &str| command(&exe, ext);
+        let mut want = types.extensions_on(super::theme::build(), text_previewer_declares());
+        if !want.is_empty() {
+            let all = want.len();
+            want = pane::allowed(want, classic_outlook(), machine_has);
+            if want.len() < all {
+                trace(&format!("pane: {} types left alone, not set up for classic Outlook", all - want.len()));
+            }
         }
-        let gone: Vec<&String> = have.iter().filter(|e| !want.contains(&e.as_str())).collect();
-        // The list follows a roaming profile to another computer, the classes don't.
-        let class_there = |e: &str| value(&format!("{}\\LocalServer32", class_key(e)), "").is_some();
+        let have = values(USER, REGISTERED);
+        if value(USER, PANE, LIST_PARTS).is_none() && !want.is_empty() {
+            let _ = set(USER, PANE, LIST_PARTS, &parts_there(USER, HANDLER_LIST).to_string());
+        }
+        if value(USER, PANE, CLASS_PARTS).is_none() && !want.is_empty() {
+            let _ = set(USER, PANE, CLASS_PARTS, &parts_there(USER, CLASSES_32).to_string());
+        }
+        let gone: Vec<&str> = have.iter().map(String::as_str).filter(|e| !want.contains(e)).collect();
+        // The list follows a roaming profile to another computer, the classes don't. Nor does an
+        // earlier test build's class have the name.
+        let class_there = |e: &str| class_keys(e).iter().all(|k| value(USER, &format!("{k}\\LocalServer32"), "").is_some() && value(USER, k, DISPLAY_NAME).is_some());
         let new: Vec<&str> = want.iter().copied().filter(|e| !have.iter().any(|h| h == e) || !class_there(e)).collect();
-        for ext in &gone {
-            unregister(ext);
-        }
+        unregister(&gone);
         for ext in &new {
             if let Err(e) = register(ext, &command(ext)) {
                 let error = format!(".{ext}: {e}");
                 super::debug::emit(|| Event::ContainerError { step: "pane register", error: &error });
-                unregister(ext);
+                unregister(&[ext]);
             }
         }
         // Another folder than last time (an update, or a copy moved): point Windows here.
         for ext in want.iter().filter(|e| !new.contains(e)) {
-            let key = format!("{}\\LocalServer32", class_key(ext));
-            if value(&key, "").as_deref() != Some(command(ext).as_str()) {
-                let _ = set(&key, "", &command(ext));
+            for class in class_keys(ext) {
+                let key = format!("{class}\\LocalServer32");
+                if value(USER, &key, "").as_deref() != Some(command(ext).as_str()) {
+                    let _ = set(USER, &key, "", &command(ext));
+                }
             }
         }
         if want.is_empty() && !gone.is_empty() {
             // Off: leave no empty key of qlite's behind.
-            let keep = value(PANE, LIST_PARTS).and_then(|p| p.parse().ok()).unwrap_or(usize::MAX);
-            remove_empty(HANDLER_LIST, keep);
-            clear(PANE, LIST_PARTS);
-            remove_empty(REGISTERED, 3);
-            remove_empty(NOTES, 1);
+            for (parts, key) in [(LIST_PARTS, HANDLER_LIST), (CLASS_PARTS, CLASSES_32)] {
+                let keep = value(USER, PANE, parts).and_then(|p| p.parse().ok()).unwrap_or(usize::MAX);
+                remove_empty(USER, key, keep);
+                clear(USER, PANE, parts);
+            }
+            remove_empty(USER, REGISTERED, 3);
+            remove_empty(USER, NOTES, 1);
         }
         if !gone.is_empty() || !new.is_empty() {
             unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
@@ -681,19 +810,38 @@ pub fn apply(types: Types) {
     });
 }
 
-fn class_key(ext: &str) -> String {
-    format!(r"Software\Classes\CLSID\{}", pane::braced(pane::clsid(ext)))
+/// The keys of `ext`'s class: as 64-bit programs see it, and as 32-bit ones do.
+fn class_keys(ext: &str) -> [String; 2] {
+    class_keys_of(&pane::braced(pane::clsid(ext)))
+}
+
+fn class_keys_of(id: &str) -> [String; 2] {
+    [r"Software\Classes\CLSID", CLASSES_32].map(|k| format!("{k}\\{id}"))
+}
+
+/// Whether Windows' own text previewer says [`UNTRUSTED`] of itself: this Windows knows it.
+fn text_previewer_declares() -> bool {
+    let (mut on, mut bytes) = (0u32, 4u32);
+    let class = w!(r"SOFTWARE\Classes\CLSID\{1531d583-8375-4d3f-b5fb-d23bbd169f22}");
+    let name = wide(UNTRUSTED);
+    let read = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, class, PCWSTR(name.as_ptr()), RRF_RT_REG_DWORD, None, Some(std::ptr::from_mut(&mut on).cast()), Some(&mut bytes))
+    };
+    read.is_ok() && on == 1
 }
 
 /// Registers qlite as `ext`'s preview handler, noting first what was there.
 fn register(ext: &str, command: &str) -> Result<()> {
     let ours = pane::braced(pane::clsid(ext));
-    set(REGISTERED, ext, "")?;
-    let name = format!("qlite preview (.{ext})");
-    set(&class_key(ext), "", &name)?;
-    set_number(&class_key(ext), UNTRUSTED, 1)?;
-    set(&format!("{}\\LocalServer32", class_key(ext)), "", command)?;
-    set(HANDLER_LIST, &ours, &name)?;
+    set(USER, REGISTERED, ext, "")?;
+    let name = class_name(ext);
+    for class in class_keys(ext) {
+        set(USER, &class, "", &name)?;
+        set(USER, &class, DISPLAY_NAME, &name)?;
+        set_number(USER, &class, UNTRUSTED, 1)?;
+        set(USER, &format!("{class}\\LocalServer32"), "", command)?;
+    }
+    set(USER, HANDLER_LIST, &ours, &name)?;
     note_and_set(&format!(r"Software\Classes\.{ext}\shellex\{HANDLER_KIND}"), &ours)?;
     // The type's program may name a handler of its own, which goes before the extension's.
     if !handler_of(ext).is_some_and(|h| h.eq_ignore_ascii_case(&ours)) {
@@ -704,47 +852,49 @@ fn register(ext: &str, command: &str) -> Result<()> {
     Ok(())
 }
 
-/// Puts back everything [`register`] changed for `ext`.
-fn unregister(ext: &str) {
-    let ours = pane::braced(pane::clsid(ext));
-    for key in values(NOTES) {
+/// Puts back everything [`register`] changed for `gone`. The notes are gone through once,
+/// however many types go: once for each type took 11 s for all of them on a Shared host.
+fn unregister(gone: &[&str]) {
+    if gone.is_empty() {
+        return;
+    }
+    let ours: Vec<String> = gone.iter().map(|ext| pane::braced(pane::clsid(ext))).collect();
+    for key in values(USER, NOTES) {
         // Only where qlite's own class still is: whatever another program wrote since stays.
-        let Some(before) = value(NOTES, &key).as_deref().and_then(Before::decode) else { continue };
-        let now = value(&key, "").unwrap_or_default();
-        if !now.eq_ignore_ascii_case(&ours) {
+        let Some(before) = value(USER, NOTES, &key).as_deref().and_then(Before::decode) else { continue };
+        let now = value(USER, &key, "").unwrap_or_default();
+        if !ours.iter().any(|class| class.eq_ignore_ascii_case(&now)) {
             if !pane::is_ours(&now) {
-                clear(NOTES, &key);
+                clear(USER, NOTES, &key);
             }
             continue;
         }
         match &before.value {
             Some(v) => {
-                let _ = set(&key, "", v);
+                let _ = set(USER, &key, "", v);
             }
             None => {
-                clear(&key, "");
-                remove_empty(&key, before.parts);
+                clear(USER, &key, "");
+                remove_empty(USER, &key, before.parts);
             }
         }
-        clear(NOTES, &key);
+        clear(USER, NOTES, &key);
     }
-    clear(HANDLER_LIST, &ours);
-    let class = class_key(ext);
-    clear(&format!("{class}\\LocalServer32"), "");
-    clear(&class, "");
-    clear(&class, UNTRUSTED);
-    remove_empty(&format!("{class}\\LocalServer32"), class.split('\\').count() - 1);
-    clear(REGISTERED, ext);
+    for (ext, class_id) in gone.iter().zip(&ours) {
+        clear(USER, HANDLER_LIST, class_id);
+        remove_class(USER, class_id);
+        clear(USER, REGISTERED, ext);
+    }
 }
 
 /// Writes `ours` as `key`'s default value, after noting what was there (once: a note already
 /// made is of the time before qlite).
 fn note_and_set(key: &str, ours: &str) -> Result<()> {
-    if value(NOTES, key).is_none() {
-        let before = Before { parts: parts_there(key), value: value(key, "") };
-        set(NOTES, key, &before.encode())?;
+    if value(USER, NOTES, key).is_none() {
+        let before = Before { parts: parts_there(USER, key), value: value(USER, key, "") };
+        set(USER, NOTES, key, &before.encode())?;
     }
-    set(key, "", ours)
+    set(USER, key, "", ours)
 }
 
 /// The preview handler Windows uses for `ext` now.
@@ -768,44 +918,44 @@ fn text(buf: &[u16]) -> String {
 }
 
 /// The string value `name` ("" for the default one) of `key`.
-fn value(key: &str, name: &str) -> Option<String> {
+fn value(root: HKEY, key: &str, name: &str) -> Option<String> {
     let (key, name) = (wide(key), wide(name));
     let mut buf = [0u16; 2048];
     let mut bytes = std::mem::size_of_val(&buf) as u32;
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut bytes)) }
+    unsafe { RegGetValueW(root, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut bytes)) }
         .is_ok()
         .then(|| text(&buf))
 }
 
-fn set(key: &str, name: &str, data: &str) -> Result<()> {
+fn set(root: HKEY, key: &str, name: &str, data: &str) -> Result<()> {
     let (key, name, data) = (wide(key), wide(name), wide(data));
     unsafe {
-        RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), REG_SZ.0, Some(data.as_ptr().cast()), (data.len() * 2) as u32).ok()
+        RegSetKeyValueW(root, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), REG_SZ.0, Some(data.as_ptr().cast()), (data.len() * 2) as u32).ok()
     }
 }
 
-fn set_number(key: &str, name: &str, data: u32) -> Result<()> {
+fn set_number(root: HKEY, key: &str, name: &str, data: u32) -> Result<()> {
     let (key, name) = (wide(key), wide(name));
-    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), REG_DWORD.0, Some(std::ptr::from_ref(&data).cast()), 4).ok() }
+    unsafe { RegSetKeyValueW(root, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), REG_DWORD.0, Some(std::ptr::from_ref(&data).cast()), 4).ok() }
 }
 
 /// Removes one value. The key stays.
-fn clear(key: &str, name: &str) {
+fn clear(root: HKEY, key: &str, name: &str) {
     let (key, name) = (wide(key), wide(name));
     unsafe {
-        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()));
+        let _ = RegDeleteKeyValueW(root, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()));
     }
 }
 
-fn open(key: &str) -> Option<HKEY> {
+fn open(root: HKEY, key: &str) -> Option<HKEY> {
     let key = wide(key);
     let mut h = HKEY::default();
-    unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), 0, KEY_READ, &mut h) }.is_ok().then_some(h)
+    unsafe { RegOpenKeyExW(root, PCWSTR(key.as_ptr()), 0, KEY_READ, &mut h) }.is_ok().then_some(h)
 }
 
 /// The names of `key`'s values.
-fn values(key: &str) -> Vec<String> {
-    let Some(h) = open(key) else { return Vec::new() };
+fn values(root: HKEY, key: &str) -> Vec<String> {
+    let Some(h) = open(root, key) else { return Vec::new() };
     let mut out = Vec::new();
     let mut buf = [0u16; 1024];
     loop {
@@ -823,18 +973,18 @@ fn values(key: &str) -> Vec<String> {
 }
 
 /// How many of `key`'s leading path parts are there.
-fn parts_there(key: &str) -> usize {
+fn parts_there(root: HKEY, key: &str) -> usize {
     let parts: Vec<&str> = key.split('\\').collect();
-    (1..=parts.len()).take_while(|n| open(&parts[..*n].join("\\")).map(|h| unsafe { RegCloseKey(h) }).is_some()).count()
+    (1..=parts.len()).take_while(|n| open(root, &parts[..*n].join("\\")).map(|h| unsafe { RegCloseKey(h) }).is_some()).count()
 }
 
 /// Removes `key` and its parents down to its first `keep` parts, as long as each is empty.
-fn remove_empty(key: &str, keep: usize) {
+fn remove_empty(root: HKEY, key: &str, keep: usize) {
     let parts: Vec<&str> = key.split('\\').collect();
     // Never `Software` itself, whatever the note says.
     for n in (keep.max(1).saturating_add(1)..=parts.len()).rev() {
         let key = parts[..n].join("\\");
-        let Some(h) = open(&key) else { continue };
+        let Some(h) = open(root, &key) else { continue };
         let (mut subkeys, mut values) = (1u32, 1u32);
         unsafe {
             let read = RegQueryInfoKeyW(h, PWSTR::null(), None, None, Some(&mut subkeys), None, None, Some(&mut values), None, None, None, None);
@@ -843,7 +993,67 @@ fn remove_empty(key: &str, keep: usize) {
                 return;
             }
             let key = wide(&key);
-            let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()));
+            let _ = RegDeleteKeyW(root, PCWSTR(key.as_ptr()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Registry::{RegCreateKeyW, RegDeleteTreeW, RegOverridePredefKey};
+
+    /// The machine's part of the registry, for this process: a key of the user's. Undone, and
+    /// that key removed, at the end.
+    struct StandIn(&'static str);
+
+    impl StandIn {
+        fn new(key: &'static str) -> StandIn {
+            let mut h = HKEY::default();
+            let name = wide(key);
+            unsafe {
+                RegCreateKeyW(USER, PCWSTR(name.as_ptr()), &mut h).ok().unwrap();
+                RegOverridePredefKey(MACHINE, h).ok().unwrap();
+                let _ = RegCloseKey(h);
+            }
+            StandIn(key)
+        }
+    }
+
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            let name = wide(self.0);
+            unsafe {
+                let _ = RegOverridePredefKey(MACHINE, HKEY::default());
+                let _ = RegDeleteTreeW(USER, PCWSTR(name.as_ptr()));
+            }
+        }
+    }
+
+    #[test]
+    fn setting_outlook_up_and_taking_it_out_leaves_everything_else() {
+        let _machine = StandIn::new(r"Software\qlite-test-machine");
+        let other = r"Software\Classes\CLSID\{11111111-2222-3333-4444-555555555555}";
+        set(MACHINE, &format!("{other}\\LocalServer32"), "", "other.exe").unwrap();
+        set(MACHINE, HANDLER_LIST, "{11111111-2222-3333-4444-555555555555}", "Other").unwrap();
+        // A type only another version of qlite reads.
+        let later = pane::braced(pane::clsid("notyetatype"));
+        set(MACHINE, HANDLER_LIST, &later, "qlite preview (.notyetatype)").unwrap();
+        set(MACHINE, &format!("Software\\Classes\\CLSID\\{later}"), DISPLAY_NAME, "x").unwrap();
+        assert_eq!(machine(), Machine::No);
+
+        set_machine(Path::new(r"C:\Program Files\qlite\qlite.exe")).unwrap();
+        assert_eq!(machine(), Machine::All);
+        assert_eq!(machine_command().as_deref(), Some(r#""C:\Program Files\qlite\qlite.exe" --preview-pane .zip"#));
+        assert!(machine_has("pdf") && machine_has("xlsx") && machine_has("docx"));
+        assert_eq!(values(MACHINE, HANDLER_LIST).len(), Types::All.extensions().len() + 2);
+
+        clear_machine().unwrap();
+        assert_eq!(machine(), Machine::No);
+        assert_eq!(values(MACHINE, HANDLER_LIST), ["{11111111-2222-3333-4444-555555555555}"]);
+        assert_eq!(value(MACHINE, &format!("{other}\\LocalServer32"), "").as_deref(), Some("other.exe"));
+        for ext in ["zip", "notyetatype"] {
+            assert!(class_keys(ext).iter().all(|k| open(MACHINE, k).is_none()), "{ext}");
         }
     }
 }

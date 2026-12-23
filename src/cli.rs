@@ -36,7 +36,7 @@
 //!   qlite.exe --decode-photo-stdin    the same for a photo the Viewer sends on stdin
 //!   qlite.exe --preview-pane .<ext>   the preview handler for that type in a preview pane,
 //!                                 started by Windows (see `qlite::pane`)
-//!   qlite.exe --pane ... -- <path>    the Viewer it starts, whose window goes in the pane
+//!   qlite.exe --pane <host> -- <path> the Viewer it starts, whose window goes in the pane
 //!   qlite.exe --play-media        a Viewer's throwaway player for a file whose decoder writes
 //!                                 code as it runs (see `qlite::media_pipe`); the file comes
 //!                                 through stdin
@@ -153,8 +153,8 @@ pub struct ViewerArgs {
     pub host: Option<String>,
     /// `--from-helper`: the Helper started this Viewer, so it never asks the Helper back.
     pub from_helper: bool,
-    /// `--pane`: its window goes in another program's preview pane (`crate::pane`).
-    pub pane: bool,
+    /// `--pane explorer|outlook`: its window goes in that program's preview pane (`crate::pane`).
+    pub pane: Option<crate::pane::Host>,
 }
 
 /// What this start asks of the Helper, when it is one the Helper decides: a file to show, or a
@@ -182,7 +182,7 @@ pub fn parse(args: Vec<String>) -> Role {
     let mut decode = None;
     let mut play_media = false;
     let mut settings = false;
-    let mut pane = false;
+    let mut pane = None;
     let mut updated_from = None;
     let (mut admin, mut rollback, mut admin_window, mut admin_settings, mut test_copy) = (false, false, false, false, false);
     let mut copy_out: Option<(Option<isize>, Option<usize>)> = None;
@@ -205,7 +205,7 @@ pub fn parse(args: Vec<String>) -> Role {
             "--copy-out" => copy_out = Some((it.next().and_then(|n| n.parse().ok()), it.next().and_then(|n| n.parse().ok()))),
             // Windows adds `-Embedding` after it: nothing else is read.
             "--preview-pane" => return Role::PreviewPane(it.next().unwrap_or_default()),
-            "--pane" => pane = true,
+            "--pane" => pane = it.next().map(|h| crate::pane::Host::from_name(&h).unwrap_or(crate::pane::Host::Explorer)),
             "--helper" => helper = true,
             "--settings" => settings = true,
             "--bench" => bench = true,
@@ -317,10 +317,10 @@ pub fn viewer_args_refused(file: &Path, failed: bool, refused: Option<&str>, hos
     args
 }
 
-/// [`viewer_args`] for a Viewer in another program's preview pane.
-pub fn pane_viewer_args(file: &Path, debug: bool) -> Vec<OsString> {
+/// [`viewer_args`] for a Viewer in the preview pane of `host`.
+pub fn pane_viewer_args(file: &Path, host: crate::pane::Host, debug: bool) -> Vec<OsString> {
     let mut args = viewer_args(file, false, None, debug);
-    args.insert(0, OsString::from("--pane"));
+    args.splice(0..0, ["--pane", host.name()].map(OsString::from));
     args
 }
 

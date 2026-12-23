@@ -90,7 +90,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         let handle = match intake::read(intake::Window::DecoderBroker, tag, data.as_deref()) {
             Some(Request::SpawnDecoder(r)) => unsafe { serve(&r, Started::Photo) },
             Some(Request::SpawnPlayer(r)) => unsafe { serve(&r, Started::Player) },
-            Some(Request::PaneViewer { pid, file }) => unsafe { serve_pane(pid, file) },
+            Some(Request::PaneViewer { pid, file, host }) => unsafe { serve_pane(pid, file, host) },
             // Files for a Viewer in an AppContainer: on this thread too, so a slow share holds
             // up only the Viewer that asked (and decoders), never the keyboard hook.
             Some(Request::File(r)) => super::container::serve(&r),
@@ -172,7 +172,7 @@ enum Started {
 /// `file`; the Viewer's handle in the handler, or None. The process must run this same
 /// qlite.exe and the file be a copy the handler made, so a stranger can have nothing shown but
 /// what it could write there itself.
-unsafe fn serve_pane(pid: u32, file: isize) -> Option<isize> {
+unsafe fn serve_pane(pid: u32, file: isize, host: qlite::pane::Host) -> Option<isize> {
     if pid == GetCurrentProcessId() || !room_for_one(Started::Pane) {
         return None;
     }
@@ -186,7 +186,7 @@ unsafe fn serve_pane(pid: u32, file: isize) -> Option<isize> {
             super::trace("pane viewer refused: not a handler's copy");
             return None;
         }
-        let started = match super::pane::start_viewer(&path) {
+        let started = match super::pane::start_viewer(&path, host) {
             Ok(s) => s,
             Err(why) => {
                 super::trace(&format!("pane viewer: {why}"));

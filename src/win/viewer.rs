@@ -22,6 +22,7 @@ use qlite::{
     cli::ViewerArgs,
     host_frame::HostSpec,
     documents::{self, select::Kind, theme::Choice, Nav, ViewMode},
+    pane::Host,
     preview::{Click, PaintKind, Pointer, Press},
     shown::{Arrival, FrameChange, Pin, ShownFile},
     settings::{Change, Settings, WindowRect},
@@ -63,8 +64,8 @@ struct Viewer {
     start: Instant,
     bench: bool,
     bench_scroll: bool,
-    /// The window goes in another program's preview pane (`qlite::pane`).
-    pane: bool,
+    /// Whose preview pane the window goes in, if one's (`qlite::pane`).
+    pane: Option<Host>,
     /// Debug mode: when the current file was handed over, until its first paint is logged.
     swapped_at: Option<Instant>,
     /// The Viewer mutex, held while this is the live Preview and released while pinned.
@@ -196,14 +197,19 @@ fn host_closed(event: Option<String>) {
 }
 
 pub fn run(args: ViewerArgs, settings: Settings) {
+    // How documents open is a pane's own choice.
+    let settings = match args.pane {
+        Some(host) => settings.in_pane(host),
+        None => settings,
+    };
     let start = start_time();
     set_trace(args.trace);
     trace(&format!("start {}", args.file.display()));
 
     // Held until exit, so the Helper and later Viewers know a Preview is open or opening.
     // One in a pane is no Preview of qlite's own: it neither counts as one nor hands over.
-    let (mutex, another) = if args.pane { (None, false) } else { win_instance::claim(handover::VIEWER_MUTEX) };
-    if !args.pane && handover::viewer_start(another, args.bench) == handover::ViewerStart::HandOver {
+    let (mutex, another) = if args.pane.is_some() { (None, false) } else { win_instance::claim(handover::VIEWER_MUTEX) };
+    if args.pane.is_none() && handover::viewer_start(another, args.bench) == handover::ViewerStart::HandOver {
         if let Some(hwnd) = win_instance::viewer_window() {
             let how = if args.toggle { handover::How::Toggle } else { handover::How::Show };
             let delivered = super::container::deliver(hwnd, how, &args.file, args.host.as_deref());
@@ -230,7 +236,7 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     documents::theme::set_dark(win_theme::resolve(settings.theme));
     let mut ctx = settings.open_context(args.pdfium.clone());
     // Threads, this window and Windows.
-    ctx.host = super::platform::host();
+    ctx.host = super::platform::host(args.pane.is_some());
     let opening = Instant::now();
     // After a failed Viewer, a card says so rather than trying the file again.
     // Only the AppContainer may open files and it couldn't start: a card says why, the file
@@ -276,7 +282,7 @@ pub fn run(args: ViewerArgs, settings: Settings) {
         })
     });
 
-    if args.pane {
+    if args.pane.is_some() {
         unsafe { run_in_pane() };
     } else {
         unsafe { run_window(&title, window, host, user_theme) };
@@ -372,7 +378,7 @@ fn log_open(swap: bool, shown: &ShownFile, opening: Instant, failed: bool) {
 unsafe fn set_title(hwnd: HWND) {
     STATE.with(|s| {
         if let Some(v) = s.borrow_mut().as_mut() {
-            let (name, open) = (v.shown.title(), !v.bench && !v.pane && super::open_file::offered(v.shown.path()));
+            let (name, open) = (v.shown.title(), !v.bench && v.pane.is_none() && super::open_file::offered(v.shown.path()));
             v.shown.preview_mut().set_title(&name, open);
         }
     });
@@ -499,15 +505,13 @@ fn carry_out(hwnd: HWND, press: Press) {
 fn save_view(key: &'static str, mode: ViewMode) {
     let saves = STATE.with(|s| {
         let mut s = s.borrow_mut();
-        let Some(v) = s.as_mut().filter(|v| !v.bench) else { return false };
+        let v = s.as_mut().filter(|v| !v.bench)?;
         v.shown.note_view(key, mode);
-        true
+        Some(v.pane)
     });
-    if !saves {
-        return;
-    }
+    let Some(pane) = saves else { return };
     trace(&format!("view {key} = {}", mode.name()));
-    super::settings_save::save(Change::View(key, mode));
+    super::settings_save::save(pane.map_or(Change::View(key, mode), |host| Change::PaneView(host, key, mode)));
 }
 
 /// Saves a volume set on the media preview's slider or speaker, once the mouse button is up
@@ -560,11 +564,11 @@ fn toggle_thumbnails(hwnd: HWND) {
         let mut s = s.borrow_mut();
         let v = s.as_mut()?;
         let on = v.shown.toggle_thumbnails()?;
-        Some((on, v.bench))
+        Some((on, v.bench, v.pane))
     });
-    let Some((on, bench)) = on else { return };
+    let Some((on, bench, pane)) = on else { return };
     if !bench {
-        super::settings_save::save(Change::Thumbnails(on));
+        super::settings_save::save(pane.map_or(Change::Thumbnails(on), |host| Change::PaneThumbnails(host, on)));
     }
     unsafe {
         let _ = InvalidateRect(hwnd, None, false);
@@ -960,7 +964,7 @@ unsafe fn has_mouse(hwnd: HWND) -> bool {
 
 /// Whether this Viewer's window is in another program's preview pane.
 fn in_pane() -> bool {
-    STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.pane))
+    STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.pane.is_some()))
 }
 
 /// The window of a Viewer in a preview pane, made hidden, without a frame, and disabled: a
