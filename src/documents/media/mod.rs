@@ -229,7 +229,7 @@ fn open_video(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, Strin
 }
 
 fn file_name(path: &Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+    Some(crate::pane::shown_name(path)).filter(|n| !n.is_empty()).unwrap_or_else(|| path.display().to_string())
 }
 
 /// A preview of `engine`: a video's picture, or an audio file's name, tags and `cover` (an

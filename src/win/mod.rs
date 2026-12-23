@@ -23,6 +23,7 @@ mod mfplat;
 mod open_file;
 mod package;
 mod paint;
+mod pane;
 mod photo_child;
 mod placement;
 mod platform;
@@ -91,6 +92,9 @@ pub fn run(role: Role) {
     } else {
         None
     };
+    if let Role::PreviewPane(_) = &role {
+        VIEWER.store(true, Ordering::Relaxed);
+    }
     // A photo decoder only decodes: no settings, DPI or debug log of its own.
     if let Role::DecodePhoto(input) = &role {
         sandbox::decoder();
@@ -143,6 +147,7 @@ pub fn run(role: Role) {
             Role::Helper => "helper",
             Role::Settings { .. } => "settings",
             Role::AdminSettings => "admin-settings",
+            Role::PreviewPane(_) => "pane",
             _ => "viewer",
         },
         debug_on,
@@ -176,6 +181,7 @@ pub fn run(role: Role) {
         }
         Role::Settings { updated_from } => settings_window::run(updated_from.as_deref()),
         Role::AdminSettings => settings_window::run_admin(),
+        Role::PreviewPane(ext) => pane::serve(&ext),
         Role::DecodePhoto(_) | Role::PlayMedia | Role::AdminUpdate(_) | Role::AdminWindow | Role::Remote(_) | Role::CopyOut(_) => {}
     }
 }
@@ -268,7 +274,7 @@ pub fn log_path(file: &str) -> PathBuf {
     .join(file)
 }
 
-/// Set at start in a Viewer: its files go to [`low_dir`].
+/// Set at start in a Viewer and in a preview handler: its files go to [`low_dir`].
 static VIEWER: AtomicBool = AtomicBool::new(false);
 
 /// Where this process writes its trace log, error log and bench CSVs: a Viewer in

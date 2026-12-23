@@ -19,6 +19,7 @@ pub mod hotkey;
 pub mod launch;
 pub mod open_file;
 pub mod media_pipe;
+pub mod pane;
 pub mod photo_pipe;
 pub mod placement;
 pub mod preview;

@@ -283,7 +283,7 @@ fn check_in_background(program: Program, path: PathBuf, ctx: &OpenContext) -> Pr
 impl Program {
     /// Reads what the card shows from a program's or package's bytes.
     pub fn read(bytes: &[u8], path: &Path) -> Result<Program, String> {
-        let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let file_name = crate::pane::shown_name(path);
         let (info, sig) = if pe::is_pe(bytes) {
             let pe = pe::parse(bytes).ok_or("This program's headers are damaged")?;
             let sig = pe.signature.clone().and_then(|r| bytes.get(r)).map(<[u8]>::to_vec);

@@ -10,6 +10,7 @@
 //! none is open.
 
 use std::{
+    sync::atomic::{AtomicBool, Ordering},
     cell::RefCell,
     io::Write,
     path::Path,
@@ -62,6 +63,8 @@ struct Viewer {
     start: Instant,
     bench: bool,
     bench_scroll: bool,
+    /// The window goes in another program's preview pane (`qlite::pane`).
+    pane: bool,
     /// Debug mode: when the current file was handed over, until its first paint is logged.
     swapped_at: Option<Instant>,
     /// The Viewer mutex, held while this is the live Preview and released while pinned.
@@ -198,8 +201,9 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     trace(&format!("start {}", args.file.display()));
 
     // Held until exit, so the Helper and later Viewers know a Preview is open or opening.
-    let (mutex, another) = win_instance::claim(handover::VIEWER_MUTEX);
-    if handover::viewer_start(another, args.bench) == handover::ViewerStart::HandOver {
+    // One in a pane is no Preview of qlite's own: it neither counts as one nor hands over.
+    let (mutex, another) = if args.pane { (None, false) } else { win_instance::claim(handover::VIEWER_MUTEX) };
+    if !args.pane && handover::viewer_start(another, args.bench) == handover::ViewerStart::HandOver {
         if let Some(hwnd) = win_instance::viewer_window() {
             let how = if args.toggle { handover::How::Toggle } else { handover::How::Show };
             let delivered = super::container::deliver(hwnd, how, &args.file, args.host.as_deref());
@@ -265,13 +269,18 @@ pub fn run(args: ViewerArgs, settings: Settings) {
             start,
             bench: args.bench,
             bench_scroll: args.bench_scroll,
+            pane: args.pane,
             swapped_at: None,
             mutex,
             watch: None,
         })
     });
 
-    unsafe { run_window(&title, window, host, user_theme) };
+    if args.pane {
+        unsafe { run_in_pane() };
+    } else {
+        unsafe { run_window(&title, window, host, user_theme) };
+    }
 
     // The window is gone: the next Space may start a fresh Viewer right away.
     if let Some(m) = STATE.with(|s| s.borrow_mut().as_mut().and_then(|v| v.mutex.take())) {
@@ -363,7 +372,7 @@ fn log_open(swap: bool, shown: &ShownFile, opening: Instant, failed: bool) {
 unsafe fn set_title(hwnd: HWND) {
     STATE.with(|s| {
         if let Some(v) = s.borrow_mut().as_mut() {
-            let (name, open) = (v.shown.title(), !v.bench && super::open_file::offered(v.shown.path()));
+            let (name, open) = (v.shown.title(), !v.bench && !v.pane && super::open_file::offered(v.shown.path()));
             v.shown.preview_mut().set_title(&name, open);
         }
     });
@@ -592,6 +601,10 @@ unsafe fn close_on_preview_key(hwnd: HWND) {
 /// Helper then hands over to it (no process start). Pinned windows, audio and video (the
 /// player must be fully stopped), bench runs and a Viewer already hidden end as before.
 unsafe fn dismiss(hwnd: HWND) {
+    if in_pane() {
+        let _ = DestroyWindow(hwnd);
+        return;
+    }
     // Already hidden (the Helper's Esc came after the window's own): nothing to do.
     if STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.waiting())) {
         return;
@@ -929,6 +942,68 @@ unsafe fn run_window(title: &str, saved: Option<WindowRect>, host: Option<HostSp
     }
 }
 
+/// In a pane: a drag is on. The handler's frame has the mouse then, and passes it on.
+static PANE_DRAG: AtomicBool = AtomicBool::new(false);
+
+/// A drag starts: the mouse is this window's until the button goes up.
+unsafe fn take_mouse(hwnd: HWND) {
+    if in_pane() {
+        PANE_DRAG.store(true, Ordering::Relaxed);
+    } else {
+        SetCapture(hwnd);
+    }
+}
+
+unsafe fn has_mouse(hwnd: HWND) -> bool {
+    PANE_DRAG.load(Ordering::Relaxed) || GetCapture() == hwnd
+}
+
+/// Whether this Viewer's window is in another program's preview pane.
+fn in_pane() -> bool {
+    STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.pane))
+}
+
+/// The window of a Viewer in a preview pane, made hidden, without a frame, and disabled: a
+/// click on a window in the AppContainer costs the host the keyboard, so the handler's own
+/// window takes the mouse and passes it on. The handler that
+/// asked for this Viewer (`win::pane`) finds it, puts it in the pane and shows it.
+unsafe fn run_in_pane() {
+    let hinst: HINSTANCE = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
+    let class_name: Vec<u16> = super::pane::WINDOW_CLASS.encode_utf16().chain(Some(0)).collect();
+    let class = PCWSTR(class_name.as_ptr());
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(wndproc),
+        hInstance: hinst,
+        hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+        lpszClassName: class,
+        style: CS_DBLCLKS,
+        ..Default::default()
+    };
+    RegisterClassExW(&wc);
+    super::caption::start(false);
+    let Ok(hwnd) = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!(""), WS_POPUP | WS_CLIPCHILDREN | WS_DISABLED, 0, 0, 400, 400, None, None, hinst, None) else { return };
+    // Another program holds the frame: no Pin, no title bar, no place to remember.
+    let place = placement::window_rect(hwnd);
+    STATE.with(|s| s.borrow_mut().as_mut().and_then(|v| v.shown.enter_host(HostSpec::default(), place)));
+    set_title(hwnd);
+    super::platform::set_wake_window(hwnd);
+    let scale = placement::scale_of(hwnd);
+    let slop = GetSystemMetrics(SM_CXDRAG).max(GetSystemMetrics(SM_CYDRAG));
+    STATE.with(|s| {
+        if let Some(v) = s.borrow_mut().as_mut() {
+            v.shown.preview_mut().set_scale(scale);
+            v.shown.preview_mut().set_drag_slop(slop);
+        }
+    });
+    trace("window created");
+    let mut msg = MSG::default();
+    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+
 /// The app icon on the title bar, taskbar and Alt+Tab, at the window's DPI. Windows keeps
 /// the handles until the process ends, which is when a Viewer's window closes.
 unsafe fn set_icons(hwnd: HWND) {
@@ -1118,6 +1193,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 super::caption::hit_test(hwnd, lparam, on_button).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
             }
             WM_ERASEBKGND => LRESULT(1),
+            // Copies the selection, as Ctrl+C does once the preview was clicked.
+            WM_RBUTTONUP if in_pane() => {
+                copy(hwnd);
+                LRESULT(0)
+            }
             WM_PAINT => {
                 paint(hwnd);
                 LRESULT(0)
@@ -1130,6 +1210,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_KEYDOWN => {
                 use qlite::hotkey::Action;
                 match key_action(VIRTUAL_KEY(wparam.0 as u16)) {
+                    // The pane is the other program's to close.
+                    Some(Action::PreviewKey | Action::Close | Action::Pin) if in_pane() => {}
                     Some(Action::PreviewKey) => close_on_preview_key(hwnd),
                     Some(Action::Close) => dismiss(hwnd),
                     Some(Action::SelectAll) => {
@@ -1156,7 +1238,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             // An Alt+ preview key arrives as a system key.
             WM_SYSKEYDOWN if key_action(VIRTUAL_KEY(wparam.0 as u16)) == Some(qlite::hotkey::Action::PreviewKey) => {
-                close_on_preview_key(hwnd);
+                if !in_pane() {
+                    close_on_preview_key(hwnd);
+                }
                 LRESULT(0)
             }
             WM_LBUTTONDOWN => {
@@ -1175,7 +1259,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     return LRESULT(0);
                 }
                 // Keep getting the mouse while the button is down, so a drag can leave the window.
-                SetCapture(hwnd);
+                take_mouse(hwnd);
                 carry_out(hwnd, press);
                 set_pointer(hwnd);
                 LRESULT(0)
@@ -1183,7 +1267,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             // The middle button moves the content in any Preview, over text and cells too.
             WM_MBUTTONDOWN => {
                 let (x, y) = content_point(lparam);
-                SetCapture(hwnd);
+                take_mouse(hwnd);
                 STATE.with(|s| {
                     if let Some(v) = s.borrow_mut().as_mut() {
                         v.shown.preview_mut().pan_press(x, y);
@@ -1197,7 +1281,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 carry_out(hwnd, press(x, y, Click::Double));
                 LRESULT(0)
             }
-            WM_MOUSEMOVE if wparam.0 & (MK_LBUTTON | MK_MBUTTON) != 0 && GetCapture() == hwnd => {
+            WM_MOUSEMOVE if wparam.0 & (MK_LBUTTON | MK_MBUTTON) != 0 && has_mouse(hwnd) => {
                 let (x, y) = content_point(lparam);
                 drag(hwnd, x, y);
                 LRESULT(0)
@@ -1207,7 +1291,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 // Ask for WM_MOUSELEAVE, to dim the toggle when the mouse leaves the window.
                 let mut track =
                     TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-                let _ = TrackMouseEvent(&mut track);
+                // In a pane the frame says so.
+                if !in_pane() {
+                    let _ = TrackMouseEvent(&mut track);
+                }
                 hover(hwnd, x, y);
                 LRESULT(0)
             }
@@ -1222,7 +1309,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_TIMER if wparam.0 == AUTOSCROLL_TIMER => {
                 let mut pt = windows::Win32::Foundation::POINT::default();
-                if GetCapture() == hwnd && GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() {
+                if has_mouse(hwnd) && GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() {
                     let (x, y) = to_content(pt.x, pt.y);
                     drag(hwnd, x, y);
                 } else {
@@ -1232,11 +1319,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_LBUTTONUP | WM_MBUTTONUP => {
                 let _ = KillTimer(hwnd, AUTOSCROLL_TIMER);
-                let _ = ReleaseCapture();
+                if in_pane() {
+                    SendMessageW(hwnd, WM_CAPTURECHANGED, WPARAM(0), LPARAM(0));
+                } else {
+                    let _ = ReleaseCapture();
+                }
                 LRESULT(0)
             }
             // The button went up, or something else took the mouse: a pan ends either way.
             WM_CAPTURECHANGED => {
+                PANE_DRAG.store(false, Ordering::Relaxed);
                 STATE.with(|s| {
                     if let Some(v) = s.borrow_mut().as_mut() {
                         v.shown.preview_mut().release();

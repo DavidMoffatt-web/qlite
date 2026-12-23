@@ -92,6 +92,7 @@ fn reload_settings() {
         let loaded = super::load_settings();
         set_sandbox(&loaded.settings);
         super::container::set_trusted(loaded.settings.trusted_servers.clone());
+        super::pane::apply(loaded.settings.preview_pane);
         post(Event::SettingsLoaded(loaded));
     });
 }
@@ -253,6 +254,7 @@ pub fn run() {
     let loaded = super::load_settings();
     set_sandbox(&loaded.settings);
     super::container::set_trusted(loaded.settings.trusted_servers.clone());
+    super::pane::apply(loaded.settings.preview_pane);
     // Older versions left the log folder writable at low integrity; one check once it isn't.
     super::sandbox::restore_folder();
     super::decoder_broker::start();
@@ -442,7 +444,7 @@ unsafe extern "system" fn pin_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
             Some(Request::CopyText(text)) => super::viewer::clipboard(hwnd, &text),
             // The title bar's Open: only the file this Helper handed that Preview.
             Some(Request::OpenFile(req)) => super::open_file::requested(req),
-            Some(Request::SpawnDecoder(_) | Request::SpawnPlayer(_) | Request::File(_)) | None => false,
+            Some(Request::SpawnDecoder(_) | Request::SpawnPlayer(_) | Request::PaneViewer { .. } | Request::File(_)) | None => false,
         };
         return LRESULT(handled as isize);
     }
@@ -763,7 +765,7 @@ impl Shell for Win32 {
 /// The text of the user's settings file and of the administrator's (if any), for a Viewer in
 /// the AppContainer. None if the user's can't be read: that Viewer then starts at low
 /// integrity and reads them itself.
-fn container_texts(user: Option<&Path>) -> Option<(String, Option<String>)> {
+pub(super) fn container_texts(user: Option<&Path>) -> Option<(String, Option<String>)> {
     let user = match user {
         Some(p) => std::fs::read_to_string(p).ok()?,
         None => String::new(),

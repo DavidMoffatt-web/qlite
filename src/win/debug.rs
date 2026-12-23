@@ -58,7 +58,8 @@ pub fn init(role: &'static str, on: bool) {
             // Debug mode can be on for good (an experimental file manager support turns it
             // on), so the log is kept small: past 10 MB it becomes qlite-debug.old.log and a
             // new one starts.
-            let path = super::log_path(LOG_FILE);
+            // A preview handler runs at low integrity: its log is in LocalLow.
+            let path = if role == "pane" { super::own_path(LOG_FILE) } else { super::log_path(LOG_FILE) };
             if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
                 let _ = std::fs::rename(&path, path.with_extension("old.log"));
             }

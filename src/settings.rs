@@ -287,6 +287,13 @@ quicklook_apps = false
 # preview) don't open alongside qlite's; turn on to keep them.
 space_to_app = false
 
+[preview_pane]
+# Being tried out: qlite's previews, in its sandbox, inside classic Outlook's reading pane and
+# File Explorer's preview pane (Alt+P). "off", "markdown" (.md files only, to try it) or "all"
+# (every type qlite reads, in place of the previewers used now). "off" puts those back.
+# Applies at once from the settings window, else when the Helper next starts.
+types = "off"
+
 [debug]
 # Log every event and metric (timings, memory, handles, key presses, selections) to
 # qlite-debug.log in %LOCALAPPDATA%\qlite. Applies at once from the settings window, else when
@@ -387,6 +394,8 @@ pub struct Settings {
     pub apps: Switches,
     /// Let Space through to File Pilot and One Commander too, after qlite acts on it.
     pub space_to_app: bool,
+    /// Which files qlite previews inside Outlook's and Explorer's preview panes.
+    pub preview_pane: crate::pane::Types,
     /// Whether the settings window looks for a newer version when it opens.
     pub update_check: bool,
     /// Which builds the update check offers.
@@ -417,6 +426,7 @@ impl Default for Settings {
             preview_key: Hotkey::default(),
             apps: Switches::default(),
             space_to_app: false,
+            preview_pane: crate::pane::Types::Off,
             update_check: true,
             update_channel: crate::update::Channel::Stable,
         }
@@ -499,7 +509,7 @@ impl Settings {
             // starts a fresh one (`launch::fits`).
             sandbox: _, container: _, container_only: _,
             // The Helper's and the settings window's.
-            debug: _, apps: _, space_to_app: _, update_check: _, update_channel: _,
+            debug: _, apps: _, space_to_app: _, preview_pane: _, update_check: _, update_channel: _,
         } = self.clone();
         Settings {
             types, max_rows, max_cols, views, page_wheels, theme, trusted_servers, shield, thumbnails, autoplay, volume,
@@ -836,6 +846,15 @@ const FIELDS: &[Field] = &[
         },
     },
     flag!("apps", "space_to_app", space_to_app),
+    Field {
+        section: "preview_pane",
+        keys: Keys::One("types"),
+        write: |s, _| quoted(s.preview_pane.name()),
+        read: |s, _, v| {
+            s.preview_pane = crate::pane::Types::from_name(v.trim_matches('"')).ok_or_else(|| "should be \"off\", \"markdown\" or \"all\"".to_string())?;
+            Ok(())
+        },
+    },
     flag!("debug", "enabled", debug),
     flag!("security", "sandbox", sandbox),
     Field {

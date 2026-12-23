@@ -90,6 +90,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         let handle = match intake::read(intake::Window::DecoderBroker, tag, data.as_deref()) {
             Some(Request::SpawnDecoder(r)) => unsafe { serve(&r, Started::Photo) },
             Some(Request::SpawnPlayer(r)) => unsafe { serve(&r, Started::Player) },
+            Some(Request::PaneViewer { pid, file }) => unsafe { serve_pane(pid, file) },
             // Files for a Viewer in an AppContainer: on this thread too, so a slow share holds
             // up only the Viewer that asked (and decoders), never the keyboard hook.
             Some(Request::File(r)) => super::container::serve(&r),
@@ -128,6 +129,10 @@ const MAX_PHOTOS: usize = 4;
 /// next file, which opens before the one it replaces is let go.
 const MAX_PLAYERS: usize = qlite::handover::MAX_PINNED + 2;
 
+/// Most Viewers in preview panes at once: one for each Outlook or Explorer window that shows
+/// one, and a few that are closing.
+const MAX_PANES: usize = 8;
+
 /// The decoders and players started and maybe still running (process handles as numbers). Only the
 /// broker's thread touches it.
 static RUNNING: std::sync::Mutex<Vec<(isize, Started)>> = std::sync::Mutex::new(Vec::new());
@@ -145,6 +150,7 @@ unsafe fn room_for_one(what: Started) -> bool {
     let most = match what {
         Started::Photo => MAX_PHOTOS,
         Started::Player => MAX_PLAYERS,
+        Started::Pane => MAX_PANES,
     };
     running.iter().filter(|(_, w)| *w == what).count() < most
 }
@@ -158,6 +164,46 @@ enum Started {
     /// It may make code (and nothing else the photo decoder may not), and reads the file
     /// through its pipe, so it is given no path.
     Player,
+    /// A Viewer whose window goes in another program's preview pane.
+    Pane,
+}
+
+/// Starts a Viewer in the AppContainer for the file the preview handler `pid` has open in
+/// `file`; the Viewer's handle in the handler, or None. The process must run this same
+/// qlite.exe and the file be a copy the handler made, so a stranger can have nothing shown but
+/// what it could write there itself.
+unsafe fn serve_pane(pid: u32, file: isize) -> Option<isize> {
+    if pid == GetCurrentProcessId() || !room_for_one(Started::Pane) {
+        return None;
+    }
+    let handler = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+    let out = (|| {
+        if !super::instance::same_exe(handler) {
+            return None;
+        }
+        let (_file, path) = super::container::take_anchor(handler, file)?;
+        if !super::pane::is_copy(&path) {
+            super::trace("pane viewer refused: not a handler's copy");
+            return None;
+        }
+        let started = match super::pane::start_viewer(&path) {
+            Ok(s) => s,
+            Err(why) => {
+                super::trace(&format!("pane viewer: {why}"));
+                return None;
+            }
+        };
+        let mut theirs = HANDLE::default();
+        let rights = PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        let given = DuplicateHandle(GetCurrentProcess(), started, handler, &mut theirs, rights.0, false, Default::default());
+        if given.is_err() {
+            let _ = TerminateProcess(started, 1);
+        }
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push((started.0 as isize, Started::Pane));
+        given.ok().map(|()| theirs.0 as isize)
+    })();
+    let _ = CloseHandle(handler);
+    out
 }
 
 /// Starts a decoder on the Viewer's pipe ends; the decoder's handle in the Viewer, or None.
@@ -208,6 +254,7 @@ unsafe fn serve(r: &qlite::handover::DecoderRequest, what: Started) -> Option<is
                 args.push(path.as_os_str());
             }
             (Started::Photo, None) => args.push(OsStr::new("--decode-photo-stdin")),
+            (Started::Pane, _) => return None,
         }
         let env = [(super::sandbox::DECODER_ENV, OsStr::new("1"))];
         let started = exe.ok_or_else(String::new).and_then(|exe| {

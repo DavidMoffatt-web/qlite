@@ -92,6 +92,13 @@ fn player_requests_go_to_the_broker_only() {
     let player = qlite::handover::player_request(42, 4, 8);
     assert!(matches!(read(Window::DecoderBroker, qlite::handover::SPAWN_PLAYER, Some(&player)), Some(Request::SpawnPlayer(_))));
     assert!(helper(qlite::handover::SPAWN_PLAYER, Some(&player)).is_none());
+    let pane = qlite::handover::SPAWN_PANE_VIEWER;
+    let good = qlite::handover::pane_request(12, 64);
+    assert!(matches!(read(Window::DecoderBroker, pane, Some(&good)), Some(Request::PaneViewer { pid: 12, file: 64 })));
+    assert!(helper(pane, Some(&good)).is_none());
+    for bad in ["", "12", "0|64", "12|0", "12|-4", "12|63", "12|64|1", "x|64"] {
+        assert!(read(Window::DecoderBroker, pane, Some(bad)).is_none(), "{bad}");
+    }
 }
 
 #[test]

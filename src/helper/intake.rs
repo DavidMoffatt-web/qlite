@@ -47,6 +47,9 @@ pub enum Request {
     SpawnDecoder(DecoderRequest),
     /// Start a throwaway media player (`media_pipe`), checked as a decoder is.
     SpawnPlayer(DecoderRequest),
+    /// Start a Viewer for another program's preview pane (`pane`) on the file the process
+    /// `pid` has open in `file`. Which process and which file it may be is the broker's check.
+    PaneViewer { pid: u32, file: isize },
     /// Open a file for a Viewer in an AppContainer. What it may have is the broker's check.
     File(FileRequest),
 }
@@ -57,6 +60,7 @@ pub fn read(window: Window, tag: usize, data: Option<&str>) -> Option<Request> {
         Window::DecoderBroker => match tag {
             SPAWN_DECODER => parse_decoder_request(data?).map(Request::SpawnDecoder),
             crate::handover::SPAWN_PLAYER => crate::handover::parse_player_request(data?).map(Request::SpawnPlayer),
+            crate::handover::SPAWN_PANE_VIEWER => crate::handover::parse_pane_request(data?).map(|(pid, file)| Request::PaneViewer { pid, file }),
             FILE_REQUEST => parse_file_request(data?).map(Request::File),
             _ => None,
         },

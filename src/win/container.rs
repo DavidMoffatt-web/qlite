@@ -735,7 +735,7 @@ pub fn serve(r: &FileRequest) -> Option<isize> {
 
 /// The anchor: a copy of handle `value` from the Viewer, if it is a file or folder on a disk,
 /// and where that file really is.
-unsafe fn take_anchor(viewer: HANDLE, value: isize) -> Option<(File, PathBuf)> {
+pub(super) unsafe fn take_anchor(viewer: HANDLE, value: isize) -> Option<(File, PathBuf)> {
     let mut ours = HANDLE::default();
     DuplicateHandle(viewer, HANDLE(value as *mut c_void), GetCurrentProcess(), &mut ours, 0, false, DUPLICATE_SAME_ACCESS).ok()?;
     let file = File::from_raw_handle(ours.0);

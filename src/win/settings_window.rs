@@ -84,6 +84,8 @@ const ID_AUTOPLAY: i32 = 232;
 const ID_FREEALL: i32 = 233;
 const ID_APP: i32 = 240; // .. +3
 const ID_SPACE: i32 = 245;
+/// Outlook's and Explorer's preview panes: a list of [`PANE_LABELS`].
+const ID_PANE: i32 = 246;
 const ID_ROWS: i32 = 250;
 const ID_COLS: i32 = 251;
 const ID_SANDBOX: i32 = 252;
@@ -123,6 +125,9 @@ const ID_LOCK: i32 = 930;
 const ID_OK: i32 = 1; // IDOK: Enter
 const ID_CANCEL: i32 = 2; // IDCANCEL: Esc
 const ID_APPLY: i32 = 262;
+
+/// What [`qlite::pane::TYPES`] are called, in its order.
+const PANE_LABELS: [&str; 3] = ["Off", "Markdown (.md) only, to try it", "Every type qlite reads"];
 
 const TABS: [&str; 5] = ["General", "File types", "File managers", "Advanced", "About"];
 const ADMIN_TABS: [&str; 5] = ["General", "File types", "File managers", "Advanced", "Updates"];
@@ -592,6 +597,14 @@ unsafe fn build(hinst: HINSTANCE) {
     check(apps, ID_SPACE, &format!("Let Space reach {} too", keepers.join(" or ")), (10, space_y, 440, 22));
     note(apps, -1, "Off keeps their own side panel or preview from opening next to qlite's.", (28, space_y + 24, 420, 30));
 
+    let pane_y = space_y + 60;
+    label(apps, "In Outlook's and Explorer's pane (test):", (10, pane_y + 4, 246, 20));
+    let pane = add(apps, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_PANE, (258, pane_y, 202, 200), Ink::Normal);
+    for name in PANE_LABELS.iter().chain(admin.then_some(&USERS_CHOOSE)) {
+        let t = wide(name);
+        SendMessageW(pane, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
+    }
+
     // Advanced.
     group(advanced, "Spreadsheets and CSV", (8, 6, 452, 64));
     label(advanced, "Show at most", (22, 36, 84, 20));
@@ -792,6 +805,7 @@ fn setting_controls() -> Vec<(i32, usize, &'static str, &'static str)> {
     all.extend(opt_in_apps().enumerate().filter_map(|(i, m)| spec(m).setting.map(|k| (ID_APP + i as i32, 2, "apps", k))));
     all.extend([
         (ID_SPACE, 2, "apps", "space_to_app"),
+        (ID_PANE, 2, "preview_pane", "types"),
         (ID_ROWS, 3, "sheet", "max_rows"),
         (ID_COLS, 3, "sheet", "max_cols"),
         (ID_SANDBOX, 3, "security", "sandbox"),
@@ -865,6 +879,7 @@ fn fill() {
         set_check(ID_APP + i as i32, saved.apps.on(m));
     }
     set_check(ID_SPACE, saved.space_to_app);
+    select(ID_PANE, qlite::pane::TYPES.iter().position(|t| *t == saved.preview_pane).unwrap_or(0));
     set_check(ID_AUTOPLAY, saved.autoplay);
     set_check(ID_THUMBS, saved.thumbnails);
     set_text(item(ID_ROWS), &saved.max_rows.to_string());
@@ -988,6 +1003,7 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
         s.apps.set(m, checked(ID_APP + i as i32));
     }
     s.space_to_app = checked(ID_SPACE);
+    s.preview_pane = qlite::pane::TYPES.get(selection(ID_PANE)).copied().unwrap_or_default();
     s.autoplay = checked(ID_AUTOPLAY);
     s.thumbnails = checked(ID_THUMBS);
     s.sandbox = checked(ID_SANDBOX);
@@ -1300,6 +1316,7 @@ fn command(hwnd: HWND, id: i32, code: u32) {
             changed();
         }
         ID_ROWS | ID_COLS if code == EN_CHANGE => changed(),
+        ID_PANE if code == CBN_SELCHANGE => changed(),
         _ if (ID_VIEW..ID_VIEW + 4).contains(&id) && code == CBN_SELCHANGE => changed(),
         _ if code == BN_CLICKED && id != ID_TAB && id >= ID_THEME => changed(),
         _ => {}
@@ -1706,6 +1723,8 @@ fn admin_fill() {
         }
     }
     set_tri(ID_SPACE, on("apps", "space_to_app", v.space_to_app));
+    let pane = if before.sets("preview_pane", "types") { qlite::pane::TYPES.iter().position(|t| *t == v.preview_pane).unwrap_or(0) } else { PANE_LABELS.len() };
+    select(ID_PANE, pane);
     set_tri(ID_AUTOPLAY, on("media", "autoplay", v.autoplay));
     set_tri(ID_THUMBS, on("view", "thumbnails", v.thumbnails));
     set_text(item(ID_ROWS), &if before.sets("sheet", "max_rows") { v.max_rows.to_string() } else { String::new() });
@@ -1835,6 +1854,10 @@ fn admin_gather() -> Result<AdminFile, (usize, &'static str)> {
             s.max_cols = n;
         }
         take(("sheet", key), true);
+    }
+    if let Some(types) = qlite::pane::TYPES.get(selection(ID_PANE)) {
+        s.preview_pane = *types;
+        take(("preview_pane", "types"), true);
     }
     if let Some((c, _)) = CHANNEL_LABELS.get(selection(ID_CHANNEL)) {
         s.update_channel = *c;

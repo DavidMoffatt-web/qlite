@@ -294,6 +294,25 @@ pub fn parse_player_request(data: &str) -> Option<DecoderRequest> {
     (pid != 0 && real(stdin) && real(stdout)).then_some(DecoderRequest { pid, stdin, stdout, path: None })
 }
 
+/// The preview handler (`pane`) -> the decoder broker: start a Viewer in the AppContainer for
+/// the file open in this handle. Windows runs the handler at low integrity, from where no
+/// AppContainer can be started. The data is [`pane_request`]; the answer is the Viewer's
+/// process handle in the handler, or 0.
+pub const SPAWN_PANE_VIEWER: usize = 0x716c_7076; // "qlpv"
+
+/// The data of a [`SPAWN_PANE_VIEWER`] message: `pid|file`.
+pub fn pane_request(pid: u32, file: isize) -> String {
+    format!("{pid}|{file}")
+}
+
+/// The handler's process id and its handle to the file in a [`SPAWN_PANE_VIEWER`] message, or
+/// None. Whose handle it is and which file it opened are the broker's checks.
+pub fn parse_pane_request(data: &str) -> Option<(u32, isize)> {
+    let (pid, file) = data.split_once('|')?;
+    let (pid, file) = (pid.parse().ok()?, file.parse().ok()?);
+    (pid != 0 && file > 0 && file % 4 == 0).then_some((pid, file))
+}
+
 /// The request in a [`SPAWN_DECODER`] message. A sandboxed Viewer sends it, so anything
 /// malformed is refused: a path must be absolute and the handles real ones. Who may be named
 /// is the broker's check: it copies handles only out of a low-integrity process.
