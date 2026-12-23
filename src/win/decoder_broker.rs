@@ -38,7 +38,7 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, GetMessageW, RegisterClassW,
-            SendMessageTimeoutW, TranslateMessage, HWND_MESSAGE, MSG, MSGFLT_ALLOW, SMTO_ABORTIFHUNG, SMTO_BLOCK, WINDOW_EX_STYLE, WINDOW_STYLE,
+            SendMessageTimeoutW, TranslateMessage, HWND_MESSAGE, MSG, MSGFLT_ALLOW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SEND_MESSAGE_TIMEOUT_FLAGS, WINDOW_EX_STYLE, WINDOW_STYLE,
             WM_COPYDATA, WNDCLASSW,
         },
     },
@@ -91,6 +91,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             Some(Request::SpawnDecoder(r)) => unsafe { serve(&r, Started::Photo) },
             Some(Request::SpawnPlayer(r)) => unsafe { serve(&r, Started::Player) },
             Some(Request::PaneViewer { pid, file, host }) => unsafe { serve_pane(pid, file, host) },
+            Some(Request::PaneWindow(r)) => unsafe { serve_window(&r) },
             // Files for a Viewer in an AppContainer: on this thread too, so a slow share holds
             // up only the Viewer that asked (and decoders), never the keyboard hook.
             Some(Request::File(r)) => super::container::serve(&r),
@@ -200,10 +201,89 @@ unsafe fn serve_pane(pid: u32, file: isize, host: qlite::pane::Host) -> Option<i
             let _ = TerminateProcess(started, 1);
         }
         RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push((started.0 as isize, Started::Pane));
+        PANES.lock().unwrap_or_else(|e| e.into_inner()).push((started.0 as isize, pid));
         given.ok().map(|()| theirs.0 as isize)
     })();
     let _ = CloseHandle(handler);
     out
+}
+
+/// The Viewers in panes with the handler each was started for: process handles as numbers (the
+/// broker's own in [`RUNNING`], so an id is not used again meanwhile) and the handlers' ids.
+static PANES: std::sync::Mutex<Vec<(isize, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// Does what a preview handler asks with the window of a Viewer started for it, on a thread of
+/// its own: placing one waits for its Viewer, and a stuck one must not hold up the broker.
+/// Refused unless `frame` is a handler's frame, the handler runs this same qlite.exe, and
+/// `window` is the pane window of a Viewer this Helper started for that very handler.
+unsafe fn serve_window(r: &qlite::pane::WindowRequest) -> Option<isize> {
+    use qlite::pane::WindowAct;
+    use windows::Win32::{
+        Foundation::WAIT_OBJECT_0,
+        System::Threading::GetProcessId,
+        UI::WindowsAndMessaging::{
+            GetClassNameW, GetWindowThreadProcessId, PostMessageW, SetParent, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, HWND_TOP, SWP_ASYNCWINDOWPOS,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        },
+    };
+    const PLACE_LIMIT_MS: u32 = 1500;
+    static PLACING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    use std::sync::atomic::Ordering;
+
+    let hwnd = |h: u32| HWND(h as i32 as isize as *mut _);
+    let (window, frame) = (hwnd(r.window), hwnd(r.frame));
+    let owner = |h: HWND, class: &str| {
+        let mut name = [0u16; 64];
+        let len = GetClassNameW(h, &mut name).max(0) as usize;
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        (pid != 0 && String::from_utf16_lossy(&name[..len]) == class).then_some(pid)
+    };
+    let (viewer, handler) = (owner(window, super::pane::WINDOW_CLASS)?, owner(frame, super::pane::FRAME_CLASS)?);
+    let running: Vec<isize> = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|&(h, _)| h).collect();
+    let started = {
+        let mut panes = PANES.lock().unwrap_or_else(|e| e.into_inner());
+        panes.retain(|(h, _)| running.contains(h));
+        panes.iter().any(|&(h, asked)| asked == handler && GetProcessId(HANDLE(h as *mut _)) == viewer)
+    };
+    let same = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, handler).is_ok_and(|p| {
+        let same = super::instance::same_exe(p);
+        let _ = CloseHandle(p);
+        same
+    });
+    if !started || !same {
+        super::trace("pane window refused: not a handler's own Viewer");
+        return None;
+    }
+    let flags = SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
+    let (w, h) = match r.act {
+        WindowAct::Pass { msg, wparam, lparam } => return PostMessageW(window, msg, WPARAM(wparam), LPARAM(lparam)).ok().map(|()| 1),
+        WindowAct::Size(w, h) => return SetWindowPos(window, HWND_TOP, 0, 0, w, h, flags).ok().map(|()| 1),
+        WindowAct::Place(w, h) => (w, h),
+    };
+    if PLACING.fetch_add(1, Ordering::SeqCst) >= MAX_PANES {
+        PLACING.fetch_sub(1, Ordering::SeqCst);
+        return None;
+    }
+    let (window, frame) = (window.0 as isize, frame.0 as isize);
+    let thread = std::thread::Builder::new().name("pane-window".into()).spawn(move || {
+        let (window, frame) = (HWND(window as *mut _), HWND(frame as *mut _));
+        // As the documentation asks: a child's style first, then its parent.
+        SetWindowLongPtrW(window, GWL_STYLE, super::pane::CHILD_STYLE.0 as isize);
+        let placed = SetParent(window, frame).and_then(|_| SetWindowPos(window, HWND_TOP, 0, 0, w, h, flags));
+        PLACING.fetch_sub(1, Ordering::SeqCst);
+        if let Err(e) = &placed {
+            super::trace(&format!("pane window: {e}"));
+        }
+        placed.is_ok()
+    });
+    let Ok(thread) = thread else {
+        PLACING.fetch_sub(1, Ordering::SeqCst);
+        return None;
+    };
+    use std::os::windows::io::AsRawHandle;
+    let done = WaitForSingleObject(HANDLE(thread.as_raw_handle()), PLACE_LIMIT_MS) == WAIT_OBJECT_0;
+    (done && thread.join().unwrap_or(false)).then_some(1)
 }
 
 /// Starts a decoder on the Viewer's pipe ends; the decoder's handle in the Viewer, or None.
@@ -306,10 +386,19 @@ pub fn window() -> Option<HWND> {
 /// than the Helper's hand-over allows is ended as stuck instead, as one reading a slow share
 /// by itself is.
 pub fn ask(broker: HWND, tag: usize, data: &str, timeout_ms: u32) -> Option<usize> {
+    send(broker, tag, data, timeout_ms, SMTO_ABORTIFHUNG | SMTO_BLOCK)
+}
+
+/// [`ask`], taking messages sent to this thread meanwhile: a preview handler's, whose frame
+/// Windows tells about the window the Helper puts in it.
+pub fn ask_open(broker: HWND, tag: usize, data: &str, timeout_ms: u32) -> Option<usize> {
+    send(broker, tag, data, timeout_ms, SMTO_ABORTIFHUNG)
+}
+
+fn send(broker: HWND, tag: usize, data: &str, timeout_ms: u32, flags: SEND_MESSAGE_TIMEOUT_FLAGS) -> Option<usize> {
     let data: Vec<u16> = OsStr::new(data).encode_wide().collect();
     let cds = COPYDATASTRUCT { dwData: tag, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as *mut _ };
     let mut result = 0usize;
-    let flags = SMTO_ABORTIFHUNG | SMTO_BLOCK;
     let ok = unsafe {
         SendMessageTimeoutW(broker, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const COPYDATASTRUCT as isize), flags, timeout_ms, Some(&mut result))
     };

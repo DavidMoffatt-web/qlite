@@ -102,6 +102,74 @@ impl Host {
     }
 }
 
+/// What the preview handler may ask the Helper to do with the window of a Viewer started for it.
+/// Before Windows 11, Windows refuses a handler at low integrity (Explorer's) these calls on a
+/// window of the AppContainer: access denied on Server 2022, build 20348, 2026-12-23.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowAct {
+    /// Put it in the handler's frame, this wide and high.
+    Place(i32, i32),
+    /// Resize it there.
+    Size(i32, i32),
+    /// Pass on a message the frame got: one of [`PASSED_ON`].
+    Pass { msg: u32, wparam: usize, lparam: isize },
+}
+
+/// The mouse and key messages a frame passes on, and WM_CLOSE. The Helper posts nothing else,
+/// and to no window but that of the Viewer it started for the handler that asks.
+pub const PASSED_ON: [u32; 13] = [
+    0x0010, // WM_CLOSE
+    0x0100, // WM_KEYDOWN
+    0x0200, // WM_MOUSEMOVE
+    0x0201, 0x0202, 0x0203, // WM_LBUTTONDOWN, UP, DBLCLK
+    0x0205, // WM_RBUTTONUP
+    0x0207, 0x0208, // WM_MBUTTONDOWN, UP
+    0x020A, 0x020E, // WM_MOUSEWHEEL, WM_MOUSEHWHEEL
+    0x0215, // WM_CAPTURECHANGED
+    0x02A3, // WM_MOUSELEAVE
+];
+
+/// A handler's request about the Viewer's `window` and its own `frame` (window handles, which
+/// have 32 bits that count).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowRequest {
+    pub window: u32,
+    pub frame: u32,
+    pub act: WindowAct,
+}
+
+impl WindowRequest {
+    pub fn encode(&self) -> String {
+        let (a, b, c, d) = match self.act {
+            WindowAct::Place(w, h) => ("place", w as isize, h as usize, 0),
+            WindowAct::Size(w, h) => ("size", w as isize, h as usize, 0),
+            WindowAct::Pass { msg, wparam, lparam } => ("pass", msg as isize, wparam, lparam),
+        };
+        format!("{}|{}|{a}|{b}|{c}|{d}", self.window, self.frame)
+    }
+
+    /// The request in `data`, or None. Whose windows they are is the broker's check.
+    pub fn decode(data: &str) -> Option<Self> {
+        let parts: Vec<&str> = data.split('|').collect();
+        let [window, frame, act, a, b, c] = parts[..] else { return None };
+        let (window, frame) = (window.parse().ok()?, frame.parse().ok()?);
+        let size = || {
+            let side = |t: &str| t.parse::<i32>().ok().filter(|n| (1..=32767).contains(n));
+            Some((side(a)?, side(b)?))
+        };
+        let act = match act {
+            "place" => size().map(|(w, h)| WindowAct::Place(w, h))?,
+            "size" => size().map(|(w, h)| WindowAct::Size(w, h))?,
+            "pass" => {
+                let msg = a.parse().ok().filter(|m| PASSED_ON.contains(m))?;
+                WindowAct::Pass { msg, wparam: b.parse().ok()?, lparam: c.parse().ok()? }
+            }
+            _ => return None,
+        };
+        (window != 0 && frame != 0).then_some(WindowRequest { window, frame, act })
+    }
+}
+
 /// Of the types `want`ed, those qlite may take over. Classic Outlook uses only a previewer that
 /// an administrator has set up for the whole computer (`set_up`), and one previewer serves both
 /// programs: taking over a type that isn't set up would leave Outlook with none.
@@ -217,6 +285,22 @@ impl Before {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_requests_come_back_as_sent_and_others_are_refused() {
+        let acts = [WindowAct::Place(400, 300), WindowAct::Size(1, 32767), WindowAct::Pass { msg: 0x020A, wparam: usize::MAX, lparam: -7 }];
+        for act in acts {
+            let r = WindowRequest { window: 70000, frame: u32::MAX, act };
+            assert_eq!(WindowRequest::decode(&r.encode()), Some(r));
+        }
+        // WM_COPYDATA, WM_SYSCOMMAND, WM_COMMAND, WM_CHAR, WM_SETTEXT.
+        for msg in [0x4A, 0x112, 0x111, 0x102, 0x0C] {
+            assert_eq!(WindowRequest::decode(&format!("1|2|pass|{msg}|0|0")), None);
+        }
+        for bad in ["", "1|2|place|0|5|0", "1|2|size|5|40000|0", "0|2|place|5|5|0", "1|0|place|5|5|0", "1|2|hide|5|5|0", "1|2|place|5|5", "1|2|place|5|5|0|0", "-1|2|place|5|5|0"] {
+            assert_eq!(WindowRequest::decode(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn every_extension_has_a_class_id_of_its_own() {

@@ -301,6 +301,11 @@ pub fn parse_player_request(data: &str) -> Option<DecoderRequest> {
 /// process handle in the handler, or 0.
 pub const SPAWN_PANE_VIEWER: usize = 0x716c_7076; // "qlpv"
 
+/// The preview handler -> the decoder broker: do with the window of a Viewer started for it what
+/// Windows refused the handler itself. The data is a [`crate::pane::WindowRequest`]; the answer
+/// is 1 if it was done.
+pub const PANE_WINDOW: usize = 0x716c_7077; // "qlpw"
+
 /// The data of a [`SPAWN_PANE_VIEWER`] message: `pid|file|host`.
 pub fn pane_request(pid: u32, file: isize, host: Host) -> String {
     format!("{pid}|{file}|{}", host.name())

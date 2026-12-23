@@ -99,6 +99,9 @@ fn player_requests_go_to_the_broker_only() {
     for bad in ["", "12", "12|64", "0|64|outlook", "12|0|outlook", "12|-4|outlook", "12|63|outlook", "12|64|1", "12|64|outlook|1", "x|64|outlook"] {
         assert!(read(Window::DecoderBroker, pane, Some(bad)).is_none(), "{bad}");
     }
+    let place = qlite::pane::WindowRequest { window: 12, frame: 34, act: qlite::pane::WindowAct::Place(400, 300) };
+    assert!(matches!(read(Window::DecoderBroker, qlite::handover::PANE_WINDOW, Some(&place.encode())), Some(Request::PaneWindow(r)) if r == place));
+    assert!(helper(qlite::handover::PANE_WINDOW, Some(&place.encode())).is_none());
 }
 
 #[test]

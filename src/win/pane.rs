@@ -22,13 +22,13 @@ use std::{
 use qlite::{
     debug::Event,
     launch::Launch,
-    pane::{self, Before, Host, Types},
+    pane::{self, WindowAct, Before, Host, Types},
 };
 use windows::{
     core::{implement, w, Error, IUnknown, Interface, Result, GUID, HRESULT, PCWSTR, PWSTR},
     Win32::{
         Graphics::Gdi::{GetStockObject, DEFAULT_GUI_FONT},
-        Foundation::{CloseHandle, BOOL, CLASS_E_NOAGGREGATION, E_FAIL, E_NOTIMPL, E_POINTER, HANDLE, HWND, LPARAM, LRESULT, RECT, S_FALSE, WAIT_OBJECT_0, WPARAM},
+        Foundation::{CloseHandle, BOOL, CLASS_E_NOAGGREGATION, E_ACCESSDENIED, E_FAIL, E_NOTIMPL, E_POINTER, HANDLE, HWND, LPARAM, LRESULT, RECT, S_FALSE, WAIT_OBJECT_0, WPARAM},
         System::{
             Com::{
                 CoInitializeEx, CoRegisterClassObject, CoRevokeClassObject, CoTaskMemFree, IClassFactory, IClassFactory_Impl, IStream,
@@ -66,6 +66,10 @@ use super::trace;
 /// The window class of a Viewer in a pane: not the Preview's, so the Helper never hands it a
 /// file or takes it for the open Preview.
 pub const WINDOW_CLASS: &str = "qlite_pane";
+/// The class of the handler's own window in the pane ([`make_frame`]).
+pub const FRAME_CLASS: &str = "qlite_pane_frame";
+/// The style of a Viewer's window in the pane.
+pub const CHILD_STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_CHILD.0 | WS_CLIPCHILDREN.0 | WS_DISABLED.0);
 /// Shell extensions of this kind are preview handlers.
 const HANDLER_KIND: &str = "{8895b1c6-b41f-4c1c-a562-0d564250836f}";
 /// Tells Explorer that this handler may show files marked as downloaded without asking first,
@@ -139,7 +143,8 @@ pub fn serve(ext: &str) {
                 return;
             }
         };
-        trace(&format!("pane: serving .{ext}"));
+        let level = super::sandbox::integrity(windows::Win32::System::Threading::GetCurrentProcess()).unwrap_or(0);
+        trace(&format!("pane: serving .{ext}, integrity {level:#x}"));
         SetTimer(None, 0, TICK_MS, None);
         let mut idle = 0;
         let mut msg = MSG::default();
@@ -223,7 +228,7 @@ impl Shown {
         unsafe {
             if !self.window.0.is_null() {
                 let _ = ShowWindowAsync(self.window, SW_HIDE);
-                let _ = PostMessageW(self.window, WM_CLOSE, WPARAM(0), LPARAM(0));
+                pass(self.window, self.frame, WM_CLOSE, WPARAM(0), LPARAM(0));
             }
             if !self.frame.0.is_null() {
                 let _ = ShowWindow(self.frame, SW_HIDE);
@@ -244,11 +249,29 @@ impl Shown {
     }
 }
 
+/// Asks the Helper to do with the Viewer's `window` what Windows refused this process.
+fn by_helper(window: HWND, frame: HWND, act: WindowAct) -> bool {
+    const LIMIT_MS: u32 = 2000;
+    let request = pane::WindowRequest { window: window.0 as usize as u32, frame: frame.0 as usize as u32, act };
+    super::decoder_broker::window()
+        .and_then(|broker| super::decoder_broker::ask_open(broker, qlite::handover::PANE_WINDOW, &request.encode(), LIMIT_MS))
+        .is_some_and(|answer| answer == 1)
+}
+
+/// Posts a message to the Viewer's `window`, by the Helper if Windows refuses it from here.
+fn pass(window: HWND, frame: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
+    let refused = unsafe { PostMessageW(window, msg, wparam, lparam) }.is_err_and(|e| e.code() == E_ACCESSDENIED);
+    if refused {
+        by_helper(window, frame, WindowAct::Pass { msg, wparam: wparam.0, lparam: lparam.0 });
+    }
+}
+
 /// Makes the window the Viewer's goes in, filling the pane. The Viewer's is disabled, so the
 /// mouse comes here and is passed on: with a click on a window in the AppContainer the host
 /// loses the keyboard, on this one it doesn't.
 unsafe fn make_frame(parent: HWND, r: RECT) -> Result<HWND> {
-    let class = w!("qlite_pane_frame");
+    let class = wide(FRAME_CLASS);
+    let class = PCWSTR(class.as_ptr());
     let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
     let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(frame_proc), hCursor: cursor, lpszClassName: class, ..Default::default() };
     // Fails if it is there already, which is fine.
@@ -262,7 +285,7 @@ extern "system" fn frame_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
     unsafe {
         let pass_on = || {
             if let Ok(viewer) = GetWindow(hwnd, GW_CHILD) {
-                let _ = PostMessageW(viewer, msg, wparam, lparam);
+                pass(viewer, hwnd, msg, wparam, lparam);
             }
             LRESULT(0)
         };
@@ -324,13 +347,18 @@ impl Handler {
             let r = s.rect;
             let _ = unsafe { SetWindowPos(note, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
         }
-        if let Some(shown) = &s.shown {
-            let r = s.rect;
+        let shown = s.shown.as_ref().map(|shown| (shown.window, shown.frame));
+        let r = s.rect;
+        // The Helper may be asked below, and messages sent here meanwhile are taken.
+        drop(s);
+        if let Some((window, frame)) = shown {
             unsafe {
                 let (w, h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
-                let _ = SetWindowPos(shown.frame, HWND_TOP, r.left, r.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                let _ = SetWindowPos(frame, HWND_TOP, r.left, r.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 let flags = SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
-                let _ = SetWindowPos(shown.window, HWND_TOP, 0, 0, w, h, flags);
+                if SetWindowPos(window, HWND_TOP, 0, 0, w, h, flags).is_err_and(|e| e.code() == E_ACCESSDENIED) {
+                    by_helper(window, frame, WindowAct::Size(w, h));
+                }
             }
         }
     }
@@ -379,8 +407,14 @@ impl Handler {
             };
             frame = made;
             // As the documentation asks: a child's style first, then its parent.
-            SetWindowLongPtrW(window, GWL_STYLE, (WS_CHILD | WS_CLIPCHILDREN | WS_DISABLED).0 as isize);
-            if let Some(e) = why.or_else(|| SetParent(window, frame).err()) {
+            let moved = || {
+                SetWindowLongPtrW(window, GWL_STYLE, CHILD_STYLE.0 as isize);
+                let refused = SetParent(window, frame).err()?;
+                trace(&format!("pane: Windows refused to move the window ({refused}), asking the Helper"));
+                let size = WindowAct::Place((rect.right - rect.left).clamp(1, 32767), (rect.bottom - rect.top).clamp(1, 32767));
+                (!by_helper(window, frame, size)).then_some(refused)
+            };
+            if let Some(e) = why.or_else(moved) {
                 Shown { process, window, frame, _copy: Some(copy) }.close();
                 return Err(failed(&format!("the Viewer's window couldn't go in the pane: {e}")));
             }
