@@ -16,7 +16,6 @@ use std::{
 use crate::documents::{theme::Choice, OpenContext, ViewMode};
 use crate::file_managers::{self, spec, FileManager, Switches};
 use crate::hotkey::Hotkey;
-use crate::pane::Host;
 
 /// What Space does on a file whose type is switched off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,30 +287,6 @@ quicklook_apps = false
 # preview) don't open alongside qlite's; turn on to keep them.
 space_to_app = false
 
-[preview_pane]
-# Being tried out: qlite's previews, in its sandbox, inside classic Outlook's reading pane and
-# File Explorer's preview pane (Alt+P). "off", "markdown" (.md files only, to try it) or "all"
-# (every type qlite reads, in place of the previewers used now). "off" puts those back.
-# Applies at once from the settings window, else when the Helper next starts.
-types = "off"
-
-[explorer_pane]
-# How previews open in File Explorer's preview pane, as under [view]. The Fill / Fit button (or
-# F) and T there change these, and leave what Space and Outlook use alone.
-pdf = "fill"
-pptx = "fit"
-tiff = "fill"
-image = "fit"
-thumbnails = true
-
-[outlook_pane]
-# The same, for attachments in classic Outlook.
-pdf = "fill"
-pptx = "fit"
-tiff = "fill"
-image = "fit"
-thumbnails = true
-
 [debug]
 # Log every event and metric (timings, memory, handles, key presses, selections) to
 # qlite-debug.log in %LOCALAPPDATA%\qlite. Applies at once from the settings window, else when
@@ -364,20 +339,6 @@ pub struct WindowRect {
     pub height: i32,
 }
 
-/// How previews open in one program's preview pane: [`Settings::views`] and
-/// [`Settings::thumbnails`] of its own.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PaneView {
-    pub views: Vec<(&'static str, ViewMode)>,
-    pub thumbnails: bool,
-}
-
-impl Default for PaneView {
-    fn default() -> Self {
-        PaneView { views: Vec::new(), thumbnails: true }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// The file type switches.
@@ -426,11 +387,6 @@ pub struct Settings {
     pub apps: Switches,
     /// Let Space through to File Pilot and One Commander too, after qlite acts on it.
     pub space_to_app: bool,
-    /// Which files qlite previews inside Outlook's and Explorer's preview panes.
-    pub preview_pane: crate::pane::Types,
-    /// How previews open in Explorer's pane, and in Outlook's (see [`Settings::in_pane`]).
-    pub explorer_pane: PaneView,
-    pub outlook_pane: PaneView,
     /// Whether the settings window looks for a newer version when it opens.
     pub update_check: bool,
     /// Which builds the update check offers.
@@ -461,9 +417,6 @@ impl Default for Settings {
             preview_key: Hotkey::default(),
             apps: Switches::default(),
             space_to_app: false,
-            preview_pane: crate::pane::Types::Off,
-            explorer_pane: PaneView::default(),
-            outlook_pane: PaneView::default(),
             update_check: true,
             update_channel: crate::update::Channel::Stable,
         }
@@ -492,26 +445,6 @@ pub struct Loaded {
     pub unknown_locks: Vec<String>,
 }
 
-/// How documents with view key `key` open, by the choices in `views` (Fill for an unknown key).
-fn mode_in(views: &[(&'static str, ViewMode)], key: &str) -> ViewMode {
-    let set = views.iter().find(|(k, _)| *k == key);
-    let default = VIEWS.iter().find(|(k, _)| *k == key);
-    set.or(default).map_or(ViewMode::Fill, |(_, m)| *m)
-}
-
-fn set_mode_in(views: &mut Vec<(&'static str, ViewMode)>, key: &str, mode: ViewMode) {
-    let Some(&(key, default)) = VIEWS.iter().find(|(k, _)| *k == key) else { return };
-    views.retain(|(k, _)| *k != key);
-    // Only choices that differ from the default are kept, so the defaults compare equal.
-    if mode != default {
-        views.push((key, mode));
-    }
-}
-
-fn want_mode(v: &str) -> Result<ViewMode, String> {
-    ViewMode::from_name(v.trim_matches('"')).ok_or_else(|| "should be \"fill\" or \"fit\"".to_string())
-}
-
 impl Settings {
     /// Whether Space previews files of this type (a name from [`TYPES`]).
     pub fn type_enabled(&self, name: &str) -> bool {
@@ -521,29 +454,9 @@ impl Settings {
 
     /// How documents with view key `key` open (Fill for an unknown key).
     pub fn view_mode(&self, key: &str) -> ViewMode {
-        mode_in(&self.views, key)
-    }
-
-    /// How previews open in the preview pane of `host`.
-    pub fn pane(&self, host: Host) -> &PaneView {
-        match host {
-            Host::Explorer => &self.explorer_pane,
-            Host::Outlook => &self.outlook_pane,
-        }
-    }
-
-    pub fn pane_mut(&mut self, host: Host) -> &mut PaneView {
-        match host {
-            Host::Explorer => &mut self.explorer_pane,
-            Host::Outlook => &mut self.outlook_pane,
-        }
-    }
-
-    /// The settings a Viewer in the preview pane of `host` goes by: how documents open is the
-    /// pane's own, the rest as everywhere.
-    pub fn in_pane(self, host: Host) -> Settings {
-        let PaneView { views, thumbnails } = self.pane(host).clone();
-        Settings { views, thumbnails, ..self }
+        let set = self.views.iter().find(|(k, _)| *k == key);
+        let default = VIEWS.iter().find(|(k, _)| *k == key);
+        set.or(default).map_or(ViewMode::Fill, |(_, m)| *m)
     }
 
     /// Whether a wheel notch turns a whole page in documents with view key `key`.
@@ -565,7 +478,12 @@ impl Settings {
 
     /// Records `mode` for `key`, as the file would after saving [`Change::View`].
     pub fn set_view_mode(&mut self, key: &str, mode: ViewMode) {
-        set_mode_in(&mut self.views, key, mode);
+        let Some(&(key, _)) = VIEWS.iter().find(|(k, _)| *k == key) else { return };
+        self.views.retain(|(k, _)| *k != key);
+        // Only choices that differ from the default are kept, so the defaults compare equal.
+        if VIEWS.iter().any(|&(k, m)| k == key && m != mode) {
+            self.views.push((key, mode));
+        }
     }
 
     /// The settings an open Preview goes by, the rest at their defaults: what the Helper sends
@@ -580,10 +498,8 @@ impl Settings {
             // Fixed when a Viewer starts: a hand-over that needs another kind of Viewer
             // starts a fresh one (`launch::fits`).
             sandbox: _, container: _, container_only: _,
-            // A Viewer in a pane takes these when it starts, and shows one file.
-            explorer_pane: _, outlook_pane: _,
             // The Helper's and the settings window's.
-            debug: _, apps: _, space_to_app: _, preview_pane: _, update_check: _, update_channel: _,
+            debug: _, apps: _, space_to_app: _, update_check: _, update_channel: _,
         } = self.clone();
         Settings {
             types, max_rows, max_cols, views, page_wheels, theme, trusted_servers, shield, thumbnails, autoplay, volume,
@@ -604,8 +520,6 @@ impl Settings {
             Change::Theme(choice) => self.theme = choice,
             Change::Volume(v) => self.volume = v.min(MAX_VOLUME),
             Change::Thumbnails(on) => self.thumbnails = on,
-            Change::PaneView(host, key, mode) => set_mode_in(&mut self.pane_mut(host).views, key, mode),
-            Change::PaneThumbnails(host, on) => self.pane_mut(host).thumbnails = on,
         }
         true
     }
@@ -818,13 +732,13 @@ fn quoted(v: &str) -> String {
 
 /// A true/false setting held in one field of [`Settings`].
 macro_rules! flag {
-    ($section:literal, $key:literal, $($field:ident).+) => {
+    ($section:literal, $key:literal, $field:ident) => {
         Field {
             section: $section,
             keys: Keys::One($key),
-            write: |s, _| s.$($field).+.to_string(),
+            write: |s, _| s.$field.to_string(),
             read: |s, _, v| {
-                s.$($field).+ = want_bool(v)?;
+                s.$field = want_bool(v)?;
                 Ok(())
             },
         }
@@ -874,7 +788,8 @@ const FIELDS: &[Field] = &[
         keys: Keys::Views,
         write: |s, k| quoted(s.view_mode(k).name()),
         read: |s, k, v| {
-            s.set_view_mode(k, want_mode(v)?);
+            let mode = ViewMode::from_name(v.trim_matches('"')).ok_or_else(|| "should be \"fill\" or \"fit\"".to_string())?;
+            s.set_view_mode(k, mode);
             Ok(())
         },
     },
@@ -921,35 +836,6 @@ const FIELDS: &[Field] = &[
         },
     },
     flag!("apps", "space_to_app", space_to_app),
-    Field {
-        section: "preview_pane",
-        keys: Keys::One("types"),
-        write: |s, _| quoted(s.preview_pane.name()),
-        read: |s, _, v| {
-            s.preview_pane = crate::pane::Types::from_name(v.trim_matches('"')).ok_or_else(|| "should be \"off\", \"markdown\" or \"all\"".to_string())?;
-            Ok(())
-        },
-    },
-    Field {
-        section: "explorer_pane",
-        keys: Keys::Views,
-        write: |s, k| quoted(mode_in(&s.explorer_pane.views, k).name()),
-        read: |s, k, v| {
-            set_mode_in(&mut s.explorer_pane.views, k, want_mode(v)?);
-            Ok(())
-        },
-    },
-    flag!("explorer_pane", "thumbnails", explorer_pane.thumbnails),
-    Field {
-        section: "outlook_pane",
-        keys: Keys::Views,
-        write: |s, k| quoted(mode_in(&s.outlook_pane.views, k).name()),
-        read: |s, k, v| {
-            set_mode_in(&mut s.outlook_pane.views, k, want_mode(v)?);
-            Ok(())
-        },
-    },
-    flag!("outlook_pane", "thumbnails", outlook_pane.thumbnails),
     flag!("debug", "enabled", debug),
     flag!("security", "sandbox", sandbox),
     Field {
@@ -1649,9 +1535,6 @@ pub enum Change {
     Volume(u8),
     /// Page thumbnails shown or hidden with T.
     Thumbnails(bool),
-    /// The same two in a preview pane, which has its own.
-    PaneView(Host, &'static str, ViewMode),
-    PaneThumbnails(Host, bool),
 }
 
 impl Change {
@@ -1663,8 +1546,6 @@ impl Change {
             Change::Theme(choice) => vec![Edit::Set { section: "view", key: "theme", value: quoted(choice.name()) }],
             Change::Volume(v) => vec![Edit::Set { section: "media", key: "volume", value: v.min(MAX_VOLUME).to_string() }],
             Change::Thumbnails(on) => vec![Edit::Set { section: "view", key: "thumbnails", value: on.to_string() }],
-            Change::PaneView(host, key, mode) => vec![Edit::Set { section: host.section(), key, value: quoted(mode.name()) }],
-            Change::PaneThumbnails(host, on) => vec![Edit::Set { section: host.section(), key: "thumbnails", value: on.to_string() }],
         }
     }
 

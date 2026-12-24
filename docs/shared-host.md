@@ -214,12 +214,6 @@ Press it and approve the prompt, and the "qlite administrator" window opens:
 - **Start qlite for every user when they sign in** sets or removes the machine-wide startup entry
   (step 3). If an entry points at a different `qlite.exe`, the window says so; untick and tick the
   box to point it at this copy.
-- **Let classic Outlook use qlite's previews** lists qlite's previewers for the whole computer
-  (`HKLM\Software\Classes\CLSID` and `...\CurrentVersion\PreviewHandlers`), which classic Outlook
-  asks for. It changes nobody's previews by itself: each user turns them on under File managers in
-  their settings, or you do for everyone. Unticking removes those entries and nothing else; do that
-  before you delete qlite's folder. See
-  [Outlook's and Explorer's preview pane](settings.md#outlooks-and-explorers-preview-pane).
 - **Settings for everyone...** opens the settings window over the administrator's file (step 4).
 - **Test builds for some users**: see [Test builds](#test-builds-for-some-users) below.
 

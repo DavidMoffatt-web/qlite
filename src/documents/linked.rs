@@ -386,12 +386,8 @@ fn percent_decode(s: &str) -> String {
 
 /// True if the file at `path` has a Mark of the Web from the Internet or Restricted zone: it was
 /// downloaded, or saved from an email. Read from its `Zone.Identifier` stream; off Windows,
-/// where there are no streams, nothing has one. A copy made for a preview pane counts as such a
-/// file: it is new, so it lost any mark the attachment had.
+/// where there are no streams, nothing has one.
 pub fn from_internet(path: &Path) -> bool {
-    if crate::pane::is_copy_name(path) {
-        return true;
-    }
     if !cfg!(windows) {
         return false;
     }

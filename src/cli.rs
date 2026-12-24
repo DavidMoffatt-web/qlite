@@ -34,9 +34,6 @@
 //!                                 because the AppContainer can't start (<why>)
 //!   qlite.exe --decode-photo <path>   a Viewer's short-lived photo decoder (see `qlite::photo_pipe`)
 //!   qlite.exe --decode-photo-stdin    the same for a photo the Viewer sends on stdin
-//!   qlite.exe --preview-pane .<ext>   the preview handler for that type in a preview pane,
-//!                                 started by Windows (see `qlite::pane`)
-//!   qlite.exe --pane <host> -- <path> the Viewer it starts, whose window goes in the pane
 //!   qlite.exe --play-media        a Viewer's throwaway player for a file whose decoder writes
 //!                                 code as it runs (see `qlite::media_pipe`); the file comes
 //!                                 through stdin
@@ -60,8 +57,6 @@ pub enum Role {
     Viewer(ViewerArgs),
     /// Decode one photo for a Viewer over stdin/stdout, then exit.
     DecodePhoto(PhotoInput),
-    /// The preview handler for this extension, for other programs' preview panes (`crate::pane`).
-    PreviewPane(String),
     /// Play one file for a Viewer over stdin/stdout (`qlite::media_pipe`), then exit.
     PlayMedia,
     /// An administrator updating (or rolling back) the copy this exe is in; no window.
@@ -153,8 +148,6 @@ pub struct ViewerArgs {
     pub host: Option<String>,
     /// `--from-helper`: the Helper started this Viewer, so it never asks the Helper back.
     pub from_helper: bool,
-    /// `--pane explorer|outlook`: its window goes in that program's preview pane (`crate::pane`).
-    pub pane: Option<crate::pane::Host>,
 }
 
 /// What this start asks of the Helper, when it is one the Helper decides: a file to show, or a
@@ -182,7 +175,6 @@ pub fn parse(args: Vec<String>) -> Role {
     let mut decode = None;
     let mut play_media = false;
     let mut settings = false;
-    let mut pane = None;
     let mut updated_from = None;
     let (mut admin, mut rollback, mut admin_window, mut admin_settings, mut test_copy) = (false, false, false, false, false);
     let mut copy_out: Option<(Option<isize>, Option<usize>)> = None;
@@ -203,9 +195,10 @@ pub fn parse(args: Vec<String>) -> Role {
                 break;
             }
             "--copy-out" => copy_out = Some((it.next().and_then(|n| n.parse().ok()), it.next().and_then(|n| n.parse().ok()))),
-            // Windows adds `-Embedding` after it: nothing else is read.
-            "--preview-pane" => return Role::PreviewPane(it.next().unwrap_or_default()),
-            "--pane" => pane = it.next().map(|h| crate::pane::Host::from_name(&h).unwrap_or(crate::pane::Host::Explorer)),
+            // Test builds up to v0.3.2-test.205 could be previewers for Outlook and Explorer. Where
+            // one is still registered, Windows starts this with `-Embedding` after it, which
+            // would open as a file.
+            "--preview-pane" => return Role::Remote(Remote::Nothing),
             "--helper" => helper = true,
             "--settings" => settings = true,
             "--bench" => bench = true,
@@ -281,7 +274,7 @@ pub fn parse(args: Vec<String>) -> Role {
     match file {
         Some(file) if !helper => {
             let bench = bench || bench_scroll;
-            Role::Viewer(ViewerArgs { file, bench, bench_scroll, trace: trace || bench, pdfium, failed, refused, toggle, host, from_helper, pane })
+            Role::Viewer(ViewerArgs { file, bench, bench_scroll, trace: trace || bench, pdfium, failed, refused, toggle, host, from_helper })
         }
         // Asked for a Preview of nothing: never a second Helper.
         None if (toggle || hosted) && !helper => Role::Remote(Remote::Nothing),
@@ -314,13 +307,6 @@ pub fn viewer_args_refused(file: &Path, failed: bool, refused: Option<&str>, hos
     }
     args.push(OsString::from("--"));
     args.push(file.as_os_str().to_owned());
-    args
-}
-
-/// [`viewer_args`] for a Viewer in the preview pane of `host`.
-pub fn pane_viewer_args(file: &Path, host: crate::pane::Host, debug: bool) -> Vec<OsString> {
-    let mut args = viewer_args(file, false, None, debug);
-    args.splice(0..0, ["--pane", host.name()].map(OsString::from));
     args
 }
 

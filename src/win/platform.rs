@@ -53,8 +53,8 @@ pub static WINDOWS: Platform = Platform {
 };
 
 /// How the Viewer's documents reach outside themselves: threads, this window, Windows.
-pub fn host(in_pane: bool) -> Host {
-    Host { spawn: later::on_a_thread, wake, platform: &WINDOWS, copies_out: !in_pane }
+pub fn host() -> Host {
+    Host { spawn: later::on_a_thread, wake, platform: &WINDOWS }
 }
 
 fn local_time(utc: CivilTime) -> CivilTime {

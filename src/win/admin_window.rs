@@ -45,7 +45,6 @@ use windows::{
 };
 
 use super::admin_update::{self, Say};
-use super::pane::Machine;
 
 const CLASS: PCWSTR = w!("qlite_admin_update");
 const TITLE: &str = "qlite administrator";
@@ -71,7 +70,6 @@ const ID_ADMINSTATUS: i32 = 116;
 /// The test copy's channels, in the list's order.
 const TEST_CHANNELS: [(update::Channel, &str); 2] = [(update::Channel::Beta, "Beta builds"), (update::Channel::Test, "Test builds (newest)")];
 const ID_EVERYONE: i32 = 107;
-const ID_OUTLOOK: i32 = 117;
 /// The timer that looks again at who runs qlite.
 const USERS_TIMER: usize = 1;
 const USERS_EVERY_MS: u32 = 2000;
@@ -123,7 +121,7 @@ fn test_folder() -> Option<PathBuf> {
 }
 
 /// Said when this copy's folder is one users can change themselves.
-const NOT_LOCKED: &str = "Install qlite in a folder only administrators can change, such as Program Files, to turn on Start for every user, classic Outlook's previews and the test copy.";
+const NOT_LOCKED: &str = "Install qlite in a folder only administrators can change, such as Program Files, to turn on Start for every user and the test copy.";
 
 /// Whether this copy's folder is one only administrators can change (see
 /// `trust::admin_only_folder`): the startup entry for every user points into it.
@@ -193,7 +191,6 @@ pub fn run() {
             say(main, NOT_LOCKED);
         }
         say_everyone(main);
-        say_outlook(main);
         show_users(main);
         fill_test(main);
         SetTimer(main, USERS_TIMER, USERS_EVERY_MS, None);
@@ -239,34 +236,33 @@ unsafe fn build(main: HWND, _hinst: HINSTANCE) {
 
     heading("Every user of this computer", 176);
     add(main, btn, "Start qlite for every user when they sign in", (BS_AUTOCHECKBOX as u32) | WS_TABSTOP.0, WINDOW_EX_STYLE(0), ID_EVERYONE, (14, 198, 532, 22));
-    add(main, btn, "Let classic Outlook use qlite's previews (each user still turns them on)", (BS_AUTOCHECKBOX as u32) | WS_TABSTOP.0, WINDOW_EX_STYLE(0), ID_OUTLOOK, (14, 222, 532, 22));
-    add(main, btn, "Settings for everyone...", push, WINDOW_EX_STYLE(0), ID_SETTINGS, (14, 252, 190, 30));
+    add(main, btn, "Settings for everyone...", push, WINDOW_EX_STYLE(0), ID_SETTINGS, (14, 228, 190, 30));
     note(
         "File types, file managers, the sandbox, update checks: set them for every user, or lock whole tabs. Signed-in users get the change within seconds.",
-        (214, 248, 332, 52),
+        (214, 224, 332, 52),
     );
 
-    add(main, w!("STATIC"), "", 0, WINDOW_EX_STYLE(0), ID_ADMINSTATUS, (14, 304, 532, 36));
-    heading("Test builds for some users", 344);
-    add(main, w!("STATIC"), "", 0, WINDOW_EX_STYLE(0), ID_TESTSTATUS, (14, 366, 532, 36));
-    add(main, w!("STATIC"), "Get:", 0, WINDOW_EX_STYLE(0), -1, (14, 411, 34, 20));
-    let channel = add(main, w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_TESTCHANNEL, (50, 406, 172, 200));
+    add(main, w!("STATIC"), "", 0, WINDOW_EX_STYLE(0), ID_ADMINSTATUS, (14, 280, 532, 36));
+    heading("Test builds for some users", 320);
+    add(main, w!("STATIC"), "", 0, WINDOW_EX_STYLE(0), ID_TESTSTATUS, (14, 342, 532, 36));
+    add(main, w!("STATIC"), "Get:", 0, WINDOW_EX_STYLE(0), -1, (14, 387, 34, 20));
+    let channel = add(main, w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_TESTCHANNEL, (50, 382, 172, 200));
     for (_, name) in TEST_CHANNELS {
         let t = wide(name);
         SendMessageW(channel, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
     }
-    add(main, btn, "Install or update test copy", push, WINDOW_EX_STYLE(0), ID_TESTUPDATE, (232, 404, 180, 30));
-    add(main, btn, "Roll back test copy", push, WINDOW_EX_STYLE(0), ID_TESTROLLBACK, (420, 404, 126, 30));
-    add(main, w!("STATIC"), "Test users:", 0, WINDOW_EX_STYLE(0), -1, (14, 449, 80, 20));
-    add(main, w!("EDIT"), "", ES_AUTOHSCROLL as u32 | WS_TABSTOP.0, WS_EX_CLIENTEDGE, ID_TESTUSERS, (96, 445, 352, 24));
-    add(main, btn, "Save", push, WINDOW_EX_STYLE(0), ID_TESTSAVE, (456, 443, 90, 28));
+    add(main, btn, "Install or update test copy", push, WINDOW_EX_STYLE(0), ID_TESTUPDATE, (232, 380, 180, 30));
+    add(main, btn, "Roll back test copy", push, WINDOW_EX_STYLE(0), ID_TESTROLLBACK, (420, 380, 126, 30));
+    add(main, w!("STATIC"), "Test users:", 0, WINDOW_EX_STYLE(0), -1, (14, 425, 80, 20));
+    add(main, w!("EDIT"), "", ES_AUTOHSCROLL as u32 | WS_TABSTOP.0, WS_EX_CLIENTEDGE, ID_TESTUSERS, (96, 421, 352, 24));
+    add(main, btn, "Save", push, WINDOW_EX_STYLE(0), ID_TESTSAVE, (456, 419, 90, 28));
     note(
         "Names as Windows shows them (alice, or DOMAIN\\alice), separated by commas. Listed users move to the test copy within seconds once their previews close; take a name off to move them back.",
-        (96, 474, 450, 46),
+        (96, 450, 450, 46),
     );
 
     let log = (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL.0 | WS_TABSTOP.0;
-    add(main, w!("EDIT"), "", log, WS_EX_CLIENTEDGE, ID_LOG, (14, 526, 532, 100));
+    add(main, w!("EDIT"), "", log, WS_EX_CLIENTEDGE, ID_LOG, (14, 502, 532, 124));
     add(main, btn, "Close", push, WINDOW_EX_STYLE(0), ID_CLOSE, (CLIENT_W - 104, CLIENT_H - 44, 90, 30));
 }
 
@@ -313,9 +309,6 @@ fn refresh(main: HWND) {
             let _ = EnableWindow(item(main, id), super::trust::elevated());
         }
         SendMessageW(item(main, ID_EVERYONE), BM_SETCHECK, WPARAM(usize::from(on)), LPARAM(0));
-        let outlook = super::pane::machine() != Machine::No;
-        let _ = EnableWindow(item(main, ID_OUTLOOK), super::trust::elevated() && (locked || outlook));
-        SendMessageW(item(main, ID_OUTLOOK), BM_SETCHECK, WPARAM(usize::from(outlook)), LPARAM(0));
     }
 }
 
@@ -355,50 +348,6 @@ fn toggle_everyone(main: HWND) {
         Ok(()) if on => say(main, "qlite now starts for every user at their next sign-in. Users already signed in keep the qlite they have."),
         Ok(()) => say(main, "qlite no longer starts for everyone. Users who ticked Start with Windows in their own tray menu still get it."),
         Err(e) => say(main, &format!("Couldn't change the startup entry: {}", e.message())),
-    }
-    refresh(main);
-}
-
-/// Says how classic Outlook's previews are set up, if they are and something is off.
-fn say_outlook(main: HWND) {
-    const AGAIN: &str = "Untick and tick \"Let classic Outlook use qlite's previews\"";
-    let ours = folder().map(|d| d.join("qlite.exe"));
-    match (super::pane::machine(), super::pane::machine_command()) {
-        (Machine::No, _) => {}
-        (Machine::Some, _) => say(main, &format!("Classic Outlook is set up for some of the file types this qlite reads. {AGAIN} to add the rest.")),
-        (Machine::All, Some(c)) if !ours.is_some_and(|o| qlite::helper::startup_program(&c).is_some_and(|p| same_exe(&p, &o))) => {
-            say(main, &format!("Classic Outlook's previews start {c}, not this copy. {AGAIN} to point it here."));
-        }
-        (Machine::All, _) => say(main, "Classic Outlook can use qlite's previews, for users who turn them on."),
-    }
-}
-
-/// Sets classic Outlook up for every user, starting this copy, or takes that out again.
-fn toggle_outlook(main: HWND) {
-    let on = super::pane::machine() == Machine::No;
-    if on && !locked() {
-        say(main, NOT_LOCKED);
-        refresh(main);
-        return;
-    }
-    let Some(exe) = folder().map(|d| d.join("qlite.exe")) else { return };
-    let result = if on { super::pane::set_machine(&exe) } else { super::pane::clear_machine() };
-    match result {
-        Ok(()) => {
-            say(
-                main,
-                if on {
-                    "Classic Outlook can now use qlite's previews. Each user turns them on under Settings > File managers, then restarts Outlook."
-                } else {
-                    "Classic Outlook no longer uses qlite's previews. Users who had them on get their earlier previewers back."
-                },
-            );
-            // Every running qlite looks again at once.
-            if let Err(why) = touch_admin_file() {
-                say(main, &format!("Signed-in users follow when their qlite next starts. {why}"));
-            }
-        }
-        Err(e) => say(main, &format!("Couldn't change classic Outlook's previews: {}", e.message())),
     }
     refresh(main);
 }
@@ -518,19 +467,6 @@ fn save_test_channel(main: HWND) {
 /// Makes `edits` in the administrator's file (`%ProgramData%\qlite\settings.toml`), first
 /// making its folder, owned by the Administrators group, if it isn't there. Err says why not.
 pub fn save_admin_file(edits: &[qlite::settings::Edit]) -> Result<(), String> {
-    if edits.is_empty() {
-        return Ok(());
-    }
-    put_admin_file(edits)
-}
-
-/// Writes the administrator's file again as it is (making an empty one if there is none), which
-/// has every user's running qlite look again at what an administrator set up.
-fn touch_admin_file() -> Result<(), String> {
-    put_admin_file(&[])
-}
-
-fn put_admin_file(edits: &[qlite::settings::Edit]) -> Result<(), String> {
     let path = qlite::settings::admin_path().ok_or("There is no ProgramData folder.")?;
     let (dir, state) = super::trust::admin_folder();
     match (dir, state) {
@@ -558,6 +494,9 @@ fn put_admin_file(edits: &[qlite::settings::Edit]) -> Result<(), String> {
 fn write_admin_file(path: &std::path::Path, edits: &[qlite::settings::Edit]) -> Result<(), String> {
     use super::trust::{open_checked, How, Refused, Whose};
     use std::io::Write;
+    if edits.is_empty() {
+        return Ok(());
+    }
     let current = match super::trust::read_admin_file() {
         AdminFileState::Missing => None,
         AdminFileState::Honoured(text) => Some(text),
@@ -653,7 +592,6 @@ fn command(main: HWND, id: i32) {
         }
         ID_ROLLBACK => start(main, AdminUpdate { zip: None, rollback: true, test: false }),
         ID_EVERYONE => toggle_everyone(main),
-        ID_OUTLOOK => toggle_outlook(main),
         ID_SETTINGS => open_settings(main),
         ID_TESTUPDATE => start(main, AdminUpdate { zip: None, rollback: false, test: true }),
         ID_TESTROLLBACK => start(main, AdminUpdate { zip: None, rollback: true, test: true }),

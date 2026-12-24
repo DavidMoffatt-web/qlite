@@ -63,7 +63,7 @@ fn an_email_paints_before_its_pictures_decode_and_wakes_the_window_when_they_hav
     let wake = || {
         WAKES.fetch_add(1, Ordering::SeqCst);
     };
-    let host = Host { spawn: later::on_a_thread, wake, platform: &FAKE, copies_out: true };
+    let host = Host { spawn: later::on_a_thread, wake, platform: &FAKE };
     let mut doc = documents::open(&path, &OpenContext { host, ..OpenContext::default() });
     let vp = Viewport::new(800, 600);
 

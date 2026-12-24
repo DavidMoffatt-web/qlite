@@ -128,17 +128,15 @@ pub struct Host {
     /// Asks the window to paint again. Called from any thread; never blocks.
     pub wake: fn(),
     pub platform: &'static Platform,
-    /// Whether an archive's listing offers "Copy to...". Not in another program's preview pane.
-    pub copies_out: bool,
 }
 
 fn no_window() {}
 
 impl Host {
     /// Threads, no window to wake, the stand-ins (the Viewer passes its own).
-    pub const THREADS: Host = Host { spawn: later::on_a_thread, wake: no_window, platform: &PORTABLE, copies_out: true };
+    pub const THREADS: Host = Host { spawn: later::on_a_thread, wake: no_window, platform: &PORTABLE };
     /// Runs every job before `start` returns; nothing to wake; the stand-ins.
-    pub const INLINE: Host = Host { spawn: later::inline, wake: no_window, platform: &PORTABLE, copies_out: true };
+    pub const INLINE: Host = Host { spawn: later::inline, wake: no_window, platform: &PORTABLE };
 
     /// The same, but running jobs there and then (inside an email nothing repaints a
     /// document that fills in later).

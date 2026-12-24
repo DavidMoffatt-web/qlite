@@ -47,7 +47,7 @@ static PLATFORM: Platform = Platform { copy_out: stand_in, ..PORTABLE };
 fn no_wake() {}
 
 fn open(p: &Path) -> Box<dyn Document> {
-    let host = Host { spawn: later::inline, wake: no_wake, platform: &PLATFORM, copies_out: true };
+    let host = Host { spawn: later::inline, wake: no_wake, platform: &PLATFORM };
     documents::open(p, &OpenContext { host, ..OpenContext::default() })
 }
 
@@ -485,15 +485,4 @@ fn a_zip_with_a_header_in_front_copies_its_files_out() {
     click(&mut doc, "cx-page.txt", true, false);
     click(&mut doc, "Copy to\u{2026}", false, false);
     assert_eq!(std::fs::read(out.join("cx-page.txt")).unwrap(), b"page");
-}
-
-#[test]
-fn a_preview_pane_offers_no_copy_to() {
-    let dir = TempDir::new("copy-pane");
-    let p = dir.join("bundle.zip");
-    zip(&p, &[("cp-one.txt", b"1"), ("cp-two.txt", b"2")]);
-    let host = Host { spawn: later::inline, wake: no_wake, platform: &PLATFORM, copies_out: false };
-    let mut doc = documents::open(&p, &OpenContext { host, ..OpenContext::default() });
-    click(&mut doc, "cp-one.txt", true, false);
-    assert!(!texts(&mut doc).iter().any(|s| s == "Copy to\u{2026}"));
 }

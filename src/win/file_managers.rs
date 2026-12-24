@@ -125,8 +125,7 @@ pub fn elevated_beyond_us(hwnd: HWND) -> bool {
     }
 }
 
-/// The file name of the exe the process `pid` runs.
-pub fn image_name(pid: u32) -> Option<String> {
+fn image_name(pid: u32) -> Option<String> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];

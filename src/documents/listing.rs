@@ -1574,7 +1574,7 @@ impl Document for Listing {
                 return Some(*vp);
             }
         }
-        if !(ctrl || shift) || !self.bg.copies_out {
+        if !(ctrl || shift) {
             return self.plain_click(vp, m, x, y);
         }
         let at = self.row_at(vp, m, y)?;

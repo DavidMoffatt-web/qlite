@@ -304,3 +304,8 @@ fn a_request_round_trips_and_names_only_files_to_preview() {
         assert_eq!(PreviewRequest::decode(bad), None, "{bad}");
     }
 }
+
+#[test]
+fn a_previewer_left_registered_by_an_old_test_build_opens_nothing() {
+    assert_eq!(parse(args(&["--preview-pane", ".pdf", "-Embedding"])), Role::Remote(Remote::Nothing));
+}

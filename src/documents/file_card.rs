@@ -73,7 +73,10 @@ pub fn moved_or_deleted(path: &Path) -> Box<dyn Document> {
 }
 
 fn card(path: &Path, meta: Option<std::fs::Metadata>, reason: String) -> Box<dyn Document> {
-    let name = Some(crate::pane::shown_name(path)).filter(|n| !n.is_empty()).unwrap_or_else(|| path.display().to_string());
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
     let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
     let kind = if is_dir {
         "Folder".to_string()

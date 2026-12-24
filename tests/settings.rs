@@ -489,11 +489,6 @@ fn every_setting_round_trips_through_its_edit() {
         s.apps.set(*app, true);
     }
     s.space_to_app = true;
-    s.preview_pane = qlite::pane::Types::All;
-    for host in qlite::pane::HOSTS {
-        let views = s.views.clone();
-        *s.pane_mut(host) = qlite::settings::PaneView { views, thumbnails: false };
-    }
     s.debug = true;
     s.sandbox = false;
     s.trusted_servers = vec!["fs01".into(), "files.corp.local".into()];

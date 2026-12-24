@@ -137,7 +137,7 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
     }
     let map = super::map_file(file.file(), ctx).map_err(|e| format!("This font can't be read: {e}"))?;
     let mut font = Font::load(&map, ctx.host.platform.load_font, ctx.host.platform.unpack_woff2)?;
-    font.file_name = crate::pane::shown_name(path);
+    font.file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let pal = theme::palette();
     let flowed = font.cards(&pal);
     Ok(FlowDocument::plain_boxed("font", flowed, pal, font, |f, pal| Some(f.cards(pal)), ctx.host))
