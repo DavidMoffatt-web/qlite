@@ -25,6 +25,7 @@ pub mod preview;
 pub mod preview_request;
 mod preview_buttons;
 pub mod quicklook_pipe;
+pub mod scrollbar;
 pub mod settings;
 pub mod shown;
 pub mod test_copy;

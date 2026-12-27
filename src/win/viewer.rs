@@ -1195,6 +1195,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_LBUTTONDBLCLK => {
                 let (x, y) = content_point(lparam);
                 carry_out(hwnd, press(x, y, Click::Double));
+                // A quick second press on a scrollbar holds it like the first.
+                if STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.preview().panning())) {
+                    SetCapture(hwnd);
+                }
                 LRESULT(0)
             }
             WM_MOUSEMOVE if wparam.0 & (MK_LBUTTON | MK_MBUTTON) != 0 && GetCapture() == hwnd => {
@@ -1237,11 +1241,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             // The button went up, or something else took the mouse: a pan ends either way.
             WM_CAPTURECHANGED => {
-                STATE.with(|s| {
-                    if let Some(v) = s.borrow_mut().as_mut() {
-                        v.shown.preview_mut().release();
-                    }
-                });
+                if STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.preview_mut().release())) {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
                 save_volume_change();
                 set_pointer(hwnd);
                 LRESULT(0)

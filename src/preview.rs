@@ -15,6 +15,7 @@ use crate::documents::thumb_pacing::{Pacing, Repaint};
 use crate::documents::thumb_strip::Strip;
 use crate::documents::{theme, Color};
 use crate::preview_buttons::Buttons;
+use crate::scrollbar::Scrollbars;
 pub use crate::preview_buttons::Hit;
 use crate::documents::{view_with_tabs, Document, Frame, Measure, Nav, Rect, Size, Steps, TabStrip, ViewMode, Viewport};
 
@@ -109,6 +110,7 @@ pub struct Preview {
     /// Pin, Open, the shield, Fill / Fit, "Show all" and the thumbnail strip. With the window's
     /// own title bar the content starts below it, and the page counter is drawn there.
     buttons: Buttons,
+    scrollbars: Scrollbars,
     /// Whether paged documents show page thumbnails (the setting, or T).
     thumbnails: bool,
     /// Which thumbnails a paint draws and which wait for a later one.
@@ -143,6 +145,7 @@ impl Preview {
             new_front: false,
             selection: Selection::None,
             buttons: Buttons::default(),
+            scrollbars: Scrollbars::default(),
             thumbnails: false,
             pacing: Pacing::default(),
             pressed_button: false,
@@ -178,6 +181,7 @@ impl Preview {
         self.buttons.strip.clear();
         self.selection.clear();
         self.pan = None;
+        self.scrollbars.let_go();
         self.text_lines = None;
         self.buttons.forget_question();
         self.swapped = true;
@@ -194,6 +198,7 @@ impl Preview {
         self.doc = doc;
         self.selection.clear();
         self.pan = None;
+        self.scrollbars.let_go();
         self.text_lines = None;
         self.buttons.forget_question();
     }
@@ -325,7 +330,8 @@ impl Preview {
     /// The mouse moved to (`x`, `y`) with no button down (or left the window: pass -1, -1).
     /// True when a button lights up or dims (the window repaints).
     pub fn hover(&mut self, x: i32, y: i32) -> bool {
-        self.buttons.hover(x, y)
+        let bar = self.scrollbars.hover(x, y);
+        self.buttons.hover(x, y) || bar
     }
 
     /// The monitor's DPI scale changed (or is first known). The window repaints.
@@ -442,6 +448,7 @@ impl Preview {
         self.buttons.strip.clear();
         self.buttons.forget_question();
         self.selection.clear();
+        self.scrollbars.let_go();
         self.text_lines = None;
         // The second click of a quick double-click on Back isn't one on the listing's row there.
         self.pressed_player = false;
@@ -450,7 +457,7 @@ impl Preview {
 
     /// A left press at client point (`x`, `y`), and what it asks of the window. A button answers
     /// every kind of click alike, except that most ignore a [second click](Hit::takes_second_click).
-    /// Off the buttons it is a sheet tab or a link as in [`click`](Self::click), the start of a
+    /// On a scrollbar it takes hold of the thumb. Off both it is a sheet tab or a link as in [`click`](Self::click), the start of a
     /// pan where [`pans_from`](Self::pans_from) (off the text of a page or picture bigger than
     /// the window), otherwise the start of a cell or text selection. With Ctrl the pan starts
     /// over text and cells too; a double-click selects the word,
@@ -464,6 +471,10 @@ impl Preview {
         }
         if let Some(hit) = button {
             return if click == Click::Double && !hit.takes_second_click() { Press::Nothing } else { self.press_button(hit) };
+        }
+        if let Some(to) = self.scrollbars.press(&self.vp, x, y) {
+            self.vp = to.clamped(self.extent);
+            return Press::Repaint;
         }
         let repaint = match click {
             Click::Plain => self.press_content(x, y, false, measure),
@@ -525,6 +536,7 @@ impl Preview {
     /// once it is past the drag threshold. Ends with [`release`](Self::release).
     pub fn pan_press(&mut self, x: i32, y: i32) {
         self.pressed_button = false;
+        self.scrollbars.let_go();
         self.pan = Some(Pan { from: (x, y), scroll: (self.vp.scroll_x, self.vp.scroll_y), moving: false });
     }
 
@@ -539,15 +551,17 @@ impl Preview {
         false
     }
 
-    /// The button went up (or the window lost the mouse): ends a pan.
-    pub fn release(&mut self) {
+    /// The button went up (or the window lost the mouse): ends a pan, or a scrollbar's drag.
+    /// True when the window repaints.
+    pub fn release(&mut self) -> bool {
         self.pan = None;
+        self.scrollbars.release()
     }
 
-    /// True while a press is moving the content, not selecting (the window does not scroll at
-    /// the edges then).
+    /// True while a press is moving the content (a pan, or a scrollbar's drag), not selecting
+    /// (the window does not scroll at the edges then).
     pub fn panning(&self) -> bool {
-        self.pan.is_some()
+        self.pan.is_some() || self.scrollbars.held()
     }
 
     /// True if a left press at (`x`, `y`) would move the content: on a page or picture (the
@@ -556,6 +570,7 @@ impl Preview {
         self.doc.view_key().is_some()
             && self.can_pan()
             && self.button_at(x, y).is_none()
+            && !self.scrollbars.over(x, y)
             && !self.on_text(x, y, measure)
     }
 
@@ -585,7 +600,7 @@ impl Preview {
     pub fn pointer(&mut self, x: i32, y: i32, ctrl: bool, measure: &dyn Measure) -> Pointer {
         if self.pan.is_some() {
             Pointer::Grab
-        } else if self.button_at(x, y).is_some() || self.doc.clickable_at(&self.vp, measure, x, y) {
+        } else if self.scrollbars.held() || self.scrollbars.over(x, y) || self.button_at(x, y).is_some() || self.doc.clickable_at(&self.vp, measure, x, y) {
             Pointer::Arrow
         } else if ctrl && self.can_pan() {
             Pointer::Hand
@@ -617,6 +632,10 @@ impl Preview {
     pub fn drag(&mut self, x: i32, y: i32, measure: &dyn Measure) -> bool {
         if self.pan.is_some() {
             return self.pan_to(x, y);
+        }
+        if let Some(to) = self.scrollbars.drag(&self.vp, x, y) {
+            let next = to.clamped(self.extent);
+            return std::mem::replace(&mut self.vp, next) != next;
         }
         if self.pressed_button {
             return false;
@@ -721,6 +740,7 @@ impl Preview {
         let view = self.doc.view_key().map(|_| self.vp.mode);
         // "Show all" goes above a workbook's sheet tabs.
         let bottom = self.tabs.tab_rect(0).map_or(self.vp.height, |r| r.y.min(self.vp.height));
+        self.scrollbars.draw(&mut frame, &self.vp, self.extent, bottom);
         self.buttons.draw_over_content(&mut frame, &self.vp, view, self.doc.show_all(), bottom, measure);
         // Thumbnails are left blank in a first paint (of the window or of a new file), so the
         // page shows as soon as it would without them.
