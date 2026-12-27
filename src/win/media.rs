@@ -30,7 +30,7 @@ use std::{
 use super::mfplat;
 use qlite::media_pipe::{ChildEngine, Pipes, Process, ReadAt, Wake};
 use qlite::documents::{
-    media::{nv12_upright, Caps, Engine, Event, MediaInfo, Nv12, Speed, Step},
+    media::{missing, nv12_upright, Caps, Engine, Event, MediaInfo, Nv12, Speed, Step},
     Bitmap,
 };
 use windows::{
@@ -110,6 +110,27 @@ fn reason(e: &windows::core::Error) -> String {
         MF_E_INVALID_FILE_FORMAT | MF_E_INVALID_FORMAT => "This file is damaged or isn't what its name says".to_string(),
         _ => format!("Windows couldn't play this file ({:#010X})", e.code().0 as u32),
     }
+}
+
+/// The streams a session was asked to play: whether each is video, and its subtype.
+type Streams = Vec<(bool, GUID)>;
+
+/// What a failed play says, naming the stream Windows has no decoder for.
+fn play_reason(e: &windows::core::Error, streams: &Streams) -> String {
+    if e.code() == MF_E_TOPO_CODEC_NOT_FOUND {
+        if let Some((video, subtype)) = streams.iter().find(|(video, subtype)| !has_decoder(*video, subtype)) {
+            super::trace(&format!("no decoder for {} {subtype:?}", if *video { "video" } else { "audio" }));
+            return if *video { missing::video(subtype.data1) } else { missing::audio(subtype.data1) };
+        }
+    }
+    reason(e)
+}
+
+/// Whether Windows lists a decoder for this kind of stream. True if it can't be asked.
+fn has_decoder(video: bool, subtype: &GUID) -> bool {
+    let (category, major) = if video { (MFT_CATEGORY_VIDEO_DECODER, MFMediaType_Video) } else { (MFT_CATEGORY_AUDIO_DECODER, MFMediaType_Audio) };
+    let input = MFT_REGISTER_TYPE_INFO { guidMajorType: major, guidSubtype: *subtype };
+    mfplat::decoders(category, &input).map_or(true, |d| !d.is_empty())
 }
 
 /// Said by `build` when the video's decoder writes code as it runs and this process may not
@@ -418,6 +439,7 @@ impl MfEngine {
         let shared = Arc::new(Shared { wake, state: Mutex::new(Inner { events: Vec::new(), speed: Speed::Normal, shape: None, frame: None, frames: 0, first_last: None }) });
         let topology: IMFTopology = out(|p| (mf.create_topology)(p))?;
         let (mut audio, mut video) = (false, false);
+        let mut streams = Streams::new();
         for i in 0..pd.GetStreamDescriptorCount()? {
             let mut selected = BOOL(0);
             let mut sd = None;
@@ -454,6 +476,11 @@ impl MfEngine {
                 pd.DeselectStream(i)?;
                 continue;
             };
+            // Plain samples need no decoder.
+            let subtype = handler.GetCurrentMediaType().and_then(|t| t.GetGUID(&MF_MT_SUBTYPE));
+            if let Some(subtype) = subtype.ok().filter(|s| ![MFAudioFormat_PCM, MFAudioFormat_Float].contains(s)) {
+                streams.push((major == MFMediaType_Video, subtype));
+            }
             let src: IMFTopologyNode = out(|p| (mf.create_node)(MF_TOPOLOGY_SOURCESTREAM_NODE, p))?;
             src.SetUnknown(&MF_TOPONODE_SOURCE, source)?;
             src.SetUnknown(&MF_TOPONODE_PRESENTATION_DESCRIPTOR, &pd)?;
@@ -481,7 +508,7 @@ impl MfEngine {
         std::thread::spawn(move || {
             let moved = events;
             let (session, source) = moved.0;
-            pump(&session, &thread_shared);
+            pump(&session, &thread_shared, &streams);
             // Closed (or shut down): let go of the decoders and the audio device here, off
             // the window's thread.
             let _ = source.Shutdown();
@@ -511,7 +538,7 @@ impl MfEngine {
 }
 
 /// The session's events, until it closes: each moves the state on and repaints the window.
-fn pump(session: &IMFMediaSession, shared: &Shared) {
+fn pump(session: &IMFMediaSession, shared: &Shared, streams: &Streams) {
     loop {
         let Ok(event) = (unsafe { session.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)) }) else { return };
         let kind = unsafe { event.GetType() }.unwrap_or(0) as i32;
@@ -520,7 +547,7 @@ fn pump(session: &IMFMediaSession, shared: &Shared) {
             return;
         }
         let e = if status.is_err() {
-            Event::Failed(reason(&status.into()))
+            Event::Failed(play_reason(&status.into(), streams))
         } else if kind == MESessionTopologyStatus.0 {
             let ready = unsafe { event.GetUINT32(&MF_EVENT_TOPOLOGY_STATUS) }.ok() == Some(MF_TOPOSTATUS_READY.0 as u32);
             if !ready {

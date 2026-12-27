@@ -14,6 +14,7 @@
 //! volume once the button goes up ([`Document::take_volume`]), so the next file plays as loud.
 //! With the Preview focused, Enter plays and pauses and Left/Right jump [`JUMP`].
 
+pub mod missing;
 mod transport;
 
 use std::{
@@ -592,7 +593,13 @@ impl MediaDoc {
         } else if let PlayState::Failed(why) = self.transport.state() {
             let style = TextStyle { align: super::Align::Center, ..TextStyle::sized(vp.px(13)) }.colored(c.text);
             let lh = m.line_height(&style);
-            f.text(Rect::new(area.x, area.y + (area.h - lh) / 2, area.w, lh), why, style);
+            let side = vp.px(16).min(area.w / 4);
+            let lines = super::wrap::wrap(&why, area.w - 2 * side, &style, m);
+            let mut y = area.y + ((area.h - lh * lines.len() as i32) / 2).max(0);
+            for line in lines {
+                f.text(Rect::new(area.x + side, y, area.w - 2 * side, lh), why[line].trim_end().to_string(), style.clone());
+                y += lh;
+            }
         }
     }
 }

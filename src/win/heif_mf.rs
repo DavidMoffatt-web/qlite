@@ -15,7 +15,7 @@ use windows::{
     core::Interface,
     Win32::{
         Media::MediaFoundation::*,
-        System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED},
+        System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED},
     },
 };
 
@@ -149,25 +149,7 @@ fn startup() -> windows::core::Result<()> {
 /// The installed HEVC decoders, best first.
 fn decoders() -> windows::core::Result<Vec<IMFActivate>> {
     startup()?;
-    unsafe {
-        let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
-        let mut n = 0u32;
-        mfplat::tenum_ex(
-            MFT_CATEGORY_VIDEO_DECODER,
-            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-            Some(&INPUT),
-            None,
-            &mut list,
-            &mut n,
-        )?;
-        if list.is_null() {
-            return Ok(vec![]);
-        }
-        // Take ownership of each entry, then free the array itself.
-        let found = (0..n as usize).filter_map(|i| std::ptr::read(list.add(i))).collect();
-        CoTaskMemFree(Some(list as *const _));
-        Ok(found)
-    }
+    mfplat::decoders(MFT_CATEGORY_VIDEO_DECODER, &INPUT)
 }
 
 impl HevcDecoder {

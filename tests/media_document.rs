@@ -224,6 +224,31 @@ fn a_failure_is_shown_in_words() {
 }
 
 #[test]
+fn a_long_failure_wraps_inside_the_window() {
+    let e = SimEngine::new(10, true);
+    e.push(Event::Failed(media::missing::video(u32::from_le_bytes(*b"AV01"))));
+    let mut doc = media::document(Box::new(e), "clip.mp4".into(), true, None, true, 100, &PORTABLE);
+    let narrow = Viewport { width: 320, ..vp() };
+    let frame = doc.view(&narrow, &FixedMeasure);
+    let texts = frame.texts();
+    let shown = texts.join(" ");
+    assert!(shown.contains("AV1 Video Extension from the Microsoft Store"), "{shown}");
+    assert!(!texts.iter().any(|t| t.contains("This video is AV1") && t.contains("Store")), "{texts:?}");
+}
+
+#[test]
+fn a_missing_decoder_is_named() {
+    let video = |code: &[u8; 4]| media::missing::video(u32::from_le_bytes(*code));
+    assert!(video(b"AV01").contains("the free AV1 Video Extension"));
+    assert!(video(b"VP90").contains("the free VP9 Video Extensions"));
+    assert!(video(b"HEVC").contains("needs the HEVC Video Extensions"));
+    assert_eq!(video(b"theo"), "Windows has no decoder for this file's video (theo)");
+    assert_eq!(video(&[1, 0, 0, 0]), "Windows has no decoder for this file's video");
+    assert_eq!(media::missing::audio(0x704f), "Windows has no decoder for this file's sound (Opus)");
+    assert_eq!(media::missing::audio(0x1234), "Windows has no decoder for this file's sound");
+}
+
+#[test]
 fn clock_text() {
     assert_eq!(clock(Duration::from_secs(5)), "0:05");
     assert_eq!(clock(Duration::from_secs(600)), "10:00");

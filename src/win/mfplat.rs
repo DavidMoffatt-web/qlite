@@ -12,7 +12,8 @@ use windows::{
     core::{s, w, Interface, Result, GUID, HRESULT},
     Win32::{
         Foundation::ERROR_MOD_NOT_FOUND,
-        Media::MediaFoundation::{IMFActivate, IMFByteStream, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceResolver, MFT_ENUM_FLAG, MFT_REGISTER_TYPE_INFO},
+        Media::MediaFoundation::{IMFActivate, IMFByteStream, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceResolver, MFT_ENUM_FLAG_LOCALMFT, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_REGISTER_TYPE_INFO},
+        System::Com::CoTaskMemFree,
         System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
     },
 };
@@ -100,13 +101,19 @@ pub unsafe fn byte_stream_on_stream(stream: &windows::Win32::System::Com::IStrea
     out(|p| f(stream.as_raw(), p))
 }
 
-pub unsafe fn tenum_ex(
-    category: GUID,
-    flags: MFT_ENUM_FLAG,
-    input: Option<*const MFT_REGISTER_TYPE_INFO>,
-    output: Option<*const MFT_REGISTER_TYPE_INFO>,
-    activates: *mut *mut Option<IMFActivate>,
-    count: *mut u32,
-) -> Result<()> {
-    (lib()?.tenum_ex)(category, flags.0 as u32, input.unwrap_or(std::ptr::null()), output.unwrap_or(std::ptr::null()), activates, count).ok()
+/// The installed software decoders in `category` that take `input`, best first.
+pub fn decoders(category: GUID, input: &MFT_REGISTER_TYPE_INFO) -> Result<Vec<IMFActivate>> {
+    let flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER;
+    let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
+    let mut n = 0u32;
+    unsafe {
+        (lib()?.tenum_ex)(category, flags.0 as u32, input, std::ptr::null(), &mut list, &mut n).ok()?;
+        if list.is_null() {
+            return Ok(vec![]);
+        }
+        // Take ownership of each entry, then free the array itself.
+        let found = (0..n as usize).filter_map(|i| std::ptr::read(list.add(i))).collect();
+        CoTaskMemFree(Some(list as *const _));
+        Ok(found)
+    }
 }
