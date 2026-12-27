@@ -12,6 +12,11 @@ path = "src/lib.rs"
 name = "qlite"
 path = "src/main.rs"
 
+[features]
+# AV1 and VP9 decoders inside the exe, for a Windows that has none. Every release has them;
+# off by default because they are C code to build first (tools/video-decoders/build.sh).
+own-decoders = []
+
 # Platform-free: the document layer and everything `cargo test` covers on Linux.
 [dependencies]
 calamine = "0.39"

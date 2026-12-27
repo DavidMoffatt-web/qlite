@@ -35,7 +35,8 @@ preview can, and they refuse to write through a link.
 
 What the sandbox does not stop is reading: a preview taken over by a file could read your files
 or the screen, and Windows doesn't keep a low-integrity program off the network. PDFs are read by
-pdfium and pictures by Windows' own codecs, so keep Windows and `pdfium.dll` up to date.
+pdfium and pictures and video by Windows' own codecs (or, for AV1 and VP9 video where Windows has
+none, by the dav1d and libvpx decoders inside qlite), so keep Windows and qlite up to date.
 
 If previews stop working on a computer whose other software has to load into every program (some
 remote-desktop add-ins do), set `sandbox = false` under `[security]` in the

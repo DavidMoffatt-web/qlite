@@ -1,6 +1,7 @@
 //! Audio and video: played by Windows' own Media Foundation, with the decoders Windows has.
 //!
-//! Nothing is bundled: a file Windows has no decoder for says so. Video frames come back in
+//! Only AV1 and VP9 decoders are bundled, for a Windows without its own; any other file it has
+//! no decoder for says so (`missing`). Video frames come back in
 //! ordinary memory and are painted like any picture, so playback never needs a GPU. The
 //! player lives on the Windows side (`src/win/media.rs`) and reaches this module through
 //! [`platform`](super::platform); the layout, the controls and the cover art found in the

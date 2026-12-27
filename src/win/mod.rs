@@ -22,6 +22,8 @@ mod low_spawn;
 mod media;
 mod mfplat;
 mod open_file;
+#[cfg(feature = "own-decoders")]
+mod own_decoder;
 mod package;
 mod paint;
 mod photo_child;

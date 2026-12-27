@@ -6,6 +6,7 @@ gets their own small background process in their own session, with their own set
 `%APPDATA%\qlite\settings.toml`.
 
 qlite doesn't need a GPU: audio and video play with the decoders Windows already has, on the CPU.
+Where it has none for AV1 or VP9 video, as on LTSC and Windows Server, qlite uses its own.
 
 Every step below can be done in File Explorer. Commands are given as an alternative where they help.
 

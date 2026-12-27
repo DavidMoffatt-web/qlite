@@ -23,6 +23,13 @@ About tab's Beta and Test channels offer; new work lands on `test`, moves to `be
     git clone https://github.com/DavidMoffatt-web/qlite && cd qlite
     cargo build --release --locked --target x86_64-pc-windows-gnu
 
+That leaves out the AV1 and VP9 decoders the releases have for a Windows without its own. To
+build them in as well:
+
+    sudo apt install git meson ninja-build nasm make perl
+    tools/video-decoders/build.sh
+    cargo build --release --locked --features own-decoders --target x86_64-pc-windows-gnu
+
 The exe is `target/x86_64-pc-windows-gnu/release/qlite.exe`. Put `pdfium.dll` next to it: take
 `bin/pdfium.dll` from `pdfium-win-x64.tgz` of the
 [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) release named in

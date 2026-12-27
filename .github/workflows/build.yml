@@ -85,11 +85,16 @@ jobs:
         run: |
           apt_opts="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
           sudo apt-get $apt_opts update
-          sudo apt-get $apt_opts install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+          sudo apt-get $apt_opts install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 \
+            meson ninja-build nasm
           rustup toolchain install "$RUST" --profile minimal --target "$TARGET"
 
+      # dav1d and libvpx from their sources, at the commits in third_party/video-decoders/VERSION.
+      - name: Build the AV1 and VP9 decoders
+        run: tools/video-decoders/build.sh
+
       - name: Build
-        run: cargo "+$RUST" build --release --locked --target "$TARGET"
+        run: cargo "+$RUST" build --release --locked --features own-decoders --target "$TARGET"
 
       - name: Check the exe needs no MinGW runtime DLLs
         run: |
@@ -135,7 +140,8 @@ jobs:
   # in Partner Center. The Store signs it itself, so no certificate is involved.
   # Known vulnerabilities in the crates qlite is built from (RustSec advisory database, read
   # fresh each run). Runs beside the build; a release or pre-release waits for it, so a
-  # vulnerable crate stops publishing. tools/vuln_check.py also checks pdfium.dll before releases.
+  # vulnerable crate stops publishing. tools/vuln_check.py also checks pdfium.dll and the
+  # video decoders before releases.
   audit:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04

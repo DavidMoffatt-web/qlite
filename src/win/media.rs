@@ -1,5 +1,6 @@
 //! Plays audio and video for `qlite::documents::media` with Media Foundation's Media Session
-//! and the decoders Windows has.
+//! and the decoders Windows has, or qlite's own for an AV1 or VP9 video it has none for
+//! (`own_decoder`).
 //!
 //! Audio goes to Windows' audio renderer. Video goes to a sample grabber that asks for the
 //! decoder's own NV12 frames in ordinary memory (no Direct3D device is ever handed to Media
@@ -131,6 +132,23 @@ fn has_decoder(video: bool, subtype: &GUID) -> bool {
     let (category, major) = if video { (MFT_CATEGORY_VIDEO_DECODER, MFMediaType_Video) } else { (MFT_CATEGORY_AUDIO_DECODER, MFMediaType_Audio) };
     let input = MFT_REGISTER_TYPE_INFO { guidMajorType: major, guidSubtype: *subtype };
     mfplat::decoders(category, &input).map_or(true, |d| !d.is_empty())
+}
+
+/// qlite's own decoder for a video Windows has none for (`QLITE_OWN_DECODERS` set: even where
+/// it has one, for testing).
+#[cfg(feature = "own-decoders")]
+unsafe fn own_decoder(native: &IMFMediaType) -> Option<IMFTransform> {
+    let subtype = native.GetGUID(&MF_MT_SUBTYPE).ok()?;
+    let ours = [MFVideoFormat_AV1, MFVideoFormat_VP90].contains(&subtype);
+    if !ours || (has_decoder(true, &subtype) && std::env::var_os("QLITE_OWN_DECODERS").is_none()) {
+        return None;
+    }
+    super::own_decoder::for_video(native, &raw_type(native).ok()?.0)
+}
+
+#[cfg(not(feature = "own-decoders"))]
+unsafe fn own_decoder(_: &IMFMediaType) -> Option<IMFTransform> {
+    None
 }
 
 /// Said by `build` when the video's decoder writes code as it runs and this process may not
@@ -290,6 +308,8 @@ struct Inner {
     /// file played, for the debug log.
     frames: u32,
     first_last: Option<(Instant, Instant)>,
+    /// A jump whose picture hasn't come yet: when it was asked for, and to where.
+    jump: Option<(Instant, Duration)>,
 }
 
 impl Shared {
@@ -335,11 +355,23 @@ impl Shared {
         self.shown(&mut s, Bitmap { alpha: false, width, height: rows as i32, bgrx });
     }
 
+    /// Notes how long a jump took, once a frame from where it went (at `time`) has come.
+    fn arrived(&self, time: i64) {
+        let mut s = self.state.lock().unwrap();
+        let at = Duration::from_nanos(time.max(0) as u64 * 100);
+        if let Some((asked, _)) = s.jump.take_if(|(_, to)| at.abs_diff(*to) < Duration::from_millis(500)) {
+            super::trace(&format!("frame {} ms after a jump", asked.elapsed().as_millis()));
+        }
+    }
+
     /// Hands a finished frame to the window and wakes it.
     fn shown(&self, s: &mut std::sync::MutexGuard<Inner>, frame: Bitmap) {
         s.frame = Some(Arc::new(frame));
         s.frames += 1;
         let now = Instant::now();
+        if s.first_last.is_none() {
+            super::trace("first video frame");
+        }
         s.first_last = Some((s.first_last.map_or(now, |(first, _)| first), now));
         (self.wake)();
     }
@@ -373,10 +405,11 @@ impl IMFSampleGrabberSinkCallback_Impl for Grabber_Impl {
     fn OnSetPresentationClock(&self, _: Option<&IMFPresentationClock>) -> windows::core::Result<()> {
         Ok(())
     }
-    fn OnProcessSample(&self, _: *const GUID, _: u32, _: i64, _: i64, buffer: *const u8, size: u32) -> windows::core::Result<()> {
+    fn OnProcessSample(&self, _: *const GUID, _: u32, time: i64, _: i64, buffer: *const u8, size: u32) -> windows::core::Result<()> {
         if !buffer.is_null() && size > 0 {
             // SAFETY: the grabber hands us `size` readable bytes for the length of this call.
             self.shared.frame(unsafe { std::slice::from_raw_parts(buffer, size as usize) });
+            self.shared.arrived(time);
         }
         Ok(())
     }
@@ -436,7 +469,7 @@ impl MfEngine {
     unsafe fn build(mf: &'static Mf, source: &IMFMediaSource, wake: Wake) -> windows::core::Result<MfEngine> {
         let pd = source.CreatePresentationDescriptor()?;
         let duration = pd.GetUINT64(&MF_PD_DURATION).ok().map(|d| Duration::from_nanos(d.saturating_mul(100)));
-        let shared = Arc::new(Shared { wake, state: Mutex::new(Inner { events: Vec::new(), speed: Speed::Normal, shape: None, frame: None, frames: 0, first_last: None }) });
+        let shared = Arc::new(Shared { wake, state: Mutex::new(Inner { events: Vec::new(), speed: Speed::Normal, shape: None, frame: None, frames: 0, first_last: None, jump: None }) });
         let topology: IMFTopology = out(|p| (mf.create_topology)(p))?;
         let (mut audio, mut video) = (false, false);
         let mut streams = Streams::new();
@@ -448,6 +481,7 @@ impl MfEngine {
             let handler = sd.GetMediaTypeHandler()?;
             let major = handler.GetMajorType()?;
             // One audio and one video stream; the rest are left out.
+            let mut own = None;
             let sink: IMFActivate = if major == MFMediaType_Audio && !audio && selected.as_bool() {
                 audio = true;
                 out(|p| (mf.audio_renderer)(p))?
@@ -459,7 +493,8 @@ impl MfEngine {
                 if native.as_ref().is_some_and(|t| writes_code(t)) && super::sandbox::no_run_time_code() {
                     return Err(windows::core::Error::from(WRITES_CODE));
                 }
-                let (want, shape) = match native.as_ref().filter(|t| gives_nv12(t)) {
+                own = native.as_ref().and_then(|t| own_decoder(t));
+                let (want, shape) = match native.as_ref().filter(|t| own.is_some() || gives_nv12(t)) {
                     Some(t) => raw_type(t)?,
                     None => rgb_type(native.as_ref())?,
                 };
@@ -491,7 +526,25 @@ impl MfEngine {
             dst.SetUINT32(&MF_TOPONODE_NOSHUTDOWN_ON_REMOVE, 0)?;
             topology.AddNode(&src)?;
             topology.AddNode(&dst)?;
-            src.ConnectOutput(0, &dst, 0)?;
+            match own {
+                Some(decoder) => {
+                    let mid: IMFTopologyNode = out(|p| (mf.create_node)(MF_TOPOLOGY_TRANSFORM_NODE, p))?;
+                    mid.SetObject(&decoder)?;
+                    // Said of a decoder Windows puts in by itself. A jump lands between key
+                    // frames: what comes before it is to be dropped after decoding (here),
+                    // not before, or the picture stands still until the next key frame.
+                    for flag in [&MF_TOPONODE_DECODER, &MF_TOPONODE_MARKIN_HERE, &MF_TOPONODE_MARKOUT_HERE] {
+                        mid.SetUINT32(flag, 1)?;
+                    }
+                    for flag in [&MF_TOPONODE_MARKIN_HERE, &MF_TOPONODE_MARKOUT_HERE] {
+                        src.SetUINT32(flag, 0)?;
+                    }
+                    topology.AddNode(&mid)?;
+                    src.ConnectOutput(0, &mid, 0)?;
+                    mid.ConnectOutput(0, &dst, 0)?;
+                }
+                None => src.ConnectOutput(0, &dst, 0)?,
+            }
         }
         if !audio && !video {
             return Err(MF_E_TOPO_CODEC_NOT_FOUND.into());
@@ -619,7 +672,7 @@ unsafe fn writes_code(native: &IMFMediaType) -> bool {
 
 unsafe fn gives_nv12(native: &IMFMediaType) -> bool {
     native.GetGUID(&MF_MT_SUBTYPE).is_ok_and(|g| {
-        [MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_VP90, MFVideoFormat_MP4V].contains(&g)
+        [MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_VP90, MFVideoFormat_AV1, MFVideoFormat_MP4V].contains(&g)
     })
 }
 
@@ -803,6 +856,7 @@ impl Engine for MfEngine {
         let done = unsafe {
             match step {
                 Step::Start(at) => {
+                    self.shared.state.lock().unwrap().jump = at.map(|to| (Instant::now(), to));
                     let at = match at {
                         Some(to) => PROPVARIANT::from((to.as_nanos() / 100).min(i64::MAX as u128) as i64),
                         None => PROPVARIANT::new(),

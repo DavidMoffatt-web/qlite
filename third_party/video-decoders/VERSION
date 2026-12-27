@@ -1,0 +1,8 @@
+# The releases tools/video-decoders/build.sh builds, by tag and commit. After a change: replace
+# the licence texts here, run tools/third_party_notices.py and play an AV1 and a VP9 file.
+DAV1D=1.6.0
+DAV1D_COMMIT=fea5342874fecce9020b0580073962b1e4999b15
+DAV1D_DATE=2026-12-22
+LIBVPX=v1.17.0
+LIBVPX_COMMIT=6df3ec34557879fff673706f4a1d9fbd0f3a6f0e
+LIBVPX_DATE=2026-08-20

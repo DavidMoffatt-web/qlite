@@ -11,6 +11,7 @@ It covers:
   build scripts, proc macros and dev-dependencies, which never reach the exe, are left out),
 - the Rust standard library and the MinGW-w64 runtime that the GNU target links in statically,
 - ECMA-376's preset shape definitions, converted into src/documents/drawing/presets.txt,
+- dav1d and libvpx, the AV1 and VP9 decoders in qlite.exe, from third_party/video-decoders,
 - pdfium.dll and the libraries inside it, from third_party/pdfium (the licenses/ folder of the
   bblanchon/pdfium-binaries release named in third_party/pdfium/VERSION; replace that folder
   when you update pdfium.dll).
@@ -63,6 +64,14 @@ FreeType is used under the FreeType License (FTL), not its GPLv2 option.
 HEIC, HEIF and WebP images are decoded by Windows codecs that the user installs;
 qlite does not include them.
 """
+
+# The video decoders' texts in third_party/video-decoders: title and file.
+DECODERS = [
+    ("dav1d {DAV1D} (AV1 decoder, BSD-2-Clause)", "dav1d.txt"),
+    ("dav1d: Alliance for Open Media Patent License 1.0", "dav1d-aomedia-patent-license.txt"),
+    ("libvpx {LIBVPX} (VP9 decoder, BSD-3-Clause)", "libvpx.txt"),
+    ("libvpx: additional patent grant", "libvpx-patents.txt"),
+]
 
 
 def shipped_crates():
@@ -139,6 +148,9 @@ def main():
     pdfium_ver = ".".join(version[k] for k in ("MAJOR", "MINOR", "BUILD", "PATCH"))
     licenses = sorted(os.listdir(os.path.join(pdfium_dir, "licenses")))
     parts.append(f"  pdfium.dll {pdfium_ver} and the libraries in it\n")
+    decoders = os.path.join(ROOT, "third_party", "video-decoders")
+    pins = dict(line.split("=", 1) for line in read(os.path.join(decoders, "VERSION")).splitlines() if not line.startswith("#"))
+    parts += [f"  {title.format(**pins)}\n" for title, _ in DECODERS[::2]]
     parts.append("  Rust standard library\n  MinGW-w64 runtime\n  ECMA-376 preset shape definitions\n")
     parts += [f"  {p['name']} {p['version']} ({p['license']})\n" for p in crates]
     parts.append("\n")
@@ -148,6 +160,9 @@ def main():
     parts.append(section(f"pdfium.dll {pdfium_ver} (build by github.com/bblanchon/pdfium-binaries)", body))
     for name in licenses:
         parts.append(section(f"pdfium.dll: {os.path.splitext(name)[0]}", read(os.path.join(pdfium_dir, "licenses", name))))
+
+    for title, name in DECODERS:
+        parts.append(section(title.format(**pins), read(os.path.join(decoders, name))))
 
     parts.append(
         section(

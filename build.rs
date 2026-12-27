@@ -95,6 +95,16 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    if env::var_os("CARGO_FEATURE_OWN_DECODERS").is_some() {
+        // Made by tools/video-decoders/build.sh; a type-check needs none of it.
+        let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+        let made = root.join("target/video-decoders");
+        println!("cargo:rustc-link-search=native={}", made.display());
+        // Named only once it is there: a missing file would run this script every time.
+        if made.join("libqlite_video.a").exists() {
+            println!("cargo:rerun-if-changed={}", made.join("libqlite_video.a").display());
+        }
+    }
     let rc = out.join("qlite.rc");
     fs::write(&rc, resource_script()).expect("write qlite.rc");
     let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");

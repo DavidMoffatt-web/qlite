@@ -3,7 +3,7 @@
 
     python3 tools/vuln_check.py
 
-Two checks:
+Three checks:
 
 1. Rust crates: `cargo audit` reads Cargo.lock against the RustSec advisory database. Every
    crate compiled into qlite.exe is in Cargo.lock. Needs cargo-audit
@@ -15,9 +15,13 @@ Two checks:
    counts as fixed when the bundled build comes from a later branch than the fix and was built
    after that Chrome release ("# Built" line in third_party/pdfium/SHA256SUMS). For any other,
    update pdfium.dll (replace third_party/pdfium/ with the matching pdfium-binaries release).
+3. The AV1 and VP9 decoders in qlite.exe: compares the dav1d and libvpx releases named in
+   third_party/video-decoders/VERSION with the newest tags, and lists every advisory published
+   since a release that names its library. Read each one: only the decoders are built, not the
+   encoders or VP8. If one applies, put the fixed release in VERSION and build again.
 
-Exit status: 0 when clean, 1 when cargo audit reports a vulnerability, 2 when pdfium has
-advisories newer than the bundled build, 3 when both. Warnings (unmaintained or yanked crates,
+Exit status, added up: 0 when clean, 1 when cargo audit reports a vulnerability, 2 when pdfium
+has advisories newer than the bundled build, 4 when a video decoder may. Warnings (unmaintained or yanked crates,
 a newer pdfium release with no new advisory, a check that could not reach the network) are
 printed but do not fail the run. Windows' own codecs (HEIC, HEVC, WebP, video, audio) are patched
 by Windows Update and are not checked here.
@@ -75,10 +79,9 @@ def advisory_months(since):
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
 
 
-def pdfium_advisories(since):
-    """PDFium advisories published since `since`, from a sparse clone of github/advisory-database
-    (Chrome's CVEs are unreviewed advisories there, filed by month published; only Chrome's own
-    "in PDFium in Google Chrome" entries count, not apps that merely use PDFium). Plain git over
+def read_advisories(since, wanted):
+    """Advisories published since the month of `since` whose text `wanted` accepts, from a sparse clone of github/advisory-database
+    (Chrome's CVEs are unreviewed advisories there, filed by month published). Plain git over
     github.com, so it works where the advisory API and web search are blocked."""
     db = os.path.join(ROOT, "target", "advisory-database")
     url = "https://github.com/github/advisory-database.git"
@@ -99,7 +102,7 @@ def pdfium_advisories(since):
                 with open(os.path.join(dirpath, name), encoding="utf-8") as f:
                     a = json.load(f)
                 details = a.get("details") or a.get("summary") or ""
-                if "pdfium in google chrome" in details.lower():
+                if wanted(details.lower()):
                     found.append(a)
     return sorted(found, key=lambda a: a["published"])
 
@@ -136,7 +139,8 @@ def pdfium():
         return 0
     built = datetime.date.fromisoformat(built.group(1))
     try:
-        advisories = pdfium_advisories(built - datetime.timedelta(days=60))
+        # Only Chrome's own entries count, not apps that merely use PDFium.
+        advisories = read_advisories(built - datetime.timedelta(days=60), lambda text: "pdfium in google chrome" in text)
     except (OSError, subprocess.SubprocessError) as e:
         print(f"  WARNING: could not read the advisory database ({e}); check by hand: {ADVISORIES_WEB}")
         return 0
@@ -162,12 +166,49 @@ def pdfium():
     return missing
 
 
+def video_decoders():
+    """Returns the number of advisories that name dav1d or libvpx and are newer than the release
+    qlite is built from."""
+    print("== dav1d and libvpx (AV1 and VP9 decoders)")
+    text = open(os.path.join(ROOT, "third_party", "video-decoders", "VERSION")).read()
+    pins = dict(re.findall(r"^(\w+)=(.+)$", text, re.M))
+    found = 0
+    for name, repo in (("dav1d", "videolan/dav1d"), ("libvpx", "webmproject/libvpx")):
+        have, date = pins[name.upper()], datetime.date.fromisoformat(pins[name.upper() + "_DATE"])
+        print(f"  {name} {have}, released {date}")
+        number = lambda tag: [int(n) for n in tag.lstrip("v").split(".")]
+        try:
+            tags = subprocess.run(["git", "ls-remote", "--tags", "--refs", f"https://github.com/{repo}.git"],
+                                  capture_output=True, text=True, timeout=60, check=True).stdout
+            newer = [t for t in re.findall(r"refs/tags/(v?\d+\.\d+\.\d+)$", tags, re.M) if number(t) > number(have)]
+            print(f"  newer releases: {', '.join(sorted(newer, key=number))}" if newer else "  up to date with the newest release")
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"  WARNING: could not list {name} releases: {e}")
+        try:
+            advisories = read_advisories(date, lambda text: name in text)
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"  WARNING: could not read the advisory database ({e}); check by hand: https://github.com/advisories?query={name}")
+            continue
+        for a in advisories:
+            if a["published"][:10] < date.isoformat():
+                continue
+            found += 1
+            cve = next((x for x in a.get("aliases", []) if x.startswith("CVE-")), a["id"])
+            details = " ".join((a.get("details") or "").split())
+            print(f"  READ THIS: {a['published'][:10]} {cve}: {details[:200]} https://github.com/advisories/{a['id']}")
+    if not found:
+        print("  no advisory names either since those releases")
+    return found
+
+
 def main():
     status = 0
     if cargo_audit():
         status |= 1
     if pdfium():
         status |= 2
+    if video_decoders():
+        status |= 4
     print("== Windows codecs (HEIC, HEVC, WebP, media): patched by Windows Update, not checked here")
     sys.exit(status)
 
