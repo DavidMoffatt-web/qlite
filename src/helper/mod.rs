@@ -115,6 +115,38 @@ impl SeenModifiers {
     }
 }
 
+/// The preview key while it is held down, for `[keys] hold_to_preview`. Its repeats say nothing
+/// new, and letting it go closes the Preview.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeldKey {
+    /// The key and the hook time stamp of its last key-down, while still down.
+    down: Option<(u16, u32)>,
+}
+
+impl HeldKey {
+    /// The Helper was sent this press.
+    pub fn press(&mut self, vk: u16, time: u32) {
+        self.down = Some((vk, time));
+    }
+
+    /// Whether this key-down only repeats the press being held. A gap longer than any repeat
+    /// delay makes it a new press: the key-up was lost, to a desktop switch such as Win+L.
+    pub fn repeats(&mut self, vk: u16, time: u32) -> bool {
+        match &mut self.down {
+            Some((held, at)) if *held == vk && time.wrapping_sub(*at) < SeenModifiers::FRESH_MS => {
+                *at = time;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether this key-up lets go of the press being held.
+    pub fn release(&mut self, vk: u16) -> bool {
+        self.down.take_if(|(held, _)| *held == vk).is_some()
+    }
+}
+
 impl std::ops::BitOr for Modifiers {
     type Output = Modifiers;
     fn bitor(self, o: Modifiers) -> Modifiers {
@@ -229,6 +261,8 @@ pub enum Event {
     ArrowRepeat,
     /// A held arrow key was let go.
     ArrowReleased,
+    /// The preview key was let go. Only reported with `[keys] hold_to_preview` on.
+    PreviewKeyReleased,
     /// The shell's answer to [`Action::ReadSelection`].
     Selected(Selection),
     /// The Viewer is no longer running: it closed itself, or was ended from outside
@@ -454,6 +488,9 @@ pub struct Helper {
     pins_open: bool,
     /// The file Space selected while [`Action::RaisePinned`] is outstanding.
     pending_space: Option<PathBuf>,
+    /// The preview key is down and letting it go closes the Preview
+    /// ([`Settings::hold_to_preview`]).
+    holding: bool,
 }
 
 impl Helper {
@@ -482,6 +519,7 @@ impl Helper {
         match event {
             Event::Key(Key::Space) => {
                 self.settling = None;
+                self.holding = self.settings.hold_to_preview;
                 self.asked_by = Some(Key::Space);
                 vec![Action::ReadSelection]
             }
@@ -503,6 +541,13 @@ impl Helper {
             Event::ArrowReleased => {
                 self.recheck = false;
                 self.arrow(Key::Arrow, RELEASE_SETTLE)
+            }
+            Event::PreviewKeyReleased => {
+                if !std::mem::take(&mut self.holding) || self.host.is_some() {
+                    return vec![];
+                }
+                self.settling = None;
+                self.close()
             }
             Event::Settled => self.settled(),
             Event::Selected(sel) => match self.asked_by.take() {
@@ -561,6 +606,7 @@ impl Helper {
             ),
             Event::PreviewPinned => {
                 // The window keeps going as a pinned one: nothing to close, nothing to follow.
+                self.holding = false;
                 self.shown = None;
                 self.host = None;
                 self.settling = None;
@@ -594,6 +640,8 @@ impl Helper {
     /// file, so it is taken as the one selected.
     fn asked(&mut self, by: Asker, request: PreviewRequest) -> Vec<Action> {
         self.settling = None;
+        // What it shows was not opened by the key being held.
+        self.holding = false;
         // A selection read still outstanding is stale now.
         self.asked_by = None;
         let PreviewRequest::File { how, path, host } = request else {
@@ -746,9 +794,11 @@ impl Helper {
 
     /// Space toggles: a different single file is shown in the Preview (reusing it if open);
     /// anything else (including a type switched off in settings) closes an open Preview, and
-    /// with none open leaves Explorer alone.
+    /// with none open leaves Explorer alone. While the key is being held, the file already shown
+    /// stays: letting go closes it.
     fn space_on(&mut self, sel: Selection) -> Vec<Action> {
         match sel {
+            Selection::One(path) if self.holding && self.host.is_none() && self.shown.as_ref() == Some(&path) => vec![],
             Selection::One(path) if (self.shown.as_ref() != Some(&path) || self.host.is_some()) && self.previews(&path) => {
                 if self.pins_open {
                     // A pinned window already showing it comes forward instead (no duplicate).

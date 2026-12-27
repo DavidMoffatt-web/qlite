@@ -372,6 +372,16 @@ fn escape_while_the_viewer_starts_closes_it_once_ready() {
 }
 
 #[test]
+fn a_held_key_let_go_while_the_viewer_starts_closes_it_once_ready() {
+    let mut s = vec![Step::Wake(Wake::Event(Event::SettingsLoaded(qlite::settings::Settings::parse("[keys]\nhold_to_preview = true\n"))))];
+    s.extend(space_on("a.pdf"));
+    s.extend([Step::Wake(Wake::Event(Event::PreviewKeyReleased)), Step::Viewer(Viewer::Open), Step::Wake(Wake::ViewerReady)]);
+    let f = run(Viewer::Starting, s);
+    assert!(f.calls.ends_with(&[Call::HandOver(file("a.pdf")), Call::Close]), "{:?}", f.calls);
+    assert_eq!(f.waits.last(), Some(&IDLE));
+}
+
+#[test]
 fn a_close_still_waiting_when_the_wait_gives_up_is_tried_once_more() {
     let mut s = script([space_on("a.pdf")]);
     s.extend([Step::Key(Key::Escape), Step::Viewer(Viewer::Open), Step::Wake(Wake::Timeout)]);

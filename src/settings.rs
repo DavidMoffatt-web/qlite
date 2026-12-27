@@ -261,6 +261,9 @@ virustotal = false
 # such as "ctrl+space", "alt+q" or "f3". Applies at once from the settings window, else when
 # the Helper next starts.
 preview = "space"
+# true: the Preview shows while that key is held down and closes when it is let go. false: one
+# press opens it, the next closes it.
+hold_to_preview = false
 
 [apps]
 # Experimental, not yet tested with these apps: Space in other file managers. Turning one on
@@ -382,6 +385,8 @@ pub struct Settings {
     pub virustotal: bool,
     /// The key that opens and closes a Preview.
     pub preview_key: Hotkey,
+    /// Whether the Preview shows only while that key is held down (off by default).
+    pub hold_to_preview: bool,
     /// The opt-in file managers switched on under `[apps]` (experimental, all off unless
     /// asked): one key per [`crate::file_managers::Spec::setting`].
     pub apps: Switches,
@@ -415,6 +420,7 @@ impl Default for Settings {
             program_hash: false,
             virustotal: false,
             preview_key: Hotkey::default(),
+            hold_to_preview: false,
             apps: Switches::default(),
             space_to_app: false,
             update_check: true,
@@ -423,10 +429,11 @@ impl Default for Settings {
     }
 }
 
-/// The values the Helper's keyboard hook and shell side go by: the preview key and `[apps]`.
+/// The values the Helper's keyboard hook and shell side go by: `[keys]` and `[apps]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HookKeys {
     pub preview_key: Hotkey,
+    pub hold_to_preview: bool,
     pub space_to_app: bool,
     pub apps: Switches,
 }
@@ -499,7 +506,7 @@ impl Settings {
             // starts a fresh one (`launch::fits`).
             sandbox: _, container: _, container_only: _,
             // The Helper's and the settings window's.
-            debug: _, apps: _, space_to_app: _, update_check: _, update_channel: _,
+            hold_to_preview: _, debug: _, apps: _, space_to_app: _, update_check: _, update_channel: _,
         } = self.clone();
         Settings {
             types, max_rows, max_cols, views, page_wheels, theme, trusted_servers, shield, thumbnails, autoplay, volume,
@@ -534,6 +541,7 @@ impl Settings {
     pub fn keys(&self) -> HookKeys {
         HookKeys {
             preview_key: self.preview_key,
+            hold_to_preview: self.hold_to_preview,
             space_to_app: self.space_to_app,
             apps: self.apps,
         }
@@ -824,6 +832,7 @@ const FIELDS: &[Field] = &[
             Ok(())
         },
     },
+    flag!("keys", "hold_to_preview", hold_to_preview),
     Field {
         section: "apps",
         keys: Keys::Apps,

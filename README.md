@@ -105,7 +105,7 @@ Installing for many users on Citrix or RDS? Follow [Installing on a shared host]
 
 | Key | Action |
 |---|---|
-| <kbd>Space</kbd> | Open the preview, or close it (the key can be changed in Settings) |
+| <kbd>Space</kbd> | Open the preview, or close it (the key can be changed in Settings, or set to show the preview only while held) |
 | <kbd>Esc</kbd> | Close the preview, even a pinned one |
 | <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> or a click | Move to another file in Explorer; the preview follows |
 | <kbd>P</kbd> | Pin the preview, so it stays open while you look at other files |

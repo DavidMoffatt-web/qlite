@@ -84,6 +84,7 @@ const ID_AUTOPLAY: i32 = 232;
 const ID_FREEALL: i32 = 233;
 const ID_APP: i32 = 240; // .. +3
 const ID_SPACE: i32 = 245;
+const ID_HOLD: i32 = 263;
 const ID_ROWS: i32 = 250;
 const ID_COLS: i32 = 251;
 const ID_SANDBOX: i32 = 252;
@@ -511,7 +512,7 @@ unsafe fn build(hinst: HINSTANCE) {
     let [general, types, apps, advanced, about] = pages;
 
     // General.
-    group(general, "Preview key", (8, 6, 452, 92));
+    group(general, "Preview key", (8, 6, 452, 116));
     label(general, "Opens and closes:", (22, 34, 110, 20));
     let keybox = add(general, EDIT, "", (ES_CENTER | ES_AUTOHSCROLL) as u32 | WS_TABSTOP.0, WS_EX_CLIENTEDGE, ID_KEYBOX, (136, 30, 180, 24), Ink::Normal);
     let old = SetWindowLongPtrW(keybox, GWLP_WNDPROC, keybox_proc as *const () as isize);
@@ -523,16 +524,17 @@ unsafe fn build(hinst: HINSTANCE) {
     } else {
         note(general, ID_KEYNOTE, KEY_HINT, (136, 62, 316, 30));
     }
-    group(general, "Colours", (8, 106, 452, 56));
+    check(general, ID_HOLD, "Hold the key to preview, let go to close", (22, 94, 430, 22));
+    group(general, "Colours", (8, 130, 452, 56));
     let themes: &[&str] = if admin { &["Follow Windows", "Light", "Dark", USERS_CHOOSE] } else { &["Follow Windows", "Light", "Dark"] };
     let step = if admin { 108 } else { 140 };
     for (i, name) in themes.iter().enumerate() {
         let first = if i == 0 { WS_GROUP.0 } else { 0 };
-        add(general, BTN, name, BS_AUTORADIOBUTTON as u32 | WS_TABSTOP.0 | first, WINDOW_EX_STYLE(0), ID_THEME + i as i32, (22 + i as i32 * step, 130, step - 6, 22), Ink::Normal);
+        add(general, BTN, name, BS_AUTORADIOBUTTON as u32 | WS_TABSTOP.0 | first, WINDOW_EX_STYLE(0), ID_THEME + i as i32, (22 + i as i32 * step, 154, step - 6, 22), Ink::Normal);
     }
-    group(general, "How previews open", (8, 170, 452, 200));
+    group(general, "How previews open", (8, 194, 452, 200));
     for (i, (key, name)) in VIEW_LABELS.iter().enumerate() {
-        let y = 196 + i as i32 * 32;
+        let y = 220 + i as i32 * 32;
         label(general, name, (22, y + 3, 124, 20));
         let combo = add(general, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0 | if i == 0 { WS_GROUP.0 } else { 0 }, WINDOW_EX_STYLE(0), ID_VIEW + i as i32, (150, y, 172, 200), Ink::Normal);
         for text in ["Fill (window width)", "Fit (whole page in view)", USERS_CHOOSE].iter().take(if admin { 3 } else { 2 }) {
@@ -544,15 +546,15 @@ unsafe fn build(hinst: HINSTANCE) {
             check(general, ID_WHEEL + w as i32, "Wheel turns pages", (332, y + 2, 124, 22));
         }
     }
-    note(general, -1, "F, or the Fill / Fit button in a Preview, also changes Fill / Fit.", (22, 322, 420, 20));
-    check(general, ID_THUMBS, "Page thumbnails beside PDFs and slides (T hides or shows them)", (22, 342, 430, 22));
+    note(general, -1, "F, or the Fill / Fit button in a Preview, also changes Fill / Fit.", (22, 346, 420, 20));
+    check(general, ID_THUMBS, "Page thumbnails beside PDFs and slides (T hides or shows them)", (22, 366, 430, 22));
     if admin {
         // Starting for everyone is the administrator's window's own box.
     } else if super::package::packaged() {
         // A Store install starts through its startup task, switched in Windows' Settings.
-        button(general, ID_STARTUP, "Start with Windows...", (10, 382, 180, 28));
+        button(general, ID_STARTUP, "Start with Windows...", (10, 402, 180, 28));
     } else {
-        check(general, ID_STARTUP, "Start qlite with Windows", (10, 384, 300, 22));
+        check(general, ID_STARTUP, "Start qlite with Windows", (10, 406, 300, 22));
     }
 
     // File types. Rows of 22 px keep the buttons and the autoplay box on the page with 16 rows.
@@ -782,7 +784,7 @@ fn lock_ids(locked: &[(&str, &str)]) -> Vec<(i32, usize)> {
 
 /// Every control that shows a setting: its id, its page, and the setting's section and key.
 fn setting_controls() -> Vec<(i32, usize, &'static str, &'static str)> {
-    let mut all: Vec<(i32, usize, &str, &str)> = vec![(ID_KEYBOX, 0, "keys", "preview"), (ID_KEYRESET, 0, "keys", "preview")];
+    let mut all: Vec<(i32, usize, &str, &str)> = vec![(ID_KEYBOX, 0, "keys", "preview"), (ID_KEYRESET, 0, "keys", "preview"), (ID_HOLD, 0, "keys", "hold_to_preview")];
     all.extend((0..3).map(|i| (ID_THEME + i, 0, "view", "theme")));
     all.extend(VIEW_LABELS.iter().enumerate().map(|(i, (k, _))| (ID_VIEW + i as i32, 0, "view", *k)));
     all.extend(PAGE_WHEELS.iter().enumerate().map(|(i, k)| (ID_WHEEL + i as i32, 0, "wheel_turns_pages", *k)));
@@ -864,6 +866,7 @@ fn fill() {
     for (i, m) in opt_in_apps().enumerate() {
         set_check(ID_APP + i as i32, saved.apps.on(m));
     }
+    set_check(ID_HOLD, saved.hold_to_preview);
     set_check(ID_SPACE, saved.space_to_app);
     set_check(ID_AUTOPLAY, saved.autoplay);
     set_check(ID_THUMBS, saved.thumbnails);
@@ -987,6 +990,7 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
     for (i, m) in opt_in_apps().enumerate() {
         s.apps.set(m, checked(ID_APP + i as i32));
     }
+    s.hold_to_preview = checked(ID_HOLD);
     s.space_to_app = checked(ID_SPACE);
     s.autoplay = checked(ID_AUTOPLAY);
     s.thumbnails = checked(ID_THUMBS);
@@ -1705,6 +1709,7 @@ fn admin_fill() {
             set_tri(ID_APP + i as i32, on("apps", key, v.apps.on(m)));
         }
     }
+    set_tri(ID_HOLD, on("keys", "hold_to_preview", v.hold_to_preview));
     set_tri(ID_SPACE, on("apps", "space_to_app", v.space_to_app));
     set_tri(ID_AUTOPLAY, on("media", "autoplay", v.autoplay));
     set_tri(ID_THUMBS, on("view", "thumbnails", v.thumbnails));
@@ -1805,7 +1810,8 @@ fn admin_gather() -> Result<AdminFile, (usize, &'static str)> {
             take(("apps", key), true);
         }
     }
-    let bools: [(i32, &'static str, &'static str, fn(&mut Settings, bool)); 10] = [
+    let bools: [(i32, &'static str, &'static str, fn(&mut Settings, bool)); 11] = [
+        (ID_HOLD, "keys", "hold_to_preview", |s, v| s.hold_to_preview = v),
         (ID_SPACE, "apps", "space_to_app", |s, v| s.space_to_app = v),
         (ID_AUTOPLAY, "media", "autoplay", |s, v| s.autoplay = v),
         (ID_THUMBS, "view", "thumbnails", |s, v| s.thumbnails = v),

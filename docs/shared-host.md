@@ -124,7 +124,7 @@ greyed out. A tab whose settings are all locked says "These settings are set by 
 | `types` | Which file types Space previews | File types |
 | `media` | Autoplay and volume for audio and video | File types |
 | `apps` | Other file managers (Everything, FilePilot, One Commander, QuickLook apps) and Space in them | File managers |
-| `keys` | The preview key | General |
+| `keys` | The preview key, and whether it is held | General |
 | `view` | Theme, and Fill or Fit per kind of file | General |
 | `wheel_turns_pages` | Whether a wheel notch turns a whole page, per kind of paged file | General |
 | `sheet` | Spreadsheet and CSV row and column limits | Advanced |

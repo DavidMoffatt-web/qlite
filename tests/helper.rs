@@ -954,3 +954,118 @@ fn explorers_xaml_list_on_home_keeps_plain_space_and_still_follows_arrows() {
         assert!(hook_wants(key, Modifiers::default(), home), "{key:?}");
     }
 }
+
+mod hold_to_preview {
+    //! `[keys] hold_to_preview`: the Preview shows while the preview key is down.
+
+    use super::{file, space};
+    use qlite::handover::How;
+    use qlite::helper::{Action, Event, HeldKey, Helper, Key, PinCheck, Selection};
+    use qlite::hotkey::vk;
+    use qlite::preview_request::{Asker, PreviewRequest};
+    use qlite::settings::Settings;
+
+    fn holding() -> Helper {
+        let mut h = Helper::new();
+        h.handle(Event::SettingsLoaded(Settings::parse("[keys]\nhold_to_preview = true\n")));
+        h
+    }
+
+    fn one(name: &str) -> Selection {
+        Selection::One(file(name))
+    }
+
+    #[test]
+    fn letting_go_closes_the_preview() {
+        let mut h = holding();
+        assert_eq!(space(&mut h, one("a.pdf")), vec![Action::Show(file("a.pdf"))]);
+        assert_eq!(h.handle(Event::PreviewKeyReleased), vec![Action::Close]);
+        assert_eq!(h.handle(Event::PreviewKeyReleased), vec![]);
+        assert_eq!(space(&mut h, one("a.pdf")), vec![Action::Show(file("a.pdf"))]);
+    }
+
+    #[test]
+    fn off_by_default_letting_go_changes_nothing() {
+        let mut h = Helper::new();
+        space(&mut h, one("a.pdf"));
+        assert_eq!(h.handle(Event::PreviewKeyReleased), vec![]);
+        assert_eq!(space(&mut h, one("a.pdf")), vec![Action::Close]);
+    }
+
+    #[test]
+    fn a_preview_left_open_by_a_lost_key_up_stays_for_the_next_press_and_closes_with_it() {
+        let mut h = holding();
+        space(&mut h, one("a.pdf"));
+        assert_eq!(space(&mut h, one("a.pdf")), vec![]);
+        assert_eq!(h.handle(Event::PreviewKeyReleased), vec![Action::Close]);
+    }
+
+    #[test]
+    fn it_follows_the_arrows_while_held_and_not_after() {
+        let mut h = holding();
+        space(&mut h, one("a.pdf"));
+        h.handle(Event::Key(Key::Arrow));
+        h.handle(Event::Settled);
+        assert_eq!(h.handle(Event::Selected(one("b.pdf"))), vec![Action::Show(file("b.pdf"))]);
+        h.handle(Event::Key(Key::Arrow));
+        assert_eq!(h.handle(Event::PreviewKeyReleased), vec![Action::Close]);
+        assert_eq!(h.handle(Event::Settled), vec![]);
+    }
+
+    #[test]
+    fn a_preview_pinned_while_held_stays() {
+        let mut h = holding();
+        space(&mut h, one("a.pdf"));
+        h.handle(Event::PreviewPinned);
+        assert_eq!(h.handle(Event::PreviewKeyReleased), vec![]);
+        // Holding the key on the pinned file only brings its window forward.
+        assert_eq!(space(&mut h, one("a.pdf")), vec![Action::RaisePinned(file("a.pdf"))]);
+        assert_eq!(h.handle(Event::PinnedChecked(PinCheck { raised: true, any_open: true })), vec![]);
+        assert_eq!(h.handle(Event::PreviewKeyReleased), vec![]);
+    }
+
+    #[test]
+    fn escape_closes_it_early() {
+        let mut h = holding();
+        space(&mut h, one("a.pdf"));
+        assert_eq!(h.handle(Event::Key(Key::Escape)), vec![Action::Close]);
+        assert_eq!(h.handle(Event::PreviewKeyReleased), vec![]);
+    }
+
+    #[test]
+    fn the_file_card_after_a_crash_closes_too() {
+        let mut h = holding();
+        space(&mut h, one("a.pdf"));
+        assert_eq!(h.handle(Event::ViewerCrashed), vec![Action::ShowFailed(file("a.pdf"))]);
+        assert_eq!(h.handle(Event::PreviewKeyReleased), vec![Action::Close]);
+    }
+
+    #[test]
+    fn a_file_another_app_asked_for_is_not_closed_and_its_own_key_still_toggles() {
+        let mut h = holding();
+        space(&mut h, one("a.pdf"));
+        let ask = |how| Event::Asked(Asker::Pipe, PreviewRequest::File { how, path: file("b.pdf"), host: None });
+        assert_eq!(h.handle(ask(How::Show)), vec![Action::Show(file("b.pdf"))]);
+        assert_eq!(h.handle(Event::PreviewKeyReleased), vec![]);
+        assert_eq!(h.handle(ask(How::Toggle)), vec![Action::Close]);
+    }
+
+    #[test]
+    fn repeats_are_told_from_a_new_press() {
+        let mut k = HeldKey::default();
+        assert!(!k.repeats(vk::SPACE, 1000));
+        assert!(!k.release(vk::SPACE));
+        k.press(vk::SPACE, 1000);
+        assert!(k.repeats(vk::SPACE, 2000), "after the longest repeat delay");
+        assert!(k.repeats(vk::SPACE, 2030));
+        assert!(!k.repeats(vk::F5, 2040));
+        assert!(!k.release(vk::F5));
+        assert!(k.release(vk::SPACE));
+        assert!(!k.repeats(vk::SPACE, 2050));
+        // The key-up never came: a press much later is a new one.
+        k.press(vk::SPACE, 3000);
+        assert!(!k.repeats(vk::SPACE, 9000));
+        // Held in silence (another key took over the repeats), its key-up still counts.
+        assert!(k.release(vk::SPACE));
+    }
+}
