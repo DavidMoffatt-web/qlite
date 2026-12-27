@@ -15,9 +15,9 @@ use windows::{
     },
 };
 
-/// Decoding threads at most. Two decode 4K well ahead of playback; four were hardly faster and
-/// share a busy host less kindly.
-const THREADS: usize = 2;
+/// Decoding threads at most: 4K at 60 frames a second needs more than two on an older
+/// processor. Four take no more memory or processor time in all than two.
+const THREADS: usize = 4;
 
 // tools/video-decoders/qlite_video.c, which says what each does.
 #[link(name = "qlite_video", kind = "static")]

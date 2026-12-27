@@ -115,6 +115,16 @@ pub fn nv12_upright(f: &Nv12, turn: u32, out: &mut [u8]) -> (usize, usize) {
         }
     };
     let uv_plane = f.pitch * f.rows;
+    // An upright picture (nearly every one) goes row by row, eight pixels at a time.
+    #[cfg(target_arch = "x86_64")]
+    if turn % 360 == 0 {
+        let factors = [ky, kr, kgu, kgv, kb, y0].map(|k| k as i16);
+        for (sy, row) in out.chunks_exact_mut(w * 4).take(h).enumerate() {
+            let uv = uv_plane + (sy / 2) * f.pitch;
+            row_bgrx(&f.data[sy * f.pitch..][..w], &f.data[uv..][..w + (w & 1)], factors, row);
+        }
+        return (ow, oh);
+    }
     // Stored rows are read in bands and columns in blocks, so a turned picture's writes stay
     // within a few cache lines.
     const BAND: usize = 16;
@@ -145,6 +155,56 @@ pub fn nv12_upright(f: &Nv12, turn: u32, out: &mut [u8]) -> (usize, usize) {
         }
     }
     (ow, oh)
+}
+
+/// One upright row of [`nv12_upright`], to the same values as its pixel-by-pixel loop: that
+/// loop takes most of a 4K frame's time at 60 a second. `factors`: ky, kr, kgu, kgv, kb, y0.
+#[cfg(target_arch = "x86_64")]
+fn row_bgrx(ys: &[u8], uvs: &[u8], factors: [i16; 6], out: &mut [u8]) {
+    use std::arch::x86_64::*;
+    let [ky, kr, kgu, kgv, kb, y0] = factors;
+    let one = |ys: &[u8; 8], uvs: &[u8; 8], out: &mut [u8; 32]| {
+        // SAFETY: every x86_64 processor has SSE2, and the arrays are as long as what is read
+        // and written.
+        unsafe {
+            let zero = _mm_setzero_si128();
+            let pair = |a: i16, b: i16| _mm_set1_epi32((a as u16 as i32) | ((b as i32) << 16));
+            let y = _mm_sub_epi16(_mm_unpacklo_epi8(_mm_loadl_epi64(ys.as_ptr().cast()), zero), _mm_set1_epi16(y0));
+            let uv = _mm_sub_epi16(_mm_unpacklo_epi8(_mm_loadl_epi64(uvs.as_ptr().cast()), zero), _mm_set1_epi16(128));
+            // Each U and V twice, for the two pixels that share it.
+            let u = _mm_shufflehi_epi16::<0xA0>(_mm_shufflelo_epi16::<0xA0>(uv));
+            let v = _mm_shufflehi_epi16::<0xF5>(_mm_shufflelo_epi16::<0xF5>(uv));
+            let round = _mm_set1_epi32(128);
+            // (y * ky + c * k + 128 + more) >> 8, cut to 16 bits; packing to bytes clamps it.
+            let channel = |c: __m128i, k: i16, more: (__m128i, __m128i)| {
+                let ks = pair(ky, k);
+                let lo = _mm_add_epi32(_mm_madd_epi16(_mm_unpacklo_epi16(y, c), ks), _mm_add_epi32(round, more.0));
+                let hi = _mm_add_epi32(_mm_madd_epi16(_mm_unpackhi_epi16(y, c), ks), _mm_add_epi32(round, more.1));
+                _mm_packs_epi32(_mm_srai_epi32::<8>(lo), _mm_srai_epi32::<8>(hi))
+            };
+            let kv = pair(-kgv, 0);
+            let green_v = (_mm_madd_epi16(_mm_unpacklo_epi16(v, zero), kv), _mm_madd_epi16(_mm_unpackhi_epi16(v, zero), kv));
+            let b = _mm_packus_epi16(channel(u, kb, (zero, zero)), zero);
+            let g = _mm_packus_epi16(channel(u, -kgu, green_v), zero);
+            let r = _mm_packus_epi16(channel(v, kr, (zero, zero)), zero);
+            let (bg, rx) = (_mm_unpacklo_epi8(b, g), _mm_unpacklo_epi8(r, zero));
+            _mm_storeu_si128(out.as_mut_ptr().cast(), _mm_unpacklo_epi16(bg, rx));
+            _mm_storeu_si128(out.as_mut_ptr().add(16).cast(), _mm_unpackhi_epi16(bg, rx));
+        }
+    };
+    let whole = ys.len() / 8 * 8;
+    for ((y, uv), o) in ys.chunks_exact(8).zip(uvs.chunks_exact(8)).zip(out.chunks_exact_mut(32)) {
+        one(y.try_into().unwrap(), uv.try_into().unwrap(), o.try_into().unwrap());
+    }
+    // The last few pixels, through a full-sized block.
+    let left = ys.len() - whole;
+    if left > 0 {
+        let (mut y, mut uv, mut o) = ([0; 8], [128; 8], [0; 32]);
+        y[..left].copy_from_slice(&ys[whole..]);
+        uv[..uvs.len() - whole].copy_from_slice(&uvs[whole..]);
+        one(&y, &uv, &mut o);
+        out[whole * 4..].copy_from_slice(&o[..left * 4]);
+    }
 }
 
 /// What the file says about itself, as far as Windows can tell.
@@ -926,6 +986,29 @@ mod nv12_tests {
         nv12_upright(&Nv12 { data: &red, ..f }, 0, &mut out);
         let (b, g, r) = (out[0], out[1], out[2]);
         assert!(r > 250 && g < b && b < 130, "{b} {g} {r}");
+    }
+
+    /// The quick upright rows give the very same picture as the turning loop.
+    #[test]
+    fn upright_matches_the_turned_picture() {
+        for (width, height) in [(16usize, 4usize), (22, 6), (35, 5), (1030, 34)] {
+            let (pitch, rows) = (width + 10, height + 1);
+            let mut seed = 7u32;
+            let data: Vec<u8> = (0..pitch * (rows + rows.div_ceil(2)))
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                    (seed >> 16) as u8
+                })
+                .collect();
+            for (hd, full_range) in [(true, true), (true, false), (false, true), (false, false)] {
+                let f = Nv12 { data: &data, pitch, rows, width, height, hd, full_range };
+                let (mut up, mut over) = (vec![9; width * height * 4], vec![9; width * height * 4]);
+                nv12_upright(&f, 0, &mut up);
+                nv12_upright(&f, 180, &mut over);
+                let back: Vec<u8> = over.chunks_exact(4).rev().flatten().copied().collect();
+                assert!(up == back, "{width}x{height} hd {hd} full {full_range}");
+            }
+        }
     }
 
     #[test]

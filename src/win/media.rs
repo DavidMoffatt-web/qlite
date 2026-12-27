@@ -307,6 +307,8 @@ struct Inner {
     /// Frames the grabber handed over, and when the first and last came: how smoothly the
     /// file played, for the debug log.
     frames: u32,
+    /// Frames left out because they came too late.
+    skipped: u32,
     first_last: Option<(Instant, Instant)>,
     /// A jump whose picture hasn't come yet: when it was asked for, and to where.
     jump: Option<(Instant, Duration)>,
@@ -377,10 +379,36 @@ impl Shared {
     }
 }
 
-/// The sample grabber's callback: hands each video frame to [`Shared::frame`].
+/// How far behind the sound a frame may be and still be shown.
+const LATE: Duration = Duration::from_millis(60);
+
+/// On a PC that can't keep up, a late frame is still shown this long after the last one, so
+/// the picture keeps moving.
+const SHOW_AT_LEAST_EVERY: Duration = Duration::from_millis(50);
+
+/// The sample grabber's callback: hands each video frame to [`Shared::frame`], except those
+/// that come too late: the grabber never drops one itself, so a slow PC's picture would fall
+/// further and further behind the sound.
 #[implement(IMFSampleGrabberSinkCallback)]
 struct Grabber {
     shared: Arc<Shared>,
+    clock: Mutex<Option<IMFPresentationClock>>,
+}
+
+impl Grabber {
+    /// Whether to leave out the frame meant for `time`.
+    fn too_late(&self, time: i64) -> bool {
+        let clock = self.clock.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(now) = clock.and_then(|c| unsafe { c.GetTime() }.ok()) else { return false };
+        if now - time <= LATE.as_nanos() as i64 / 100 {
+            return false;
+        }
+        let mut s = self.shared.state.lock().unwrap();
+        // The picture a jump waits for is always shown.
+        let skip = s.jump.is_none() && s.first_last.is_some_and(|(_, last)| last.elapsed() < SHOW_AT_LEAST_EVERY);
+        s.skipped += u32::from(skip);
+        skip
+    }
 }
 
 impl IMFClockStateSink_Impl for Grabber_Impl {
@@ -402,11 +430,12 @@ impl IMFClockStateSink_Impl for Grabber_Impl {
 }
 
 impl IMFSampleGrabberSinkCallback_Impl for Grabber_Impl {
-    fn OnSetPresentationClock(&self, _: Option<&IMFPresentationClock>) -> windows::core::Result<()> {
+    fn OnSetPresentationClock(&self, clock: Option<&IMFPresentationClock>) -> windows::core::Result<()> {
+        *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = clock.cloned();
         Ok(())
     }
     fn OnProcessSample(&self, _: *const GUID, _: u32, time: i64, _: i64, buffer: *const u8, size: u32) -> windows::core::Result<()> {
-        if !buffer.is_null() && size > 0 {
+        if !buffer.is_null() && size > 0 && !self.too_late(time) {
             // SAFETY: the grabber hands us `size` readable bytes for the length of this call.
             self.shared.frame(unsafe { std::slice::from_raw_parts(buffer, size as usize) });
             self.shared.arrived(time);
@@ -414,6 +443,7 @@ impl IMFSampleGrabberSinkCallback_Impl for Grabber_Impl {
         Ok(())
     }
     fn OnShutdown(&self) -> windows::core::Result<()> {
+        *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(())
     }
 }
@@ -469,7 +499,7 @@ impl MfEngine {
     unsafe fn build(mf: &'static Mf, source: &IMFMediaSource, wake: Wake) -> windows::core::Result<MfEngine> {
         let pd = source.CreatePresentationDescriptor()?;
         let duration = pd.GetUINT64(&MF_PD_DURATION).ok().map(|d| Duration::from_nanos(d.saturating_mul(100)));
-        let shared = Arc::new(Shared { wake, state: Mutex::new(Inner { events: Vec::new(), speed: Speed::Normal, shape: None, frame: None, frames: 0, first_last: None, jump: None }) });
+        let shared = Arc::new(Shared { wake, state: Mutex::new(Inner { events: Vec::new(), speed: Speed::Normal, shape: None, frame: None, frames: 0, skipped: 0, first_last: None, jump: None }) });
         let topology: IMFTopology = out(|p| (mf.create_topology)(p))?;
         let (mut audio, mut video) = (false, false);
         let mut streams = Streams::new();
@@ -502,7 +532,7 @@ impl MfEngine {
                 if let Some(t) = native.as_ref() {
                     super::trace(&describe(t, &want));
                 }
-                let grabber: IMFSampleGrabberSinkCallback = Grabber { shared: shared.clone() }.into();
+                let grabber: IMFSampleGrabberSinkCallback = Grabber { shared: shared.clone(), clock: Mutex::new(None) }.into();
                 let activate: IMFActivate = out(|p| (mf.sample_grabber)(want.as_raw(), grabber.as_raw(), p))?;
                 // Only the newest frame matters: late ones are dropped, not queued.
                 let _ = activate.SetUINT32(&MF_SAMPLEGRABBERSINK_IGNORE_CLOCK, 0);
@@ -895,14 +925,14 @@ impl Engine for MfEngine {
 
 impl Drop for MfEngine {
     fn drop(&mut self) {
-        let (frames, first_last) = {
+        let (frames, skipped, first_last) = {
             let s = self.shared.state.lock().unwrap();
-            (s.frames, s.first_last)
+            (s.frames, s.skipped, s.first_last)
         };
         if let Some((first, last)) = first_last {
             let secs = last.duration_since(first).as_secs_f64();
             let rate = if secs > 0.0 { (frames.saturating_sub(1)) as f64 / secs } else { 0.0 };
-            super::trace(&format!("video frames {frames} over {secs:.1} s ({rate:.1} a second)"));
+            super::trace(&format!("video frames {frames} over {secs:.1} s ({rate:.1} a second), {skipped} left out as late"));
         }
         // Closing is asynchronous; the event thread lets everything go once it's done (see
         // `build`). Nothing here waits for it: the next file does (see `wait_closed`).

@@ -132,8 +132,9 @@ void qv_copy(Qv *q, uint8_t *out, int w, int h) {
         sx = p->x_chroma_shift; sy = p->y_chroma_shift;
     }
     const int cw = fw < w ? fw : w, ch = fh < h ? fh : h;
-    memset(out, 16, (size_t)w * h);
-    memset(out + (size_t)w * h, 128, (size_t)w * h / 2);
+    // Black and no colour where the frame doesn't reach.
+    if (cw < w || ch < h) memset(out, 16, (size_t)w * h);
+    if (cw < w || ch < h || grey) memset(out + (size_t)w * h, 128, (size_t)w * h / 2);
     for (int r = 0; r < ch; r++) {
         const uint8_t *s = y + r * ys;
         uint8_t *d = out + (size_t)r * w;
