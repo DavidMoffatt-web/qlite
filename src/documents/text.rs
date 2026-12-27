@@ -12,7 +12,7 @@ use crate::documents::FileBytes;
 use super::{
     row_index::{RowIndex, RowMark, Scan},
     syntax::{self, State, Syntax},
-    theme, wrap::wrap_with, Color, Document, Family, Format, Frame, Measure, OpenContext, Rect, Size, Steps, TextStyle, Viewport, Wrapped};
+    theme, wrap::{wide, wrap_with, WIDE_SCRIPTS}, Color, Document, Family, Format, Frame, Measure, OpenContext, Rect, Size, Steps, TextStyle, Viewport, Wrapped};
 
 /// Plain text, logs, config and source code. The settings defaults offer this list; csv/tsv
 /// belong to the grid format, and Markdown and SVG to their own (which fall back to this view).
@@ -35,6 +35,12 @@ pub const FORMAT: Format = Format { name: "text", extensions: EXTENSIONS, folder
 const FONT: i32 = 13;
 const MARGIN: i32 = 8;
 
+/// A line that isn't wrapped is drawn in pieces of at most this many characters, so only what
+/// is in the window is drawn, and selecting measures a piece rather than the whole line.
+const PIECE: usize = 256;
+/// Columns one step sideways moves.
+const STEP_COLUMNS: i32 = 6;
+
 /// Lines between index checkpoints: memory is `16 bytes * lines / MARK_EVERY`, and finding
 /// a row walks at most this many lines from its checkpoint.
 const MARK_EVERY: usize = 256;
@@ -48,8 +54,31 @@ pub struct TextDocument {
     syntax: Syntax,
     /// How far the file has been split into rows, at one wrap width.
     index: RowIndex<Lines>,
+    /// How the last view was laid out, to find the same line again when wrapping is switched.
+    drawn: Option<Drawn>,
+    /// How wide the wide scripts seen so far are drawn.
+    measured: Measured,
+    /// The longest line shown so far, in columns: how far text that isn't wrapped scrolls
+    /// sideways. Finding the longest line of the file would mean reading all of it.
+    widest: f64,
     /// Text cut short (decompressed out of a .gz up to a cap): what "Show all" would cost.
     offer: Option<super::show_all::AllCost>,
+}
+
+/// The width of each wide script at one font size, measured when the first character of it comes
+/// into view: measuring any sooner could load a Chinese font for a file with no Chinese in it.
+#[derive(Clone, Copy, Default)]
+struct Measured {
+    size: i32,
+    widths: [Option<i32>; WIDE_SCRIPTS],
+}
+
+#[derive(Clone, Copy)]
+struct Drawn {
+    line_h: i32,
+    margin: i32,
+    /// As wrapped, whether or not it was.
+    wrap: Wrap,
 }
 
 /// Splits text into lines, and lines into rows at one wrap width.
@@ -67,12 +96,15 @@ impl Lines {
     }
 
     /// Rows a line wraps into. Most lines are short enough to skip decoding: a line without
-    /// tabs can't have more characters than code units.
+    /// tabs can't be wider than its code units allow.
     #[inline]
     fn rows_of(&self, line: &[u8]) -> u64 {
         let w = self.wrap;
-        let max_chars = (line.len() / self.encoding.unit()) as i64;
-        if max_chars * (w.advance as i64) <= w.width as i64 && memchr::memchr(b'\t', line).is_none() {
+        if !w.on {
+            return 1;
+        }
+        let units = (line.len() / self.encoding.unit()) as i64;
+        if units * w.most_per_unit(self.encoding) <= w.width as i64 && memchr::memchr(b'\t', line).is_none() {
             return 1;
         }
         // An ASCII line is counted in place: no decoding, no row list. Most long lines in
@@ -95,17 +127,46 @@ impl Scan for Lines {
     }
 }
 
-/// Text is drawn monospaced, so wrapping only needs the row width and one character's advance.
+/// Text is drawn monospaced, so wrapping only needs the row width, one character's advance and
+/// those of the [wide](wide) scripts.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Wrap {
+    /// Off: every line is one row, however long.
+    on: bool,
     width: i32,
     advance: i32,
+    /// By script, in [`Wide`](super::wrap::Wide)'s order.
+    wide: [i32; WIDE_SCRIPTS],
 }
 
 impl Wrap {
+    /// Not wrapped: the width doesn't matter, so a resize changes nothing.
+    fn off(self) -> Wrap {
+        Wrap { on: false, width: 0, wide: [0; WIDE_SCRIPTS], ..self }
+    }
+
+    fn width_of(&self, s: &str) -> i32 {
+        if s.is_ascii() {
+            return s.len() as i32 * self.advance;
+        }
+        s.chars().map(|c| wide(c).map_or(self.advance, |w| self.wide[w as usize])).sum()
+    }
+
+    /// The widest one code unit can be: a wide character takes at least three bytes of UTF-8,
+    /// two of an ANSI codepage and one unit of UTF-16.
+    fn most_per_unit(&self, encoding: Encoding) -> i64 {
+        let units = match encoding {
+            Encoding::Utf8 => 3,
+            Encoding::Ansi => 2,
+            Encoding::Utf16Le | Encoding::Utf16Be => 1,
+        };
+        let wide = self.wide.iter().copied().max().unwrap_or(0);
+        self.advance.max((wide + units - 1) / units) as i64
+    }
+
     /// Splits a decoded line into rows.
     fn rows(&self, line: &str) -> Vec<std::ops::Range<usize>> {
-        wrap_with(line, self.width, |s| s.chars().count() as i32 * self.advance)
+        wrap_with(line, self.width, |s| self.width_of(s))
     }
 
     /// How many rows [`rows`](Self::rows) gives for an ASCII line once decoded (tabs expanded),
@@ -215,9 +276,9 @@ pub fn from_bytes(mut map: Option<FileBytes>, ext: &str) -> TextDocument {
         map = Some(pretty);
         (encoding, start) = (Encoding::Utf8, 0);
     }
-    let lines = Lines { encoding, start, wrap: Wrap { width: 0, advance: 1 } };
+    let lines = Lines { encoding, start, wrap: Wrap { on: true, width: 0, advance: 1, wide: [1; WIDE_SCRIPTS] } };
     let len = map.as_deref().map_or(0, <[u8]>::len);
-    TextDocument { map, syntax, index: RowIndex::new(lines, start, len, MAX_ROWS), offer: None }
+    TextDocument { map, syntax, index: RowIndex::new(lines, start, len, MAX_ROWS), drawn: None, measured: Measured::default(), widest: 0.0, offer: None }
 }
 
 impl TextDocument {
@@ -416,6 +477,43 @@ impl TextDocument {
         index.locate(map.as_deref().unwrap_or(&[]), target)
     }
 
+    /// Lays the text out at `wrap` from here on.
+    fn set_wrap(&mut self, wrap: Wrap) {
+        let lines = self.lines();
+        if lines.wrap != wrap {
+            self.index = RowIndex::new(Lines { wrap, ..lines }, lines.start, self.bytes().len(), MAX_ROWS);
+        }
+    }
+
+    /// Measures the wide scripts in the lines of rows `top..=last` that haven't been yet. True
+    /// if there were any.
+    fn measure_wide(&mut self, top: u64, last: u64, style: &TextStyle, m: &dyn Measure) -> bool {
+        if self.measured.widths.iter().all(Option::is_some) {
+            return false;
+        }
+        let Some((mut at, _)) = self.locate(top) else { return false };
+        let (lines, mut widths) = (self.lines(), self.measured.widths);
+        let bytes = self.bytes();
+        for _ in top..=last {
+            if at >= bytes.len() {
+                break;
+            }
+            let (end, next) = lines.line_at(bytes, at);
+            let line = &bytes[at..end];
+            if lines.encoding.unit() == 2 || !line.is_ascii() {
+                for c in lines.encoding.decode(line).chars() {
+                    if let Some(w) = wide(c) {
+                        widths[w as usize].get_or_insert_with(|| m.text_width(c.encode_utf8(&mut [0; 4]), style).max(1));
+                    }
+                }
+            }
+            at = next;
+        }
+        let new = widths != self.measured.widths;
+        self.measured.widths = widths;
+        new
+    }
+
     /// The XML lexer's state at byte `at`, found by lexing the stretch just before it.
     fn state_before(&self, at: usize) -> State {
         let lines = self.lines();
@@ -439,24 +537,55 @@ impl Document for TextDocument {
         self.offer
     }
 
+    fn can_wrap(&self) -> bool {
+        true
+    }
+
+    fn wrap_scroll(&mut self, vp: &Viewport, on: bool) -> Option<i32> {
+        let Some(d) = self.drawn else { return Some(0) };
+        let top = (vp.scroll_y - d.margin).max(0) as u64 / d.line_h as u64;
+        if top == 0 {
+            return Some(0);
+        }
+        let at = self.locate(top).map_or(self.bytes().len(), |(at, _)| at);
+        self.set_wrap(if on { d.wrap } else { d.wrap.off() });
+        let TextDocument { map, index, .. } = self;
+        let row = index.row_at(map.as_deref().unwrap_or(&[]), at);
+        Some((row as i64 * d.line_h as i64 + d.margin as i64).min(i32::MAX as i64) as i32)
+    }
+
     fn view(&mut self, vp: &Viewport, m: &dyn Measure) -> Frame {
         let pal = theme::palette();
         let style = TextStyle { family: Family::Mono, ..TextStyle::sized(vp.px(FONT)).colored(pal.text) };
         let lh = m.line_height(&style).max(1);
         let margin = vp.px(MARGIN);
         let text_w = (vp.width - 2 * margin).max(1);
-        let wrap = Wrap { width: text_w, advance: m.text_width("M", &style).max(1) };
-        let lines = self.lines();
-        if lines.wrap != wrap {
-            self.index = RowIndex::new(Lines { wrap, ..lines }, lines.start, self.bytes().len(), MAX_ROWS);
-        }
-        let lines = self.lines();
-
         // Rows overlapping the window, counted from the top of the text.
         let top = (vp.scroll_y - margin).max(0) as u64 / lh as u64;
         let last = vp.scroll_y.saturating_add(vp.height - margin).max(0) as u64 / lh as u64;
 
+        let advance = m.text_width("M", &style).max(1);
+        if self.measured.size != style.size {
+            self.measured = Measured { size: style.size, ..Measured::default() };
+        }
+        let wrap = loop {
+            // Until a script is seen, its characters count as wide as the text is high.
+            let wide = self.measured.widths.map(|w| w.unwrap_or(style.size));
+            let wrap = Wrap { on: true, width: text_w, advance, wide };
+            self.drawn = Some(Drawn { line_h: lh, margin, wrap });
+            let wrap = if vp.wrap { wrap } else { wrap.off() };
+            self.set_wrap(wrap);
+            // Each time round measures at least one more script.
+            if !self.measure_wide(top, last, &style, m) {
+                break wrap;
+            }
+        };
+        // Where text on a row really ends. Only text with other than ASCII needs asking.
+        let drawn_w = |s: &str| if s.is_ascii() { s.len() as i32 * wrap.advance } else { m.text_width(s, &style) };
+        let lines = self.lines();
+
         let mut items = Vec::new();
+        let mut widest = 0;
         if let Some((mut at, mut skip)) = self.locate(top) {
             let mut state = if self.syntax.carries_state() { self.state_before(at) } else { State::Text };
             let mut row = top;
@@ -464,7 +593,24 @@ impl Document for TextDocument {
             while row <= last && at < len {
                 let (end, next) = lines.line_at(self.bytes(), at);
                 let line = lines.encoding.decode(&self.bytes()[at..end]);
-                let spans = syntax::spans(self.syntax, &line, &mut state);
+                // Colours are for looking at, not for finding or copying the text.
+                let spans = if vp.text_only { Vec::new() } else { syntax::spans(self.syntax, &line, &mut state) };
+                if !wrap.on {
+                    let y = margin + (row as i64 * lh as i64 - vp.scroll_y as i64) as i32;
+                    let mut end = 0;
+                    for piece in pieces(&line) {
+                        let (x, w) = (margin + end - vp.scroll_x, drawn_w(&line[piece.clone()]));
+                        end += w;
+                        if vp.text_only || (x < vp.width && x + w > 0) {
+                            let segments = segments(&spans, piece.clone(), style.color);
+                            items.push((Rect::new(x, y, w + wrap.advance, lh), line[piece.clone()].to_string(), segments, piece.start, false));
+                        }
+                    }
+                    widest = widest.max(end);
+                    row += 1;
+                    at = next;
+                    continue;
+                }
                 for (i, piece) in wrap.rows(&line).into_iter().enumerate().skip(skip as usize) {
                     if row > last {
                         break;
@@ -480,10 +626,19 @@ impl Document for TextDocument {
             }
         }
 
+        // Count what is on screen, so a text that ends in the window has its real height, and
+        // lines of very different lengths don't throw the estimate for the rest far off.
+        let TextDocument { map, index, .. } = self;
+        index.scan_to(map.as_deref().unwrap_or(&[]), last);
         let rows = self.index.rows_estimate(self.bytes().len());
         let height = (rows as i64 * lh as i64 + 2 * margin as i64).min(i32::MAX as i64) as i32;
-        let steps = Steps { line_x: lh, line_y: lh, page_y: (vp.height - lh).max(lh), wheel_y: 3 * lh };
-        let mut f = Frame::new(pal.paper, Size { width: vp.width, height }, steps);
+        let mut width = vp.width;
+        if !wrap.on {
+            self.widest = self.widest.max(widest as f64 / wrap.advance as f64);
+            width = width.max((self.widest * wrap.advance as f64).ceil() as i32 + 2 * margin);
+        }
+        let steps = Steps { line_x: STEP_COLUMNS * wrap.advance, line_y: lh, page_y: (vp.height - lh).max(lh), wheel_y: 3 * lh };
+        let mut f = Frame::new(pal.paper, Size { width, height }, steps);
         // Syntax colours have their own dark set (VS Code's Dark+).
         let dark = pal.dark;
         for (rect, text, segments, base, wrapped) in items {
@@ -492,18 +647,31 @@ impl Document for TextDocument {
                 f.text(rect, text, style);
                 continue;
             }
-            // Monospaced: a segment's x is its column times the advance.
             for (range, color) in segments {
                 let color = if dark && color != style.color { syntax::dark(self.syntax, color) } else { color };
                 let (from, to) = (range.start - base, range.end - base);
-                let col = text[..from].chars().count() as i32;
                 let s = &text[from..to];
-                let w = (s.chars().count() as i32 + 1) * wrap.advance;
-                f.text(Rect::new(rect.x + col * wrap.advance, rect.y, w, rect.h), s, style.colored(color));
+                let w = drawn_w(s) + wrap.advance;
+                f.text(Rect::new(rect.x + drawn_w(&text[..from]), rect.y, w, rect.h), s, style.colored(color));
             }
         }
         f
     }
+}
+
+/// A line that isn't wrapped, in pieces of at most [`PIECE`] characters that end after a space
+/// where there is one, so a double-click finds whole words. At least one, empty for an empty line.
+fn pieces(line: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    while let Some((cut, _)) = line[start..].char_indices().nth(PIECE) {
+        let piece = &line[start..start + cut];
+        let end = piece.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(cut, |(i, c)| i + c.len_utf8());
+        out.push(start..start + end);
+        start += end;
+    }
+    out.push(start..line.len());
+    out
 }
 
 /// `piece` of a line split into runs of one colour, from the line's coloured `spans`; empty
@@ -558,7 +726,7 @@ mod tests {
             for _ in 0..next() % 40 {
                 line.extend_from_slice(pieces[(next() % pieces.len() as u64) as usize]);
             }
-            let w = Wrap { width: (next() % 30) as i32 * 7 + 1, advance: (next() % 9) as i32 + 1 };
+            let w = Wrap { on: true, width: (next() % 30) as i32 * 7 + 1, advance: (next() % 9) as i32 + 1, wide: [9; super::WIDE_SCRIPTS] };
             let text = super::expand_tabs(String::from_utf8(line.clone()).unwrap());
             assert_eq!(w.ascii_rows(&line), w.rows(&text).len() as u64, "{:?} {} {}", text, w.width, w.advance);
         }
@@ -569,7 +737,7 @@ mod tests {
                 line.extend_from_slice(pieces[(next() % pieces.len() as u64) as usize]);
             }
             line.retain(|&b| b != b'\t');
-            let w = Wrap { width: (next() % 30) as i32 * 7 + 1, advance: (next() % 9) as i32 + 1 };
+            let w = Wrap { on: true, width: (next() % 30) as i32 * 7 + 1, advance: (next() % 9) as i32 + 1, wide: [9; super::WIDE_SCRIPTS] };
             let text = String::from_utf8(line.clone()).unwrap();
             assert_eq!(w.ascii_rows(&line), w.rows(&text).len() as u64, "{:?} {} {}", text, w.width, w.advance);
         }

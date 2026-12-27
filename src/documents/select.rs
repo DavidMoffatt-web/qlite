@@ -396,6 +396,16 @@ impl<'a> TextLayer<'a> {
         if !s_in && !e_in {
             return Some((0, r.text.len(), r.x, r.x + r.w));
         }
+        // A run wholly on one side of an end needs no measuring: a long line has many.
+        if !r.text.is_empty() {
+            let right = r.x.saturating_add(r.w);
+            if (s_in && right <= s.x) || (e_in && r.x >= e.x) {
+                return None;
+            }
+            if (!s_in || r.x >= s.x) && (!e_in || right <= e.x) {
+                return Some((0, r.text.len(), r.x, right));
+            }
+        }
         let b = self.bounds(r);
         // Characters whose middle is left of `x`.
         let before = |x: i32| b.windows(2).take_while(|w| w[0].1 + (w[1].1 - w[0].1) / 2 < x).count();

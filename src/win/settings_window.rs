@@ -91,6 +91,7 @@ const ID_SANDBOX: i32 = 252;
 const ID_CONTAINERONLY: i32 = 253;
 const ID_SHIELD: i32 = 259;
 const ID_THUMBS: i32 = 261;
+const ID_WRAP: i32 = 265;
 const ID_HASH: i32 = 256;
 const ID_VIRUSTOTAL: i32 = 257;
 const ID_DEBUG: i32 = 254;
@@ -532,7 +533,7 @@ unsafe fn build(hinst: HINSTANCE) {
         let first = if i == 0 { WS_GROUP.0 } else { 0 };
         add(general, BTN, name, BS_AUTORADIOBUTTON as u32 | WS_TABSTOP.0 | first, WINDOW_EX_STYLE(0), ID_THEME + i as i32, (22 + i as i32 * step, 154, step - 6, 22), Ink::Normal);
     }
-    group(general, "How previews open", (8, 194, 452, 200));
+    group(general, "How previews open", (8, 194, 452, 222));
     for (i, (key, name)) in VIEW_LABELS.iter().enumerate() {
         let y = 220 + i as i32 * 32;
         label(general, name, (22, y + 3, 124, 20));
@@ -548,13 +549,14 @@ unsafe fn build(hinst: HINSTANCE) {
     }
     note(general, -1, "F, or the Fill / Fit button in a Preview, also changes Fill / Fit.", (22, 346, 420, 20));
     check(general, ID_THUMBS, "Page thumbnails beside PDFs and slides (T hides or shows them)", (22, 366, 430, 22));
+    check(general, ID_WRAP, "Wrap long lines in text and code (W switches it)", (22, 388, 430, 22));
     if admin {
         // Starting for everyone is the administrator's window's own box.
     } else if super::package::packaged() {
         // A Store install starts through its startup task, switched in Windows' Settings.
-        button(general, ID_STARTUP, "Start with Windows...", (10, 402, 180, 28));
+        button(general, ID_STARTUP, "Start with Windows...", (10, 422, 180, 28));
     } else {
-        check(general, ID_STARTUP, "Start qlite with Windows", (10, 406, 300, 22));
+        check(general, ID_STARTUP, "Start qlite with Windows", (10, 426, 300, 22));
     }
 
     // File types. Rows of 22 px keep the buttons and the autoplay box on the page with 16 rows.
@@ -679,7 +681,9 @@ unsafe fn build(hinst: HINSTANCE) {
         );
 
         for page in 0..4 {
-            note([general, types, apps, advanced][page], ID_ADMINNOTE + page as i32, "", (10, 434, 440, 20));
+            // Below General's last box, which reaches further down than the other pages'.
+            let y = if page == 0 { 452 } else { 434 };
+            note([general, types, apps, advanced][page], ID_ADMINNOTE + page as i32, "", (10, y, 440, 20));
         }
     }
 
@@ -790,6 +794,7 @@ fn setting_controls() -> Vec<(i32, usize, &'static str, &'static str)> {
     all.extend(PAGE_WHEELS.iter().enumerate().map(|(i, k)| (ID_WHEEL + i as i32, 0, "wheel_turns_pages", *k)));
     all.extend(SWITCHES.iter().enumerate().map(|(i, t)| (ID_TYPE + i as i32, 1, "types", t.name)));
     all.push((ID_THUMBS, 0, "view", "thumbnails"));
+    all.push((ID_WRAP, 0, "view", "wrap"));
     all.push((ID_AUTOPLAY, 1, "media", "autoplay"));
     all.extend(opt_in_apps().enumerate().filter_map(|(i, m)| spec(m).setting.map(|k| (ID_APP + i as i32, 2, "apps", k))));
     all.extend([
@@ -870,6 +875,7 @@ fn fill() {
     set_check(ID_SPACE, saved.space_to_app);
     set_check(ID_AUTOPLAY, saved.autoplay);
     set_check(ID_THUMBS, saved.thumbnails);
+    set_check(ID_WRAP, saved.wrap);
     set_text(item(ID_ROWS), &saved.max_rows.to_string());
     set_text(item(ID_COLS), &saved.max_cols.to_string());
     set_check(ID_SANDBOX, saved.sandbox);
@@ -994,6 +1000,7 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
     s.space_to_app = checked(ID_SPACE);
     s.autoplay = checked(ID_AUTOPLAY);
     s.thumbnails = checked(ID_THUMBS);
+    s.wrap = checked(ID_WRAP);
     s.sandbox = checked(ID_SANDBOX);
     s.container_only = checked(ID_CONTAINERONLY);
     s.shield = checked(ID_SHIELD);
@@ -1713,6 +1720,7 @@ fn admin_fill() {
     set_tri(ID_SPACE, on("apps", "space_to_app", v.space_to_app));
     set_tri(ID_AUTOPLAY, on("media", "autoplay", v.autoplay));
     set_tri(ID_THUMBS, on("view", "thumbnails", v.thumbnails));
+    set_tri(ID_WRAP, on("view", "wrap", v.wrap));
     set_text(item(ID_ROWS), &if before.sets("sheet", "max_rows") { v.max_rows.to_string() } else { String::new() });
     set_text(item(ID_COLS), &if before.sets("sheet", "max_cols") { v.max_cols.to_string() } else { String::new() });
     set_tri(ID_SANDBOX, on("security", "sandbox", v.sandbox));
@@ -1810,11 +1818,12 @@ fn admin_gather() -> Result<AdminFile, (usize, &'static str)> {
             take(("apps", key), true);
         }
     }
-    let bools: [(i32, &'static str, &'static str, fn(&mut Settings, bool)); 11] = [
+    let bools: [(i32, &'static str, &'static str, fn(&mut Settings, bool)); 12] = [
         (ID_HOLD, "keys", "hold_to_preview", |s, v| s.hold_to_preview = v),
         (ID_SPACE, "apps", "space_to_app", |s, v| s.space_to_app = v),
         (ID_AUTOPLAY, "media", "autoplay", |s, v| s.autoplay = v),
         (ID_THUMBS, "view", "thumbnails", |s, v| s.thumbnails = v),
+        (ID_WRAP, "view", "wrap", |s, v| s.wrap = v),
         (ID_SANDBOX, "security", "sandbox", |s, v| s.sandbox = v),
         (ID_CONTAINERONLY, "security", "container_only", |s, v| s.container_only = v),
         (ID_SHIELD, "security", "shield", |s, v| s.shield = v),

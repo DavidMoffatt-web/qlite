@@ -43,6 +43,8 @@ pub enum Press {
     Open,
     /// Fill or Fit was chosen: repaint, and save it for this view key.
     SaveView(&'static str, ViewMode),
+    /// Line wrap was switched on or off: repaint, and save it.
+    SaveWrap(bool),
     /// Open the file again with every part (see [`ShownFile::show_all`](crate::shown::ShownFile::show_all)).
     ShowAll,
     /// A file inside the shown one was opened, or left again: repaint, with that document's
@@ -240,6 +242,37 @@ impl Preview {
         self.vp = self.vp.scrolled(0, top);
         self.selection = Selection::None;
         Press::SaveView(key, mode)
+    }
+
+    /// Whether long lines wrap, from the settings, for the document just opened or swapped in.
+    /// Not a choice to save. The window repaints.
+    pub fn set_wrap(&mut self, on: bool) {
+        // What can't do without wrapping is never asked to, nor is text inside it (an email's
+        // attachment).
+        self.vp.wrap = on || !self.doc.can_wrap();
+    }
+
+    /// [`set_wrap`](Self::set_wrap) for the file on show, about to be opened again: the line at
+    /// the top of the window stays there.
+    pub fn follow_wrap(&mut self, on: bool) {
+        if self.doc.can_wrap() && on != self.vp.wrap {
+            // Nothing to save: the settings already say so.
+            let _ = self.toggle_wrap();
+        }
+    }
+
+    /// W, or a click on the wrap button: wraps long lines or lets them run past the window's
+    /// edge, in a document that can do both. The line at the top of the window stays there.
+    pub fn toggle_wrap(&mut self) -> Press {
+        if !self.doc.can_wrap() {
+            return Press::Nothing;
+        }
+        let on = !self.vp.wrap;
+        let top = self.doc.wrap_scroll(&self.vp, on).unwrap_or(0);
+        self.vp = self.vp.scrolled(0, top);
+        self.vp.wrap = on;
+        self.selection = Selection::None;
+        Press::SaveWrap(on)
     }
 
     /// Scrolls so page `page` is at the top. True when it moved.
@@ -495,6 +528,7 @@ impl Preview {
             Hit::Shield => Press::Nothing,
             Hit::View(Some(mode)) => self.set_view(mode),
             Hit::View(None) => self.toggle_view(),
+            Hit::Wrap => self.toggle_wrap(),
             Hit::Strip(page) => Press::repaint_if(page.is_some_and(|p| self.go_to_page(p))),
             Hit::ShowAll(hit) => match self.doc.show_all() {
                 Some(cost) if self.buttons.press_show_all(hit, cost) => {
@@ -738,10 +772,11 @@ impl Preview {
         self.steps = frame.steps;
         self.extent = frame.extent;
         let view = self.doc.view_key().map(|_| self.vp.mode);
+        let wrap = self.doc.can_wrap().then_some(self.vp.wrap);
         // "Show all" goes above a workbook's sheet tabs.
         let bottom = self.tabs.tab_rect(0).map_or(self.vp.height, |r| r.y.min(self.vp.height));
         self.scrollbars.draw(&mut frame, &self.vp, self.extent, bottom);
-        self.buttons.draw_over_content(&mut frame, &self.vp, view, self.doc.show_all(), bottom, measure);
+        self.buttons.draw_over_content(&mut frame, &self.vp, view, wrap, self.doc.show_all(), bottom, measure);
         // Thumbnails are left blank in a first paint (of the window or of a new file), so the
         // page shows as soon as it would without them.
         let first = !self.painted || self.swapped || self.new_front;
@@ -771,7 +806,7 @@ impl Preview {
         }
         if caption.is_some() {
             let page = self.doc.page_at(&self.vp).zip(self.doc.page_count());
-            self.buttons.draw_title_bar(&mut frame, &self.vp, -strip_w, view, page, measure);
+            self.buttons.draw_title_bar(&mut frame, &self.vp, -strip_w, view, wrap, page, measure);
         }
         let kind = if !self.painted {
             PaintKind::First

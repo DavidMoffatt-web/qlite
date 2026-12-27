@@ -65,7 +65,7 @@ fn the_settings_a_preview_goes_by_survive_the_trip() {
     use qlite::handover::{parse_settings, settings_message};
     use qlite::settings::Settings;
     let text = "[types]\nsheet = false\n[sheet]\nmax_rows = 7\nmax_cols = 8\n\
-        [view]\ntheme = \"dark\"\npdf = \"fit\"\nthumbnails = false\n[wheel_turns_pages]\npptx = true\n\
+        [view]\ntheme = \"dark\"\npdf = \"fit\"\nthumbnails = false\nwrap = false\n[wheel_turns_pages]\npptx = true\n\
         [media]\nautoplay = false\nvolume = 20\n[program]\nhash = true\nvirustotal = true\n\
         [keys]\npreview = \"ctrl+space\"\n[security]\nshield = true\ntrusted_servers = [\"fs01\", \"*.corp.local\"]\n";
     let loaded = Settings::parse(text);

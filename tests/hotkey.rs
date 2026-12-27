@@ -145,6 +145,7 @@ fn the_preview_keys_do_what_they_did() {
     assert_eq!(press(vk::ESCAPE, NONE), Some(Action::Close));
     assert_eq!(press(vk::P, NONE), Some(Action::Pin));
     assert_eq!(press(vk::F, NONE), Some(Action::ToggleView));
+    assert_eq!(press(vk::W, NONE), Some(Action::ToggleWrap));
     assert_eq!(press(vk::F5, NONE), Some(Action::Reload));
     assert_eq!(press(vk::A, ctrl), Some(Action::SelectAll));
     assert_eq!(press(vk::C, ctrl), Some(Action::Copy));

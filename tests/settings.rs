@@ -497,6 +497,7 @@ fn every_setting_round_trips_through_its_edit() {
     s.container_only = true;
     s.shield = true;
     s.thumbnails = false;
+    s.wrap = false;
     s.update_check = false;
     s.update_channel = qlite::update::Channel::Test;
     s.window = Some(LEFT);

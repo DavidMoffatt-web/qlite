@@ -606,10 +606,10 @@ fn a_viewers_settings_change_is_saved_in_the_order_asked_and_fill_fit_reaches_th
     assert_eq!(h.handle(Event::SaveSetting(view.clone())), vec![Action::SaveSetting(view), Action::PushSettings]);
     assert_eq!(h.settings().view_mode("pdf"), ViewMode::Fit);
     // T and the volume reach the other Previews too.
-    for change in [Change::Thumbnails(false), Change::Volume(30)] {
+    for change in [Change::Thumbnails(false), Change::Wrap(false), Change::Volume(30)] {
         assert_eq!(h.handle(Event::SaveSetting(change.clone())), vec![Action::SaveSetting(change), Action::PushSettings]);
     }
-    assert_eq!((h.settings().thumbnails, h.settings().volume), (false, 30));
+    assert_eq!((h.settings().thumbnails, h.settings().wrap, h.settings().volume), (false, false, 30));
     assert_eq!(h.handle(Event::SaveSetting(place.clone())), vec![Action::SaveSetting(place)]);
 }
 

@@ -225,14 +225,20 @@ impl ShownFile {
         self.preview.set_page_wheel(on);
     }
 
-    /// The saved Fill/Fit, wheel and thumbnail choices, for the document in front: called when
+    /// The saved Fill/Fit, line wrap, wheel and thumbnail choices, for the document in front: called when
     /// a file is opened or swapped in, and when a click opened one from an archive.
     pub fn apply_view_settings(&mut self) {
         if let Some(key) = self.preview.document().view_key() {
             self.preview.set_mode(self.settings.view_mode(key));
         }
+        self.preview.set_wrap(self.settings.wrap);
         self.set_page_wheel();
         self.preview.set_thumbnails(self.settings.thumbnails);
+    }
+
+    /// The user switched line wrap in this Preview: the next file it opens goes by it.
+    pub fn note_wrap(&mut self, on: bool) {
+        self.settings.wrap = on;
     }
 
     /// The user chose Fill or Fit in this Preview: the next file it opens goes by it.
@@ -365,6 +371,10 @@ impl ShownFile {
     fn reopen(&mut self, changed: bool) {
         if self.refused.is_some() {
             return;
+        }
+        if changed && self.settings_changed {
+            // Asked of the document on show: it knows which line is at the top.
+            self.preview.follow_wrap(self.settings.wrap);
         }
         let tab = documents::active_tab(self.preview.document());
         let inside = self.preview.document_mut().take_inside();

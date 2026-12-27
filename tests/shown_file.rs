@@ -348,6 +348,32 @@ mod settings {
     }
 
     #[test]
+    fn line_wrap_follows_the_settings_from_the_next_open_and_w_holds_for_the_next_file() {
+        let dir = TempDir::new("shown-settings-wrap");
+        let write = |name: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, (0..500).map(|i| format!("{i} {}\n", "word ".repeat(60))).collect::<String>()).unwrap();
+            p
+        };
+        let (a, b) = (write("a.txt"), write("b.txt"));
+        let mut shown = started(&a, "");
+        shown.preview_mut().paint(400, 300, &FixedMeasure);
+        for _ in 0..20 {
+            shown.preview_mut().navigate(Nav::PageDown);
+        }
+        let first = |s: &mut ShownFile| s.preview_mut().paint(400, 300, &FixedMeasure).0.texts().iter().find_map(|t| t.split(' ').next().unwrap().parse::<i32>().ok());
+        shown.apply_settings(parse("[view]\nwrap = false\n"));
+        assert!(shown.preview().viewport().wrap, "the text on show stays");
+        shown.reload();
+        assert!(!shown.preview().viewport().wrap);
+        assert!(first(&mut shown).is_some_and(|n| n > 20), "and at the same place");
+        assert_eq!(shown.preview_mut().toggle_wrap(), Press::SaveWrap(true));
+        shown.note_wrap(true);
+        assert!(shown.swap(&b));
+        assert!(shown.preview().viewport().wrap);
+    }
+
+    #[test]
     fn a_choice_made_in_this_window_holds_for_its_next_file() {
         let dir = TempDir::new("shown-settings-own");
         let (a, b) = (slides(&dir, "a.odp"), slides(&dir, "b.odp"));

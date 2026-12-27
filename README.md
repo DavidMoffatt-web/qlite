@@ -110,6 +110,7 @@ Installing for many users on Citrix or RDS? Follow [Installing on a shared host]
 | <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> or a click | Move to another file in Explorer; the preview follows |
 | <kbd>P</kbd> | Pin the preview, so it stays open while you look at other files |
 | <kbd>F</kbd> | Switch between fill and fit |
+| <kbd>W</kbd> | Wrap long lines in text, or let them run off the side (<kbd>Shift</kbd>+<kbd>Wheel</kbd> scrolls sideways) |
 | <kbd>Ctrl</kbd>+<kbd>Wheel</kbd> | Zoom; drag to pan when zoomed |
 | <kbd>Ctrl</kbd>+<kbd>A</kbd>, <kbd>Ctrl</kbd>+<kbd>C</kbd> | Select and copy text |
 | <kbd>Enter</kbd> | Play or pause audio and video |

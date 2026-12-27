@@ -470,6 +470,12 @@ fn carry_out(hwnd: HWND, press: Press) {
                 let _ = InvalidateRect(hwnd, None, false);
             }
         }
+        Press::SaveWrap(on) => {
+            save_wrap(on);
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
         Press::ShowAll => show_all(hwnd),
         Press::NewFront => {
             STATE.with(|s| {
@@ -499,6 +505,22 @@ fn save_view(key: &'static str, mode: ViewMode) {
     }
     trace(&format!("view {key} = {}", mode.name()));
     super::settings_save::save(Change::View(key, mode));
+}
+
+/// Saves the line wrap choice the Preview just made, for the next Preview (this window and
+/// pinned ones keep what they show).
+fn save_wrap(on: bool) {
+    let saves = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let Some(v) = s.as_mut().filter(|v| !v.bench) else { return false };
+        v.shown.note_wrap(on);
+        true
+    });
+    if !saves {
+        return;
+    }
+    trace(&format!("wrap = {on}"));
+    super::settings_save::save(Change::Wrap(on));
 }
 
 /// Saves a volume set on the media preview's slider or speaker, once the mouse button is up
@@ -565,6 +587,12 @@ fn toggle_thumbnails(hwnd: HWND) {
 /// F: switches between Fill and Fit.
 fn toggle_view(hwnd: HWND) {
     let press = STATE.with(|s| s.borrow_mut().as_mut().map_or(Press::Nothing, |v| v.shown.preview_mut().toggle_view()));
+    carry_out(hwnd, press);
+}
+
+/// W: wraps long lines, or lets them run off the side.
+fn toggle_wrap(hwnd: HWND) {
+    let press = STATE.with(|s| s.borrow_mut().as_mut().map_or(Press::Nothing, |v| v.shown.preview_mut().toggle_wrap()));
     carry_out(hwnd, press);
 }
 
@@ -1141,6 +1169,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     Some(Action::Pin) => toggle_pin(hwnd),
                     Some(Action::ToggleView) => toggle_view(hwnd),
                     Some(Action::ToggleThumbnails) => toggle_thumbnails(hwnd),
+                    Some(Action::ToggleWrap) => toggle_wrap(hwnd),
                     Some(Action::Reload) => reload(hwnd),
                     Some(Action::Play(key)) => {
                         media_key(hwnd, key);

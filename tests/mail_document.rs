@@ -12,7 +12,7 @@ use std::{
 use qlite::documents::{self, Document, FixedMeasure, Frame, OpenContext, Viewport};
 use support::{write_xlsx, Cell, TempDir};
 
-const VP: Viewport = Viewport { width: 800, height: 600, scroll_x: 0, scroll_y: 0, zoom: 1.0, scale: 1.0, text_only: false, cells: None, mode: qlite::documents::ViewMode::Fill };
+const VP: Viewport = Viewport { width: 800, height: 600, scroll_x: 0, scroll_y: 0, zoom: 1.0, scale: 1.0, text_only: false, wrap: true, cells: None, mode: qlite::documents::ViewMode::Fill };
 
 fn open(path: &Path) -> Box<dyn Document> {
     let mut doc = documents::open(path, &OpenContext::default());

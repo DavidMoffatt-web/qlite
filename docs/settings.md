@@ -21,7 +21,7 @@ A new file lists every setting with a comment saying what it does. The main sect
 |---|---|
 | `[types]` | One switch per kind of file. `false` leaves that type alone: Space on it does nothing. |
 | `[sheet]` | The most rows (`max_rows`, 5000) and columns (`max_cols`, 60) a spreadsheet or CSV shows. |
-| `[view]` | `theme`, and whether each kind of preview starts in fill or fit. |
+| `[view]` | `theme`, whether each kind of preview starts in fill or fit, page `thumbnails`, and whether long lines in text `wrap`. |
 | `[media]` | `autoplay`: whether audio and video start playing as soon as the preview opens. `volume`: how loud they play, 0 to 100; the volume slider in a preview sets it, so the next file plays as loud. |
 | `[program]` | `hash`: work out a program's or installer's SHA-256 on its card and compare it with a `SHA256SUMS` or `<name>.sha256` file next to it (off by default; it reads the whole file). `virustotal`: a link that opens VirusTotal's page for that hash in the browser (off by default). |
 | `[keys]` | `preview`: the key that opens and closes a preview. `hold_to_preview`: show the preview only while that key is held (off by default). |
@@ -44,7 +44,7 @@ Ctrl+Space or F3. In the file it is written as modifiers and one key joined by `
 preview = "ctrl+space"
 ```
 
-Keys the preview already uses (Esc, the arrows, paging, P, F, F5, Enter, Ctrl+A, Ctrl+C) can't be
+Keys the preview already uses (Esc, the arrows, paging, P, F, T, W, F5, Enter, Ctrl+A, Ctrl+C) can't be
 chosen.
 
 To peek at a file, tick **Hold the key to preview, let go to close** on the General tab, or set

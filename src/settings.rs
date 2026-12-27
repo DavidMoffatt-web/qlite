@@ -230,6 +230,9 @@ image = "fit"   # single pictures; fill scrolls a tall screenshot at window widt
 # A strip of page thumbnails on the left of PDFs, slide decks and multi-page TIFFs (when the
 # window is wide enough); click one to go to that page. T in a Preview hides or shows it.
 thumbnails = true
+# Long lines in text and code go on in the next row; false lets them run off the side of the
+# window (Shift + wheel scrolls sideways). The wrap button in a Preview, or W, changes this.
+wrap = true
 
 [wheel_turns_pages]
 # true: one mouse wheel notch goes to the next or previous page, as Page Down does in Fit.
@@ -375,6 +378,8 @@ pub struct Settings {
     /// Whether paged files (PDF, slides, multi-page TIFF) show a strip of page thumbnails on
     /// the left. T in a Preview switches it.
     pub thumbnails: bool,
+    /// Whether long lines in text and code wrap. W in a Preview switches it.
+    pub wrap: bool,
     /// Whether audio and video start playing as soon as they open.
     pub autoplay: bool,
     /// How loud audio and video play, 0 to [`MAX_VOLUME`].
@@ -415,6 +420,7 @@ impl Default for Settings {
             container_only: false,
             shield: false,
             thumbnails: true,
+            wrap: true,
             autoplay: true,
             volume: MAX_VOLUME,
             program_hash: false,
@@ -498,7 +504,7 @@ impl Settings {
     /// field is named, so a new setting has to be put on one side or the other.
     pub fn for_previews(&self) -> Settings {
         let Settings {
-            types, max_rows, max_cols, views, page_wheels, theme, trusted_servers, shield, thumbnails, autoplay, volume,
+            types, max_rows, max_cols, views, page_wheels, theme, trusted_servers, shield, thumbnails, wrap, autoplay, volume,
             program_hash, virustotal, preview_key,
             // Each Preview's own.
             window: _,
@@ -509,7 +515,7 @@ impl Settings {
             hold_to_preview: _, debug: _, apps: _, space_to_app: _, update_check: _, update_channel: _,
         } = self.clone();
         Settings {
-            types, max_rows, max_cols, views, page_wheels, theme, trusted_servers, shield, thumbnails, autoplay, volume,
+            types, max_rows, max_cols, views, page_wheels, theme, trusted_servers, shield, thumbnails, wrap, autoplay, volume,
             program_hash, virustotal, preview_key,
             ..Settings::default()
         }
@@ -527,6 +533,7 @@ impl Settings {
             Change::Theme(choice) => self.theme = choice,
             Change::Volume(v) => self.volume = v.min(MAX_VOLUME),
             Change::Thumbnails(on) => self.thumbnails = on,
+            Change::Wrap(on) => self.wrap = on,
         }
         true
     }
@@ -802,6 +809,7 @@ const FIELDS: &[Field] = &[
         },
     },
     flag!("view", "thumbnails", thumbnails),
+    flag!("view", "wrap", wrap),
     Field {
         section: "wheel_turns_pages",
         keys: Keys::PageWheels,
@@ -1544,6 +1552,8 @@ pub enum Change {
     Volume(u8),
     /// Page thumbnails shown or hidden with T.
     Thumbnails(bool),
+    /// Long lines in text wrapped or not, with W or the button.
+    Wrap(bool),
 }
 
 impl Change {
@@ -1555,6 +1565,7 @@ impl Change {
             Change::Theme(choice) => vec![Edit::Set { section: "view", key: "theme", value: quoted(choice.name()) }],
             Change::Volume(v) => vec![Edit::Set { section: "media", key: "volume", value: v.min(MAX_VOLUME).to_string() }],
             Change::Thumbnails(on) => vec![Edit::Set { section: "view", key: "thumbnails", value: on.to_string() }],
+            Change::Wrap(on) => vec![Edit::Set { section: "view", key: "wrap", value: on.to_string() }],
         }
     }
 

@@ -269,6 +269,20 @@ pub trait Document {
         self.front().and_then(|d| d.view_key())
     }
 
+    /// True if the user can choose whether its long lines wrap (plain text and code). It
+    /// honours [`Viewport::wrap`] only when this is true, and the Preview then shows the button.
+    fn can_wrap(&self) -> bool {
+        self.front().is_some_and(|d| d.can_wrap())
+    }
+
+    /// For a document that [can wrap](Self::can_wrap): the scroll position in a view with
+    /// wrapping `on` or off that has the line now at the top of the window in `vp` there again.
+    /// `None` for other documents.
+    fn wrap_scroll(&mut self, vp: &Viewport, on: bool) -> Option<i32> {
+        let inner = self.front_viewport(vp);
+        self.front_mut().and_then(|d| d.wrap_scroll(&inner, on))
+    }
+
     /// True if the document runs something of the system's (an audio or video player) that is
     /// stopped when the document is let go. The Viewer lets every document go before it ends,
     /// and gives one like this a time limit, in case stopping it hangs.

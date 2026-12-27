@@ -31,6 +31,7 @@ pub mod vk {
     pub const F: u16 = 0x46;
     pub const P: u16 = 0x50;
     pub const T: u16 = 0x54;
+    pub const W: u16 = 0x57;
     pub const F5: u16 = 0x74;
 }
 
@@ -177,6 +178,8 @@ pub enum Action {
     ToggleView,
     /// Page thumbnails shown or hidden.
     ToggleThumbnails,
+    /// Long lines wrapped or not.
+    ToggleWrap,
     Reload,
     /// Audio and video only; other documents ignore it.
     Play(PlayKey),
@@ -218,6 +221,7 @@ const KEYS: &[Entry] = &[
     Entry { vk: vk::P, held: Held::None, action: Action::Pin, does: "pins it" },
     Entry { vk: vk::F, held: Held::None, action: Action::ToggleView, does: "switches between fill and fit" },
     Entry { vk: vk::T, held: Held::None, action: Action::ToggleThumbnails, does: "shows or hides page thumbnails" },
+    Entry { vk: vk::W, held: Held::None, action: Action::ToggleWrap, does: "switches line wrap" },
     Entry { vk: vk::F5, held: Held::None, action: Action::Reload, does: "reloads the file" },
     Entry { vk: vk::ENTER, held: Held::AnyButAlt, action: Action::Play(PlayKey::Toggle), does: "plays and pauses audio and video" },
     Entry { vk: vk::LEFT, held: Held::AnyButAlt, action: Action::Move { play: Some(PlayKey::Back), nav: Nav::LineLeft }, does: "moves" },

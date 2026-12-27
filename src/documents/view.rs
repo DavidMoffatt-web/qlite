@@ -65,6 +65,9 @@ pub struct Viewport {
     pub text_only: bool,
     /// Fill or Fit, for documents that have the toggle; the rest ignore it.
     pub mode: ViewMode,
+    /// Whether long lines go on in the next row, for documents that can do without (plain
+    /// text); the rest ignore it.
+    pub wrap: bool,
     /// Cells the user has selected, for a document that [selects cells](super::Selectable::Cells)
     /// to draw (blue fill under the text, green edge). Set by the Preview for each view.
     pub cells: Option<super::grid::Selection>,
@@ -72,7 +75,7 @@ pub struct Viewport {
 
 impl Viewport {
     pub fn new(width: i32, height: i32) -> Self {
-        Viewport { width, height, scroll_x: 0, scroll_y: 0, zoom: 1.0, scale: 1.0, text_only: false, cells: None, mode: ViewMode::Fill }
+        Viewport { width, height, scroll_x: 0, scroll_y: 0, zoom: 1.0, scale: 1.0, text_only: false, cells: None, mode: ViewMode::Fill, wrap: true }
     }
 
     pub fn scrolled(self, scroll_x: i32, scroll_y: i32) -> Self {

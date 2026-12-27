@@ -173,6 +173,22 @@ impl<S: Scan> RowIndex<S> {
         }
     }
 
+    /// The row that the item starting at `byte` starts on (the reverse of
+    /// [`locate`](Self::locate)), scanning up to it.
+    pub fn row_at(&mut self, bytes: &[u8], byte: usize) -> u64 {
+        while !self.done && self.next_byte <= byte {
+            self.scan_to(bytes, self.next_row);
+        }
+        let i = self.marks.partition_point(|m| m.byte() <= byte).saturating_sub(1);
+        let (mut at, mut row) = (self.marks[i].byte(), self.marks[i].row(i, S::EVERY));
+        while at < byte && at < self.next_byte {
+            let (next, rows) = self.scan.item(bytes, at);
+            at = next;
+            row += rows;
+        }
+        row
+    }
+
     /// Total rows: exact once the end has been seen, else extrapolated from the bytes scanned
     /// so far, never less than the rows already known plus one (to keep scrolling), never
     /// more than `max_rows`.

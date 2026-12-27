@@ -60,6 +60,12 @@ impl Document for Probe {
     fn stop_before_exit(&self) -> bool {
         true
     }
+    fn can_wrap(&self) -> bool {
+        true
+    }
+    fn wrap_scroll(&mut self, vp: &Viewport, on: bool) -> Option<i32> {
+        Some(vp.scroll_y + on as i32)
+    }
     fn page_at(&self, vp: &Viewport) -> Option<usize> {
         Some(vp.scroll_y as usize)
     }
@@ -120,6 +126,7 @@ pub fn answers_as_the_probe(mut doc: Box<dyn Document>, own: &[&str]) {
     assert_eq!(doc.view_key(), Some("pdf"));
     assert_eq!((doc.page_at(&vp), doc.page_count(), doc.page_shape(4)), (Some(3), Some(PAGES), Some((4.0, 2.0))));
     assert_eq!(doc.page_scroll(&vp, 6), Some(60));
+    assert_eq!((doc.can_wrap(), doc.wrap_scroll(&vp, true), doc.wrap_scroll(&vp, false)), (true, Some(4), Some(3)));
     let mut f = Frame::new(Color::WHITE, Size::default(), Steps::for_viewport(&vp));
     doc.draw_thumbnail(&mut f, 5, Rect::new(0, 0, 9, 9), m);
     assert_eq!(f.texts(), ["thumbnail 5"]);

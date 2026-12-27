@@ -1,6 +1,6 @@
 //! The Preview's own title bar: the strip at the top of the window where Windows' title bar
 //! would be, drawn by qlite so its buttons can sit beside minimize, maximize and close. Left to
-//! right: the page counter and the file's name, then the shield, Open, Fill / Fit and Pin, then
+//! right: the page counter and the file's name, then the shield, Open, Fill / Fit (or line wrap) and Pin, then
 //! minimize, maximize and close (`caption_buttons`), as the running Windows draws its own.
 //!
 //! Platform-free. The strip lies just above the content, at window rows `-height..0` in the
@@ -35,6 +35,8 @@ const PINNED: &str = "\u{E840}";
 const OPEN: &str = "\u{E8A7}";
 const FIT_PAGE: &str = "\u{E9A6}";
 const FILL_WIDTH: &str = "\u{E740}";
+/// The return key's arrow.
+const WRAP: &str = "\u{E751}";
 
 const SAFE: Color = Color::hex(0x3FA45B);
 const UNSAFE: Color = Color::hex(0x8A8A8A);
@@ -46,6 +48,8 @@ pub const PIN_HINT: &str = "Keep this preview open (P)";
 pub const UNPIN_HINT: &str = "Unpin (P)";
 pub const FILL_HINT: &str = "Fill: as wide as the window. Click for Fit (F)";
 pub const FIT_HINT: &str = "Fit: the whole page in view. Click for Fill (F)";
+pub const WRAP_HINT: &str = "Long lines wrap. Click to let them run off the side (W)";
+pub const NO_WRAP_HINT: &str = "Long lines run off the side. Click to wrap them (W)";
 
 /// One of the strip's buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +57,7 @@ pub enum Button {
     Shield,
     Open,
     View,
+    Wrap,
     Pin,
 }
 
@@ -63,6 +68,8 @@ pub struct Content<'a> {
     pub page: Option<(usize, usize)>,
     /// How the document is sized, for one with Fill / Fit.
     pub view: Option<ViewMode>,
+    /// Whether long lines wrap, for a document with that choice.
+    pub wrap: Option<bool>,
     /// Whether the window is pinned, or `None` for no Pin button.
     pub pinned: Option<bool>,
     pub protection: Option<&'a Protection>,
@@ -93,6 +100,7 @@ impl TitleBar {
         let wanted = [
             (Button::Pin, c.pinned.is_some()),
             (Button::View, c.view.is_some()),
+            (Button::Wrap, c.wrap.is_some()),
             (Button::Open, c.open),
             (Button::Shield, c.protection.is_some()),
         ];
@@ -151,6 +159,7 @@ impl TitleBar {
             Button::Pin => glyph(f, PIN, s.text),
             Button::Open => glyph(f, OPEN, s.text),
             Button::View => glyph(f, if c.view == Some(ViewMode::Fit) { FIT_PAGE } else { FILL_WIDTH }, s.text),
+            Button::Wrap => glyph(f, WRAP, if c.wrap == Some(true) { accent } else { s.text }),
             Button::Shield => {
                 let Some(p) = c.protection else { return };
                 let (sw, sh) = (ui.px(SHIELD_W), ui.px(SHIELD_H));
@@ -197,6 +206,8 @@ fn hint(b: Button, c: &Content) -> Option<String> {
         Button::Open => OPEN_HINT.to_string(),
         Button::View if c.view == Some(ViewMode::Fit) => FIT_HINT.to_string(),
         Button::View => FILL_HINT.to_string(),
+        Button::Wrap if c.wrap == Some(true) => WRAP_HINT.to_string(),
+        Button::Wrap => NO_WRAP_HINT.to_string(),
         Button::Shield => c.protection?.hint(),
     })
 }
@@ -236,7 +247,7 @@ mod tests {
     }
 
     fn content<'a>(p: &'a Protection) -> Content<'a> {
-        Content { title: "report.pdf", page: Some((2, 12)), view: Some(ViewMode::Fill), pinned: Some(false), protection: Some(p), open: true, hover: None }
+        Content { title: "report.pdf", page: Some((2, 12)), view: Some(ViewMode::Fill), wrap: None, pinned: Some(false), protection: Some(p), open: true, hover: None }
     }
 
     #[test]
@@ -270,7 +281,7 @@ mod tests {
     fn hidden_buttons_take_no_room() {
         let mut f = frame();
         let vp = Viewport::new(800, 600);
-        let c = Content { title: "a.txt", page: None, view: None, pinned: Some(true), protection: None, open: false, hover: Some(Button::Pin) };
+        let c = Content { title: "a.txt", page: None, view: None, wrap: None, pinned: Some(true), protection: None, open: false, hover: Some(Button::Pin) };
         let bar = TitleBar::draw(&mut f, &vp, 0, caption(true), &c, &FixedMeasure);
         assert_eq!(bar.hit(800 - 138 - 41, -16), None);
         assert!(f.texts().iter().any(|t| *t == UNPIN_HINT), "the hint shows while hovered");

@@ -1,6 +1,8 @@
 //! The Fill / Fit toggle in the window's top-right corner, for documents with a
 //! [`view_key`](super::Document::view_key). Two small segments, the active one lit. It is
 //! dim until the mouse is over it, so it stays out of the way of the page under it.
+//!
+//! Plain text has the [`WrapButton`] in the same place: one segment, lit while lines wrap.
 
 use super::{Align, Color, Frame, Rect, TextStyle, ViewMode, Viewport};
 
@@ -73,5 +75,52 @@ impl ViewToggle {
             let text = Rect::new(rect.x, rect.y + pad.max(0), rect.w, rect.h - pad.max(0));
             f.text(text, label, style.colored(if on { on_text } else { off_text }));
         }
+    }
+}
+
+const WRAP_W: i32 = 44;
+
+/// Where the wrap button was drawn, for hit-testing. Empty when there is none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WrapButton {
+    rect: Rect,
+}
+
+impl WrapButton {
+    /// Where the button goes in `vp` (empty if the window is too small for it).
+    pub fn place(vp: &Viewport) -> Self {
+        let ui = vp.zoomed(1.0);
+        let (w, h, inset) = (ui.px(WRAP_W), ui.px(SEG_H), ui.px(INSET));
+        if vp.width < w + 2 * inset + ui.px(80) || vp.height < h + 2 * inset {
+            return WrapButton::default();
+        }
+        WrapButton { rect: Rect::new(vp.width - inset - w, inset, w, h) }
+    }
+
+    /// True if window point (`x`, `y`) is on the button.
+    pub fn hit(&self, x: i32, y: i32) -> bool {
+        let r = &self.rect;
+        r.w > 0 && x >= r.x && x < r.right() && y >= r.y && y < r.bottom()
+    }
+
+    /// The button's left edge, or `None` when there is no button.
+    pub fn left(&self) -> Option<i32> {
+        (self.rect.w > 0).then_some(self.rect.x)
+    }
+
+    /// Draws the button on top of `f`, lit while lines wrap (`on`), brighter while `hover`.
+    pub fn draw(&self, f: &mut Frame, vp: &Viewport, on: bool, hover: bool) {
+        let r = self.rect;
+        if r.w == 0 {
+            return;
+        }
+        let [edge, off_bg, on_bg, off_text, on_text] = if hover { LIT } else { DIM };
+        let ui = vp.zoomed(1.0);
+        let b = ui.px(1);
+        f.fill(Rect::new(r.x - b, r.y - b, r.w + 2 * b, r.h + 2 * b), edge);
+        f.fill(r, if on { on_bg } else { off_bg });
+        let style = TextStyle { align: Align::Center, ..TextStyle::sized(ui.px(FONT)) };
+        let pad = ((r.h - ui.px(FONT)) / 2 - b).max(0);
+        f.text(Rect::new(r.x, r.y + pad, r.w, r.h - pad), "Wrap", style.colored(if on { on_text } else { off_text }));
     }
 }
