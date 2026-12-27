@@ -236,12 +236,28 @@ pub(super) fn dos_time(date: u16, time: u16) -> Option<CivilTime> {
     })
 }
 
-/// A name as stored: UTF-8 when the entry says so (or it is plain ASCII), else code page 437.
-fn name(raw: &[u8], utf8: bool) -> String {
-    if utf8 || raw.is_ascii() {
+/// `CP_OEMCP`: whichever OEM code page this PC uses (437 or 850 in the West, 936 in China,
+/// 932 in Japan).
+const OEM: u32 = 1;
+
+/// A name stored with no word on its code page. Archive tools on Windows write those in the OEM
+/// code page of the PC they run on, so this PC's own is the best guess. Where that can't read
+/// it, code page 437, which gives every byte a character and so keeps different names apart.
+pub(super) fn oem_name(raw: &[u8]) -> String {
+    if raw.is_ascii() {
         return String::from_utf8_lossy(raw).into_owned();
     }
-    (locale::get().codepage_decode)(437, raw).unwrap_or_else(|| raw.iter().map(|&c| c as char).collect())
+    let decode = locale::get().codepage_decode;
+    let oem = decode(OEM, raw).filter(|s| !s.contains(char::REPLACEMENT_CHARACTER));
+    oem.or_else(|| decode(437, raw)).unwrap_or_else(|| raw.iter().map(|&c| c as char).collect())
+}
+
+/// True if `raw`, whose zip entry doesn't say it is UTF-8, is UTF-8 all the same. macOS writes
+/// such names. From a Unix system, being valid is enough. From Windows, it also takes a
+/// character of three bytes or more: the two GBK characters of 图片 ("picture") happen to be
+/// valid two-byte UTF-8 too.
+fn unmarked_utf8(raw: &[u8], unix: bool) -> bool {
+    std::str::from_utf8(raw).is_ok() && (unix || raw.iter().any(|&b| b >= 0xE0))
 }
 
 /// The directory ends where its size says; a record that breaks off before that is damage.
@@ -258,7 +274,10 @@ impl listing::Entries for Entries {
 /// One central directory record: what the listing shows, and where the file's data is.
 struct Record {
     raw_name: std::ops::Range<usize>,
+    extra: std::ops::Range<usize>,
     utf8: bool,
+    /// Made on Unix or macOS.
+    unix: bool,
     encrypted: bool,
     method: u16,
     time: u16,
@@ -276,6 +295,7 @@ impl Record {
         if u32_at(b, p)? != CENTRAL {
             return None;
         }
+        let host = *b.get(p + 5)?;
         let flags = u16_at(b, p + 8)?;
         let method = u16_at(b, p + 10)?;
         let (time, date) = (u16_at(b, p + 12)?, u16_at(b, p + 14)?);
@@ -284,15 +304,18 @@ impl Record {
         let local = u32_at(b, p + 42)?;
         let name_at = p + 46;
         b.get(name_at..name_at + name_len)?;
-        let extra = b.get(name_at + name_len..name_at + name_len + extra_len)?;
+        let extra_at = name_at + name_len..name_at + name_len + extra_len;
+        let extra = b.get(extra_at.clone())?;
         // Zip64: the fields that overflowed come from the extra field, in this order.
-        let mut z = zip64_fields(extra).into_iter();
+        let mut z = extra_field(extra, 0x0001).unwrap_or(&[]).chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap()));
         let size = if size == 0xFFFF_FFFF { z.next().unwrap_or(u64::from(size)) } else { u64::from(size) };
         let packed = if packed == 0xFFFF_FFFF { z.next().unwrap_or(u64::from(packed)) } else { u64::from(packed) };
         let local = if local == 0xFFFF_FFFF { z.next().unwrap_or(u64::from(local)) } else { u64::from(local) };
         Some(Record {
             raw_name: name_at..name_at + name_len,
+            extra: extra_at,
             utf8: flags & 0x0800 != 0,
+            unix: matches!(host, 3 | 19), // Unix, macOS
             encrypted: flags & 0x0001 != 0,
             method,
             time,
@@ -303,20 +326,41 @@ impl Record {
             next: name_at + name_len + extra_len + comment_len,
         })
     }
+
+    /// The entry's path. `b` is the directory it was read from.
+    fn name(&self, b: &[u8]) -> String {
+        let raw = &b[self.raw_name.clone()];
+        if self.utf8 || raw.is_ascii() || unmarked_utf8(raw, self.unix) {
+            return String::from_utf8_lossy(raw).into_owned();
+        }
+        unicode_path(&b[self.extra.clone()], raw).unwrap_or_else(|| oem_name(raw))
+    }
 }
 
-/// The 64-bit values of a Zip64 extra field, in the order stored.
-fn zip64_fields(extra: &[u8]) -> Vec<u64> {
+/// The data of the extra field `wanted`.
+fn extra_field(extra: &[u8], wanted: u16) -> Option<&[u8]> {
     let mut i = 0;
     while i + 4 <= extra.len() {
-        let (Some(id), Some(len)) = (u16_at(extra, i), u16_at(extra, i + 2)) else { break };
-        let len = len as usize;
-        if id == 0x0001 {
-            return extra.get(i + 4..i + 4 + len).unwrap_or(&[]).chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+        let (id, len) = (u16_at(extra, i)?, u16_at(extra, i + 2)? as usize);
+        if id == wanted {
+            return extra.get(i + 4..i + 4 + len);
         }
         i += 4 + len;
     }
-    Vec::new()
+    None
+}
+
+/// The UTF-8 copy of the name `raw` that some tools (WinRAR, Info-ZIP) store beside it. It
+/// carries a checksum of `raw`: a tool that renamed the entry without knowing of the copy
+/// leaves one that no longer matches.
+fn unicode_path(extra: &[u8], raw: &[u8]) -> Option<String> {
+    let field = extra_field(extra, 0x7075)?;
+    let mut crc = flate2::Crc::new();
+    crc.update(raw);
+    if field.first() != Some(&1) || u32_at(field, 1)? != crc.sum() {
+        return None;
+    }
+    String::from_utf8(field.get(5..)?.to_vec()).ok().filter(|s| !s.is_empty())
 }
 
 impl Iterator for Entries {
@@ -327,11 +371,13 @@ impl Iterator for Entries {
             let b = &self.map[..self.end];
             let r = Record::read(b, self.pos)?;
             self.pos = r.next;
-            let raw = &b[r.raw_name.clone()];
-            if raw.last() == Some(&b'/') || raw.last() == Some(&b'\\') {
+            // Asked of the decoded name: the second byte of a Chinese or Japanese character can
+            // be a backslash's.
+            let name = r.name(b);
+            if name.ends_with(['/', '\\']) {
                 continue; // a folder: its files carry its name in their paths
             }
-            return Some(Entry { name: name(raw, r.utf8), is_dir: false, size: Some(r.size), modified: None, local: dos_time(r.date, r.time) });
+            return Some(Entry { name, is_dir: false, size: Some(r.size), modified: None, local: dos_time(r.date, r.time) });
         }
     }
 }
@@ -348,7 +394,7 @@ fn extract_zip(path: &Path, wanted: &[String], limit: u64, sink: listing::Sink<'
     while found.len() < wanted.len() {
         let Some(r) = Record::read(b, pos) else { break };
         pos = r.next;
-        let n = name(&b[r.raw_name.clone()], r.utf8);
+        let n = r.name(b);
         if let Some(w) = wanted.iter().find(|w| **w == n) {
             found.entry(w.as_str()).or_insert(r);
         }

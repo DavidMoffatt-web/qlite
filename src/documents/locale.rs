@@ -24,7 +24,7 @@ pub struct Locale {
     pub local_time: fn(CivilTime) -> CivilTime,
     /// Text in the system ANSI code page.
     pub ansi_decode: fn(&[u8]) -> String,
-    /// Text in a Windows code page (1250, 932, 65001...), `None` if the OS has no such code page.
+    /// Text in a Windows code page (1250, 932, 65001..., or 1 for the PC's own OEM one), `None` if the OS has no such code page.
     pub codepage_decode: fn(u32, &[u8]) -> Option<String>,
 }
 

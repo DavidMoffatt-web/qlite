@@ -4,7 +4,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{dos_time, listing, name as oem_name, u16_at, u32_at, u64_at, End, Entry, FileBytes};
+use super::{dos_time, listing, oem_name, u16_at, u32_at, u64_at, End, Entry, FileBytes};
 
 const SIG4: &[u8] = b"Rar!\x1a\x07\x00";
 const SIG5: &[u8] = b"Rar!\x1a\x07\x01\x00";
@@ -142,7 +142,7 @@ impl Entries {
                 None => String::from_utf8_lossy(raw).into_owned(),
             }
         } else {
-            oem_name(raw, false)
+            oem_name(raw)
         };
         Some(Some(Entry {
             name: name.replace('\\', "/"),
@@ -203,7 +203,7 @@ fn filetime(t: u64) -> Option<SystemTime> {
 /// character, how to build each UTF-16 unit from it.
 fn unicode_name(oem: &[u8], enc: &[u8]) -> String {
     let mut out: Vec<u16> = Vec::with_capacity(oem.len());
-    let Some(&high) = enc.first() else { return oem_name(oem, false) };
+    let Some(&high) = enc.first() else { return oem_name(oem) };
     let high = u16::from(high) << 8;
     let (mut i, mut flags, mut bits) = (1, 0u8, 0);
     let byte = |i: usize| enc.get(i).copied().map(u16::from);
