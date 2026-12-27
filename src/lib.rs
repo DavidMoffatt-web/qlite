@@ -16,6 +16,7 @@ pub mod handover;
 pub mod helper;
 pub mod host_frame;
 pub mod hotkey;
+pub mod lang;
 pub mod launch;
 pub mod open_file;
 pub mod media_pipe;

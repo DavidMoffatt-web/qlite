@@ -9,6 +9,7 @@
 use std::path::PathBuf;
 
 use crate::helper::Selection;
+use crate::phrase;
 
 /// A kind of window Space previews from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -141,8 +142,8 @@ pub const fn spec(m: FileManager) -> Spec {
         FileManager::Everything => Spec {
             setting: Some("everything"),
             name: "Everything",
-            label: "Everything (voidtools)",
-            note: "Space, the arrows and clicks in its results (1.5). In 1.4, Space only, read through the clipboard.",
+            label: phrase!("Everything (voidtools)"),
+            note: phrase!("Space, the arrows and clicks in its results (1.5). In 1.4, Space only, read through the clipboard."),
             // The class carries Everything's instance name: `EVERYTHING_(1.5a)`.
             classes: &["EVERYTHING*"],
             focus: FocusRule::ResultsWindow,
@@ -153,7 +154,7 @@ pub const fn spec(m: FileManager) -> Spec {
             setting: Some("filepilot"),
             name: "File Pilot",
             label: "File Pilot",
-            note: "qlite presses Ctrl+Shift+C to read the path, then puts your clipboard back.",
+            note: phrase!("qlite presses Ctrl+Shift+C to read the path, then puts your clipboard back."),
             exes: &["FPilot.exe", "FilePilot.exe"],
             ..COPY_PATH_APP
         },
@@ -161,15 +162,15 @@ pub const fn spec(m: FileManager) -> Spec {
             setting: Some("onecommander"),
             name: "One Commander",
             label: "One Commander",
-            note: "The same way as File Pilot. Space only; the arrows don't follow.",
+            note: phrase!("The same way as File Pilot. Space only; the arrows don't follow."),
             exes: &["OneCommander.exe"],
             ..COPY_PATH_APP
         },
         FileManager::QuickLookApps => Spec {
             setting: Some("quicklook_apps"),
             name: "RustyFiles and Arke",
-            label: "RustyFiles, Arke (apps that send files to QuickLook)",
-            note: "qlite answers in QuickLook's place: turn on the app's QuickLook option, and quit QuickLook.",
+            label: phrase!("RustyFiles, Arke (apps that send files to QuickLook)"),
+            note: phrase!("qlite answers in QuickLook's place: turn on the app's QuickLook option, and quit QuickLook."),
             read: Read::QuickLookPipe,
             ..SHELL_VIEW
         },

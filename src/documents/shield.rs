@@ -6,6 +6,7 @@
 //! Drawn into the frame like the Pin button: fills only, no child window, no tooltip control,
 //! no icon font, nothing to load.
 
+use crate::{lang::t, tf};
 use super::{Color, Frame, Measure, Rect, TextStyle, Viewport};
 
 // Metrics at 96 dpi (the shield does not zoom with the content).
@@ -49,15 +50,15 @@ impl Protection {
     pub fn hint(&self) -> String {
         let why = |why: &str| {
             let why = why.trim().trim_end_matches('.');
-            if why.is_empty() { String::new() } else { format!(" Why: {why}.") }
+            if why.is_empty() { String::new() } else { tf!(" Why: {why}.", why) }
         };
         match self {
-            Protection::Contained => "Protected: this preview runs in the AppContainer sandbox. It can read only the file it shows, and can't reach your other files, the network or your programs.".to_string(),
-            Protection::LockedDown(w) => format!(
-                "Not protected by the AppContainer sandbox. This preview can't change files, load add-ins or read the clipboard, but a harmful file could read your other files or use the network.{}",
-                why(w)
+            Protection::Contained => t("Protected: this preview runs in the AppContainer sandbox. It can read only the file it shows, and can't reach your other files, the network or your programs.").to_string(),
+            Protection::LockedDown(w) => tf!(
+                "Not protected by the AppContainer sandbox. This preview can't change files, load add-ins or read the clipboard, but a harmful file could read your other files or use the network.{why}",
+                why = why(w)
             ),
-            Protection::Open(w) => format!("Unprotected: this preview runs with your full rights, so a harmful file could do anything you can.{}", why(w)),
+            Protection::Open(w) => tf!("Unprotected: this preview runs with your full rights, so a harmful file could do anything you can.{why}", why = why(w)),
         }
     }
 }

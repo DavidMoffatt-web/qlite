@@ -6,6 +6,7 @@
 //! in `src/win/update.rs`, the administrator's `--admin-update` in `src/win/admin_update.rs`,
 //! and only those processes ever use the network: the Helper never does.
 
+use crate::{lang::t, tf};
 use std::{
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
@@ -199,7 +200,7 @@ pub fn asset_present(status: u32) -> Option<bool> {
 
 /// "Updated from qlite 1.0.0 to 1.1.0."
 pub fn updated_text(from: Version) -> String {
-    format!("Updated from qlite {from} to {CURRENT}.")
+    tf!("Updated from qlite {from} to {version}.", from, version = CURRENT)
 }
 
 /// A release's page without `https://`, for the settings window to show.
@@ -213,11 +214,11 @@ pub fn release_text(v: Version) -> String {
 /// `cant_update`: an update was refused here before (the folder can't be written).
 pub fn checked_text(found: &Result<Version, String>, updated_from: Option<Version>, cant_update: bool) -> (String, bool) {
     let (text, error) = match found {
-        Ok(v) if is_newer(*v) && cant_update => (format!("qlite {v} is available. Can't update here. Download it from {}", release_text(*v)), true),
-        Ok(v) if is_newer(*v) => (format!("qlite {v} is available.\nRelease page: {}", release_text(*v)), false),
-        Ok(_) if updated_from.is_some() => ("You're up to date.".to_string(), false),
-        Ok(_) => ("You have the latest version.".to_string(), false),
-        Err(why) => (format!("Couldn't check for updates: {why}"), true),
+        Ok(v) if is_newer(*v) && cant_update => (tf!("qlite {version} is available. Can't update here. Download it from {address}", version = v, address = release_text(*v)), true),
+        Ok(v) if is_newer(*v) => (tf!("qlite {version} is available.\nRelease page: {address}", version = v, address = release_text(*v)), false),
+        Ok(_) if updated_from.is_some() => (t("You're up to date.").to_string(), false),
+        Ok(_) => (t("You have the latest version.").to_string(), false),
+        Err(why) => (tf!("Couldn't check for updates: {why}", why), true),
     };
     match updated_from {
         // A failed check goes on a line of its own, below the update's.

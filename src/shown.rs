@@ -14,6 +14,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::lang::t;
+use crate::tf;
 use crate::{
     documents::{self, file_card, shield::Protection, Document, OpenContext, ViewMode},
     handover::{self, How, Unpin},
@@ -318,14 +320,14 @@ impl ShownFile {
     /// The file's name, or for a file open from an archive "deck.pptx (in bundle.zip)".
     pub fn title(&self) -> String {
         match self.preview.document().inside_path().last() {
-            Some(path) => format!("{} (in {})", path.rsplit(['/', '\\']).next().unwrap_or(path), self.title),
+            Some(path) => tf!("{file} (in {archive})", file = path.rsplit(['/', '\\']).next().unwrap_or(path), archive = self.title),
             None => self.title.clone(),
         }
     }
 
     /// The window's title bar text.
     pub fn window_title(&self) -> String {
-        let pin = if self.pinned { "Pinned: " } else { "" };
+        let pin = if self.pinned { t("Pinned: ") } else { "" };
         format!("{pin}{} - qlite", self.title())
     }
 
@@ -380,7 +382,7 @@ impl ShownFile {
         let inside = self.preview.document_mut().take_inside();
         let inside = if changed { inside.map(|k| k.again()) } else { inside };
         // Dropped first: a reload never holds two copies of the document at once.
-        self.preview.reload(file_card::open(&self.path, Some("Reloading")));
+        self.preview.reload(file_card::open(&self.path, Some(t("Reloading"))));
         let mut doc = if documents::file_access::exists(&self.path) {
             Self::open_doc(&self.path, &self.ctx)
         } else {

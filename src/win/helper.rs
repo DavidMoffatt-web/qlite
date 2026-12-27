@@ -92,7 +92,11 @@ fn apply_hook_settings(k: &qlite::settings::HookKeys) {
 /// `qlite::helper`'s `SettingsLoaded`) and tells the open Previews.
 fn reload_settings() {
     std::thread::spawn(|| {
+        let was = qlite::lang::in_use();
         let loaded = super::load_settings();
+        if qlite::lang::in_use() != was {
+            tray::refresh_tip();
+        }
         set_sandbox(&loaded.settings);
         super::container::set_trusted(loaded.settings.trusted_servers.clone());
         post(Event::SettingsLoaded(loaded));
@@ -870,7 +874,7 @@ impl ViewerProcess for Win32 {
         let Ok(exe) = std::env::current_exe() else { return };
         let line = qlite::cli::viewer_args(path, failed, host, debug::on());
         let args: Vec<&std::ffi::OsStr> = line.iter().map(|a| a.as_os_str()).collect();
-        let base = Launch { settings_path: qlite::settings::default_path(), ..Launch::default() };
+        let base = Launch { settings_path: qlite::settings::default_path(), language: Some(super::windows_language()), ..Launch::default() };
         let started = Instant::now();
         let mut plan = Some(launch_plan());
         // Read before the spawn lock is taken (a roaming profile can be slow).
@@ -976,7 +980,7 @@ impl Tray for Win32 {
             if qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>()) {
                 cmd.arg("--debug");
             }
-            let given = Launch { settings_path: qlite::settings::default_path(), ..Launch::default() };
+            let given = Launch { settings_path: qlite::settings::default_path(), language: Some(super::windows_language()), ..Launch::default() };
             if let Some(value) = given.encode() {
                 cmd.env(launch::ENV, value);
             }

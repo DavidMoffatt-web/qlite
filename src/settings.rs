@@ -16,6 +16,7 @@ use std::{
 use crate::documents::{theme::Choice, OpenContext, ViewMode};
 use crate::file_managers::{self, spec, FileManager, Switches};
 use crate::hotkey::Hotkey;
+use crate::{lang, phrase};
 
 /// What Space does on a file whose type is switched off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,37 +43,37 @@ pub struct TypeSwitch {
 /// is a row here and a commented line in [`DEFAULT_FILE`]'s `[types]` block.
 pub const SWITCHES: &[TypeSwitch] = &[
     TypeSwitch { name: "pdf", label: "PDF", readme: "PDF", off: WhenOff::Nothing },
-    TypeSwitch { name: "sheet", label: "Spreadsheets (xlsx, xls, ods)", readme: "xlsx", off: WhenOff::Nothing },
-    TypeSwitch { name: "csv", label: "CSV and TSV", readme: "csv", off: WhenOff::Nothing },
-    TypeSwitch { name: "text", label: "Text, logs, code, JSON, XML", readme: "text", off: WhenOff::Nothing },
-    TypeSwitch { name: "markdown", label: "Markdown, formatted", readme: "Markdown", off: WhenOff::AsText },
-    TypeSwitch { name: "svg", label: "SVG drawings", readme: "SVG", off: WhenOff::AsText },
-    TypeSwitch { name: "eps", label: "Illustrator and EPS (ai, eps)", readme: "EPS", off: WhenOff::Nothing },
-    TypeSwitch { name: "image", label: "Pictures, incl. HEIC, AVIF, icons", readme: "png", off: WhenOff::Nothing },
-    TypeSwitch { name: "raw", label: "Camera RAW (cr2, nef, arw, dng)", readme: "RAW", off: WhenOff::Nothing },
-    TypeSwitch { name: "psd", label: "Photoshop (psd, psb)", readme: "psd", off: WhenOff::Nothing },
-    TypeSwitch { name: "docx", label: "Word (docx)", readme: "docx", off: WhenOff::Nothing },
-    TypeSwitch { name: "doc", label: "Word 97-2003 (doc)", readme: "doc", off: WhenOff::Nothing },
-    TypeSwitch { name: "rtf", label: "Rich text (rtf)", readme: "rtf", off: WhenOff::Nothing },
-    TypeSwitch { name: "odt", label: "OpenDocument text", readme: "odt", off: WhenOff::Nothing },
-    TypeSwitch { name: "epub", label: "E-books (epub)", readme: "epub", off: WhenOff::Nothing },
-    TypeSwitch { name: "ipynb", label: "Jupyter notebooks", readme: "ipynb", off: WhenOff::Nothing },
-    TypeSwitch { name: "pptx", label: "PowerPoint (pptx)", readme: "pptx", off: WhenOff::Nothing },
-    TypeSwitch { name: "odp", label: "OpenDocument slides", readme: "odp", off: WhenOff::Nothing },
-    TypeSwitch { name: "ppt", label: "PowerPoint 97-2003", readme: "ppt", off: WhenOff::Nothing },
-    TypeSwitch { name: "mail", label: "Emails (msg, eml)", readme: "msg", off: WhenOff::Nothing },
-    TypeSwitch { name: "zip", label: "Archives (zip, 7z, rar, tar, iso)", readme: "zip", off: WhenOff::Nothing },
-    TypeSwitch { name: "ics", label: "Calendar invites", readme: "calendar", off: WhenOff::Nothing },
-    TypeSwitch { name: "vcf", label: "Contact cards", readme: "contact", off: WhenOff::Nothing },
-    TypeSwitch { name: "sqlite", label: "SQLite databases", readme: "SQLite", off: WhenOff::Nothing },
-    TypeSwitch { name: "font", label: "Fonts (ttf, otf, woff)", readme: "fonts", off: WhenOff::Nothing },
-    TypeSwitch { name: "program", label: "Programs (exe, dll, msi)", readme: "exe", off: WhenOff::Nothing },
-    TypeSwitch { name: "certificate", label: "Certificates (cer, pem, pfx)", readme: "certificates", off: WhenOff::Nothing },
-    TypeSwitch { name: "torrent", label: "Torrents", readme: "torrents", off: WhenOff::Nothing },
-    TypeSwitch { name: "audio", label: "Audio (mp3, m4a, flac, wav)", readme: "mp3", off: WhenOff::Nothing },
-    TypeSwitch { name: "video", label: "Video (mp4, mov, mkv, wmv)", readme: "mp4", off: WhenOff::Nothing },
-    TypeSwitch { name: "folder", label: "Folders", readme: "folders", off: WhenOff::Nothing },
-    TypeSwitch { name: "other", label: "Anything else (File card)", readme: "", off: WhenOff::Nothing },
+    TypeSwitch { name: "sheet", label: phrase!("Spreadsheets (xlsx, xls, ods)"), readme: "xlsx", off: WhenOff::Nothing },
+    TypeSwitch { name: "csv", label: phrase!("CSV and TSV"), readme: "csv", off: WhenOff::Nothing },
+    TypeSwitch { name: "text", label: phrase!("Text, logs, code, JSON, XML"), readme: "text", off: WhenOff::Nothing },
+    TypeSwitch { name: "markdown", label: phrase!("Markdown, formatted"), readme: "Markdown", off: WhenOff::AsText },
+    TypeSwitch { name: "svg", label: phrase!("SVG drawings"), readme: "SVG", off: WhenOff::AsText },
+    TypeSwitch { name: "eps", label: phrase!("Illustrator and EPS (ai, eps)"), readme: "EPS", off: WhenOff::Nothing },
+    TypeSwitch { name: "image", label: phrase!("Pictures, incl. HEIC, AVIF, icons"), readme: "png", off: WhenOff::Nothing },
+    TypeSwitch { name: "raw", label: phrase!("Camera RAW (cr2, nef, arw, dng)"), readme: "RAW", off: WhenOff::Nothing },
+    TypeSwitch { name: "psd", label: phrase!("Photoshop (psd, psb)"), readme: "psd", off: WhenOff::Nothing },
+    TypeSwitch { name: "docx", label: phrase!("Word (docx)"), readme: "docx", off: WhenOff::Nothing },
+    TypeSwitch { name: "doc", label: phrase!("Word 97-2003 (doc)"), readme: "doc", off: WhenOff::Nothing },
+    TypeSwitch { name: "rtf", label: phrase!("Rich text (rtf)"), readme: "rtf", off: WhenOff::Nothing },
+    TypeSwitch { name: "odt", label: phrase!("OpenDocument text"), readme: "odt", off: WhenOff::Nothing },
+    TypeSwitch { name: "epub", label: phrase!("E-books (epub)"), readme: "epub", off: WhenOff::Nothing },
+    TypeSwitch { name: "ipynb", label: phrase!("Jupyter notebooks"), readme: "ipynb", off: WhenOff::Nothing },
+    TypeSwitch { name: "pptx", label: phrase!("PowerPoint (pptx)"), readme: "pptx", off: WhenOff::Nothing },
+    TypeSwitch { name: "odp", label: phrase!("OpenDocument slides"), readme: "odp", off: WhenOff::Nothing },
+    TypeSwitch { name: "ppt", label: phrase!("PowerPoint 97-2003"), readme: "ppt", off: WhenOff::Nothing },
+    TypeSwitch { name: "mail", label: phrase!("Emails (msg, eml)"), readme: "msg", off: WhenOff::Nothing },
+    TypeSwitch { name: "zip", label: phrase!("Archives (zip, 7z, rar, tar, iso)"), readme: "zip", off: WhenOff::Nothing },
+    TypeSwitch { name: "ics", label: phrase!("Calendar invites"), readme: "calendar", off: WhenOff::Nothing },
+    TypeSwitch { name: "vcf", label: phrase!("Contact cards"), readme: "contact", off: WhenOff::Nothing },
+    TypeSwitch { name: "sqlite", label: phrase!("SQLite databases"), readme: "SQLite", off: WhenOff::Nothing },
+    TypeSwitch { name: "font", label: phrase!("Fonts (ttf, otf, woff)"), readme: "fonts", off: WhenOff::Nothing },
+    TypeSwitch { name: "program", label: phrase!("Programs (exe, dll, msi)"), readme: "exe", off: WhenOff::Nothing },
+    TypeSwitch { name: "certificate", label: phrase!("Certificates (cer, pem, pfx)"), readme: "certificates", off: WhenOff::Nothing },
+    TypeSwitch { name: "torrent", label: phrase!("Torrents"), readme: "torrents", off: WhenOff::Nothing },
+    TypeSwitch { name: "audio", label: phrase!("Audio (mp3, m4a, flac, wav)"), readme: "mp3", off: WhenOff::Nothing },
+    TypeSwitch { name: "video", label: phrase!("Video (mp4, mov, mkv, wmv)"), readme: "mp4", off: WhenOff::Nothing },
+    TypeSwitch { name: "folder", label: phrase!("Folders"), readme: "folders", off: WhenOff::Nothing },
+    TypeSwitch { name: "other", label: phrase!("Anything else (File card)"), readme: "", off: WhenOff::Nothing },
 ];
 
 /// The names in [`SWITCHES`]: file types that can be switched off, by format name, plus
@@ -220,6 +221,9 @@ max_cols = 60
 # "light" or "dark". Theme in the tray menu changes this. PDFs, Word and PowerPoint pages
 # and pictures keep their own colours in dark mode.
 theme = "system"
+# The language of qlite's own text: "system" (Windows' display language, where qlite has it),
+# "en", or another from the list in the settings window, such as "zh-CN".
+language = "system"
 # How each kind of preview is sized: "fill" (as wide as the window) or "fit" (a whole page
 # or picture in view). The Fill / Fit button at the top right of a Preview (or F) changes
 # these.
@@ -361,6 +365,8 @@ pub struct Settings {
     pub page_wheels: Vec<&'static str>,
     /// Light, dark, or as Windows is.
     pub theme: Choice,
+    /// The language of qlite's own text.
+    pub language: lang::Choice,
     /// Whether a Viewer locks itself down before it opens a file.
     pub sandbox: bool,
     /// Computers a previewed file's picture links may reach without asking (see
@@ -414,6 +420,7 @@ impl Default for Settings {
             views: Vec::new(),
             page_wheels: Vec::new(),
             theme: Choice::System,
+            language: lang::Choice::System,
             sandbox: true,
             trusted_servers: Vec::new(),
             container: true,
@@ -504,7 +511,7 @@ impl Settings {
     /// field is named, so a new setting has to be put on one side or the other.
     pub fn for_previews(&self) -> Settings {
         let Settings {
-            types, max_rows, max_cols, views, page_wheels, theme, trusted_servers, shield, thumbnails, wrap, autoplay, volume,
+            types, max_rows, max_cols, views, page_wheels, theme, language, trusted_servers, shield, thumbnails, wrap, autoplay, volume,
             program_hash, virustotal, preview_key,
             // Each Preview's own.
             window: _,
@@ -515,7 +522,7 @@ impl Settings {
             hold_to_preview: _, debug: _, apps: _, space_to_app: _, update_check: _, update_channel: _,
         } = self.clone();
         Settings {
-            types, max_rows, max_cols, views, page_wheels, theme, trusted_servers, shield, thumbnails, wrap, autoplay, volume,
+            types, max_rows, max_cols, views, page_wheels, theme, language, trusted_servers, shield, thumbnails, wrap, autoplay, volume,
             program_hash, virustotal, preview_key,
             ..Settings::default()
         }
@@ -795,6 +802,15 @@ const FIELDS: &[Field] = &[
         write: |s, _| quoted(s.theme.name()),
         read: |s, _, v| {
             s.theme = Choice::from_name(v.trim_matches('"')).ok_or_else(|| "should be \"system\", \"light\" or \"dark\"".to_string())?;
+            Ok(())
+        },
+    },
+    Field {
+        section: "view",
+        keys: Keys::One("language"),
+        write: |s, _| quoted(s.language.name()),
+        read: |s, _, v| {
+            s.language = lang::Choice::from_name(v.trim_matches('"')).ok_or_else(|| "isn't a language this version of qlite has".to_string())?;
             Ok(())
         },
     },

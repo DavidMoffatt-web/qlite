@@ -53,6 +53,7 @@ use std::{
 
 use qlite::cli::Role;
 use qlite::debug::Event;
+use qlite::lang::{self, Choice};
 
 pub fn run(role: Role) {
     let _ = T0.set(Instant::now());
@@ -137,6 +138,10 @@ pub fn run(role: Role) {
     // An administrator who starts a shared copy elevated ("Run as administrator") gets the
     // update window: an elevated tray process isn't what a shared copy is for.
     let admin_window = matches!(role, Role::AdminWindow) || (matches!(role, Role::Helper) && admin_start());
+    if admin_window || matches!(role, Role::AdminSettings) {
+        ENGLISH_ONLY.store(true, Ordering::Relaxed);
+        use_language(Choice::English);
+    }
     debug::init(
         match role {
             _ if admin_window => "admin",
@@ -238,6 +243,7 @@ pub fn load_settings() -> qlite::settings::Loaded {
         Some(text) => qlite::settings::load_text(text, given.admin_text.as_deref()),
         None => qlite::settings::load(qlite::settings::default_path().as_deref(), trust::admin_file().text()),
     };
+    use_language(loaded.settings.language);
     if let Ok(mut locked) = LOCKED.lock() {
         *locked = loaded.locked.clone();
     }
@@ -245,6 +251,41 @@ pub fn load_settings() -> qlite::settings::Loaded {
         debug::emit(|| Event::AdminLockUnknown { name });
     }
     loaded
+}
+
+/// Set in the administrator's windows, which are in English only.
+static ENGLISH_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// Shows qlite's own text in `choice` from now on. True if the language changed.
+pub fn use_language(choice: Choice) -> bool {
+    let choice = if ENGLISH_ONLY.load(Ordering::Relaxed) { Choice::English } else { choice };
+    lang::choose(choice, || vec![windows_language()])
+}
+
+/// The language `[view] language = "system"` means: Windows' display language where qlite has
+/// it, else `en`. Asked of Windows once per process; the Helper passes its answer on.
+fn windows_language() -> String {
+    static CODE: OnceLock<String> = OnceLock::new();
+    CODE.get_or_init(|| {
+        if let Some(code) = &qlite::launch::given().language {
+            return code.clone();
+        }
+        lang::for_windows(&display_languages()).map_or("en", |i| lang::LANGUAGES[i].code).to_string()
+    })
+    .clone()
+}
+
+/// Windows' display languages for this user, best first (`zh-CN`, `en-US`). Empty if Windows
+/// won't say.
+fn display_languages() -> Vec<String> {
+    use windows::{core::PWSTR, Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME}};
+    let (mut count, mut buf) = (0u32, [0u16; 512]);
+    let mut len = buf.len() as u32;
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, PWSTR(buf.as_mut_ptr()), &mut len) }.is_err() {
+        return Vec::new();
+    }
+    // Names one after another, each ending in a 0.
+    buf.split(|&c| c == 0).take_while(|name| !name.is_empty()).map(String::from_utf16_lossy).collect()
 }
 
 /// The keys the administrator's file set when settings were last loaded in this process.

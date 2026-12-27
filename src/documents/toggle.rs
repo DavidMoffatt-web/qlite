@@ -4,6 +4,8 @@
 //!
 //! Plain text has the [`WrapButton`] in the same place: one segment, lit while lines wrap.
 
+use crate::lang::t;
+
 use super::{Align, Color, Frame, Rect, TextStyle, ViewMode, Viewport};
 
 // Metrics at 96 dpi (the toggle does not zoom with the content).
@@ -69,7 +71,7 @@ impl ViewToggle {
         f.fill(Rect::new(whole.x - b, whole.y - b, whole.w + 2 * b, whole.h + 2 * b), edge);
         let style = TextStyle { align: Align::Center, ..TextStyle::sized(ui.px(FONT)) };
         let pad = (self.fill.h - ui.px(FONT)) / 2 - b;
-        for (rect, which, label) in [(self.fill, ViewMode::Fill, "Fill"), (self.fit, ViewMode::Fit, "Fit")] {
+        for (rect, which, label) in [(self.fill, ViewMode::Fill, t("Fill")), (self.fit, ViewMode::Fit, t("Fit"))] {
             let on = which == mode;
             f.fill(rect, if on { on_bg } else { off_bg });
             let text = Rect::new(rect.x, rect.y + pad.max(0), rect.w, rect.h - pad.max(0));
@@ -121,6 +123,6 @@ impl WrapButton {
         f.fill(r, if on { on_bg } else { off_bg });
         let style = TextStyle { align: Align::Center, ..TextStyle::sized(ui.px(FONT)) };
         let pad = ((r.h - ui.px(FONT)) / 2 - b).max(0);
-        f.text(Rect::new(r.x, r.y + pad, r.w, r.h - pad), "Wrap", style.colored(if on { on_text } else { off_text }));
+        f.text(Rect::new(r.x, r.y + pad, r.w, r.h - pad), t("Wrap"), style.colored(if on { on_text } else { off_text }));
     }
 }

@@ -17,6 +17,8 @@ use crate::file_managers::{focus_on, spec, FileManager, FocusOn};
 use crate::handover::{same_file, How};
 use crate::preview_request::{Asker, PreviewRequest};
 use crate::settings::{Change, HookKeys, Loaded, Settings};
+use crate::lang::t;
+use crate::{phrase, tf};
 
 pub mod grant;
 pub mod intake;
@@ -342,15 +344,16 @@ pub const ISSUES_URL: &str = "https://github.com/davidmoffatt-web/qlite/issues";
 
 /// The notice when an experimental file manager support is on (see `[apps]` in the settings).
 pub fn experimental_notice(apps: &[&str]) -> String {
-    format!(
-        "{} support is experimental and hasn't been tested with the real app yet. Debug mode is on, \
+    tf!(
+        "{apps} support is experimental and hasn't been tested with the real app yet. Debug mode is on, \
          logging to %LOCALAPPDATA%\\qlite\\qlite-debug.log. If something goes wrong, please open an \
-         issue at {ISSUES_URL}.",
-        match apps {
+         issue at {address}.",
+        apps = match apps {
             [one] => one.to_string(),
-            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            [rest @ .., last] => tf!("{first} and {last}", first = rest.join(", "), last),
             [] => String::new(),
-        }
+        },
+        address = ISSUES_URL
     )
 }
 
@@ -359,16 +362,16 @@ pub fn elevated_notice(m: FileManager) -> String {
     let name = spec(m).name;
     let how = match m {
         FileManager::Everything => {
-            "Run Everything normally, not as administrator. To index your drives, install the Everything \
-             Service (Tools > Options > General)."
+            t("Run Everything normally, not as administrator. To index your drives, install the Everything \
+               Service (Tools > Options > General).")
         }
-        _ => "Run it normally, not as administrator.",
+        _ => t("Run it normally, not as administrator."),
     };
-    format!("{name} is running as administrator, so qlite can't preview from it. {how}")
+    tf!("{name} is running as administrator, so qlite can't preview from it. {how}", name, how)
 }
 
 /// The notice for a refused pin.
-pub const PIN_LIMIT_NOTICE: &str = "3 previews are already pinned. Close or unpin one to pin another.";
+pub const PIN_LIMIT_NOTICE: &str = phrase!("3 previews are already pinned. Close or unpin one to pin another.");
 
 /// The tray menu's items.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -580,9 +583,9 @@ impl Helper {
                 self.settings = loaded.settings;
                 self.locked = loaded.locked;
                 if !loaded.problems.is_empty() {
-                    let text = format!(
-                        "Some qlite settings couldn't be read and use their defaults:\n{}",
-                        loaded.problems.join("\n")
+                    let text = tf!(
+                        "Some qlite settings couldn't be read and use their defaults:\n{problems}",
+                        problems = loaded.problems.join("\n")
                     );
                     actions.extend(self.notice_once(text));
                 }
@@ -602,7 +605,7 @@ impl Helper {
                 actions
             }
             Event::QuickLookRunning => self.notice_once(
-                "QuickLook is running too, so both will react to Space. Quit one of them.".to_string(),
+                t("QuickLook is running too, so both will react to Space. Quit one of them.").to_string(),
             ),
             Event::PreviewPinned => {
                 // The window keeps going as a pinned one: nothing to close, nothing to follow.
@@ -622,7 +625,7 @@ impl Helper {
             Event::ElevatedApp(m) => self.notice_once(elevated_notice(m)),
             Event::PipeHeldElsewhere => self.notice_once(PIPE_ELSEWHERE_NOTICE.to_string()),
             Event::CopyOut(_) => Vec::new(),
-            Event::PinRefused => vec![Action::Notice(PIN_LIMIT_NOTICE.to_string())],
+            Event::PinRefused => vec![Action::Notice(t(PIN_LIMIT_NOTICE).to_string())],
             Event::SaveSetting(change) => self.make(&change, Action::SaveSetting(change.clone())),
             Event::Asked(by, request) => self.asked(by, request),
             Event::PinnedChecked(check) => {

@@ -21,7 +21,7 @@ A new file lists every setting with a comment saying what it does. The main sect
 |---|---|
 | `[types]` | One switch per kind of file. `false` leaves that type alone: Space on it does nothing. |
 | `[sheet]` | The most rows (`max_rows`, 5000) and columns (`max_cols`, 60) a spreadsheet or CSV shows. |
-| `[view]` | `theme`, whether each kind of preview starts in fill or fit, page `thumbnails`, and whether long lines in text `wrap`. |
+| `[view]` | `theme`, `language`, whether each kind of preview starts in fill or fit, page `thumbnails`, and whether long lines in text `wrap`. |
 | `[media]` | `autoplay`: whether audio and video start playing as soon as the preview opens. `volume`: how loud they play, 0 to 100; the volume slider in a preview sets it, so the next file plays as loud. |
 | `[program]` | `hash`: work out a program's or installer's SHA-256 on its card and compare it with a `SHA256SUMS` or `<name>.sha256` file next to it (off by default; it reads the whole file). `virustotal`: a link that opens VirusTotal's page for that hash in the browser (off by default). |
 | `[keys]` | `preview`: the key that opens and closes a preview. `hold_to_preview`: show the preview only while that key is held (off by default). |
@@ -54,6 +54,14 @@ open qlite through QuickLook's pipe (RustyFiles, Arke) keep opening and closing 
 
 If QuickLook is running too, both open a preview on Space, and qlite tells you once. Giving qlite
 another key lets you keep both.
+
+## Language
+
+Settings > **General** > **Language**, or `language` under `[view]`: `"system"` (the default) uses
+Windows' display language where qlite has it and English otherwise, `"en"` is always English, and a
+code such as `"zh-CN"` is that language. It changes at once, open previews included. Languages marked
+as a draft are only used when you pick them. To correct one or add your own, see
+[Translating qlite](translating.md).
 
 ## Theme
 

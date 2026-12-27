@@ -2,6 +2,8 @@
 //! (`win::update::this_copy`), for the settings window's About tab, a plain start as
 //! administrator and the administrator's own update.
 
+use crate::phrase;
+
 /// What this process may do to its copy's folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rights {
@@ -39,11 +41,11 @@ pub enum Updater {
 }
 
 /// Said on a Store copy, whatever else is set.
-pub const STORE: &str = "Updates come from the Microsoft Store.";
+pub const STORE: &str = phrase!("Updates come from the Microsoft Store.");
 /// Said where the administrator turned update checks off.
-pub const MANAGED: &str = "Updates are managed by your administrator.";
+pub const MANAGED: &str = phrase!("Updates are managed by your administrator.");
 /// Said in Update now's place to a user who can't update a shared copy.
-pub const ASK: &str = "Your administrator updates this copy of qlite.";
+pub const ASK: &str = phrase!("Your administrator updates this copy of qlite.");
 
 /// What the About tab offers on a copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

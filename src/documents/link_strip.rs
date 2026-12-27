@@ -12,6 +12,7 @@ use std::{
     sync::Arc,
 };
 
+use crate::{lang::t, phrase, tf};
 use super::{
     file_access::Allow,
     linked::{self, Check, Trusted},
@@ -148,8 +149,8 @@ impl LinkStrip {
     fn names(&self) -> String {
         match self.servers.as_slice() {
             [one] => short(one),
-            [a, b] => format!("{} and {}", short(a), short(b)),
-            [first, rest @ ..] => format!("{} and {} more", short(first), rest.len()),
+            [a, b] => tf!("{first} and {last}", first = short(a), last = short(b)),
+            [first, rest @ ..] => tf!("{first} and {n} more", first = short(first), n = rest.len()),
             [] => String::new(),
         }
     }
@@ -158,31 +159,31 @@ impl LinkStrip {
         let names = self.names();
         match self.state {
             State::Asking => (
-                format!("Load only if you trust {names} and whoever sent you this file."),
-                "Windows will sign in to that computer as you, handing it your Windows sign-in.".to_string(),
+                tf!("Load only if you trust {names} and whoever sent you this file.", names),
+                t("Windows will sign in to that computer as you, handing it your Windows sign-in.").to_string(),
             ),
             State::Waiting(_) => (
-                format!("Answer qlite's question to load the pictures on {names}"),
-                "It asks in a window of its own.".to_string(),
+                tf!("Answer qlite's question to load the pictures on {names}", names),
+                t("It asks in a window of its own.").to_string(),
             ),
-            _ if self.failed.is_some() => (format!("Pictures on {names} couldn't be loaded"), self.failed.clone().unwrap_or_default()),
+            _ if self.failed.is_some() => (tf!("Pictures on {names} couldn't be loaded", names), self.failed.clone().unwrap_or_default()),
             _ if self.from_internet => (
-                format!("Pictures on {names} weren't loaded"),
-                "This file came from the Internet. Opening them would send your Windows sign-in to that computer.".to_string(),
+                tf!("Pictures on {names} weren't loaded", names),
+                t("This file came from the Internet. Opening them would send your Windows sign-in to that computer.").to_string(),
             ),
             _ => (
-                format!("Pictures on {names} weren't loaded"),
-                "Opening them sends your Windows sign-in to that computer.".to_string(),
+                tf!("Pictures on {names} weren't loaded", names),
+                t("Opening them sends your Windows sign-in to that computer.").to_string(),
             ),
         }
     }
 
     fn button_set(&self) -> &'static [(Button, &'static str)] {
         match self.state {
-            State::Asking => &[(Button::LoadAnyway, "Load anyway"), (Button::Cancel, "Cancel")],
+            State::Asking => &[(Button::LoadAnyway, phrase!("Load anyway")), (Button::Cancel, phrase!("Cancel"))],
             State::Waiting(_) => &[(Button::Hide, "Hide")],
             _ if self.from_internet || self.failed.is_some() => &[(Button::Hide, "Hide")],
-            _ => &[(Button::Load, "Load pictures"), (Button::Hide, "Hide")],
+            _ => &[(Button::Load, phrase!("Load pictures")), (Button::Hide, phrase!("Hide"))],
         }
     }
 
@@ -210,6 +211,7 @@ impl LinkStrip {
         let by = top + (h - bh) / 2;
         let mut right = vp.width - pad;
         for &(button, label) in self.button_set().iter().rev() {
+            let label = t(label);
             let bw = m.text_width(label, &style) + 2 * ui.px(BUTTON_PAD);
             let r = Rect::new(right - bw, by, bw, bh);
             let primary = matches!(button, Button::Load | Button::LoadAnyway);

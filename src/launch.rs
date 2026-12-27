@@ -268,6 +268,9 @@ pub struct Launch {
     pub started: Option<usize>,
     /// Why this Viewer runs outside the AppContainer ([`outside_text`]), for its shield's hint.
     pub outside: Option<String>,
+    /// The language this copy uses for `[view] language = "system"` ([`crate::lang::for_windows`]),
+    /// so a Viewer needn't ask Windows, which one in the container may not be able to.
+    pub language: Option<String>,
 }
 
 /// One of the handles a [`Launch`] carries.
@@ -312,6 +315,9 @@ impl Launch {
         if let Some(o) = &self.outside {
             field('o', o);
         }
+        if let Some(l) = &self.language {
+            field('g', l);
+        }
         (out.encode_utf16().count() <= MAX_LEN && !out.contains('\0')).then(|| out.into())
     }
 
@@ -339,6 +345,7 @@ impl Launch {
                 'c' => launch.host_closed = handle(),
                 'e' => launch.file_error = text.parse().ok(),
                 'o' => launch.outside = Some(text.to_owned()),
+                'g' => launch.language = Some(text.to_owned()),
                 _ => {}
             }
         }
@@ -485,6 +492,7 @@ mod tests {
             host_ready: Some(0x40),
             host_closed: None,
             outside: Some("the AppContainer is turned off: 12:3;".into()),
+            language: Some("zh-CN".into()),
         };
         assert_eq!(Launch::decode(&l.encode().unwrap()), l);
         assert_eq!(Launch::decode(&Launch::default().encode().unwrap()), Launch::default());

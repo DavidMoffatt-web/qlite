@@ -25,6 +25,8 @@ use qlite::file_managers::{self, spec, FileManager};
 use qlite::handover::RELOAD_SETTINGS;
 use qlite::helper::{startup_command, Modifiers, ISSUES_URL};
 use qlite::hotkey::Hotkey;
+use qlite::lang::{self, t};
+use qlite::{phrase, tf};
 use qlite::settings::{AdminFile, Settings, PAGE_WHEELS, SWITCHES};
 use qlite::update::offer::{self, Offer, Updater};
 use qlite::update::{self as upd, Channel, Version};
@@ -61,7 +63,7 @@ const PAGE_CLASS: PCWSTR = w!("qlite_settings_page");
 
 /// The window's client size, in 96-DPI pixels.
 const CLIENT_W: i32 = 500;
-const CLIENT_H: i32 = 584;
+const CLIENT_H: i32 = 630;
 
 // Control ids.
 const ID_TAB: i32 = 100;
@@ -91,6 +93,7 @@ const ID_SANDBOX: i32 = 252;
 const ID_CONTAINERONLY: i32 = 253;
 const ID_SHIELD: i32 = 259;
 const ID_THUMBS: i32 = 261;
+const ID_LANGUAGE: i32 = 264;
 const ID_WRAP: i32 = 265;
 const ID_HASH: i32 = 256;
 const ID_VIRUSTOTAL: i32 = 257;
@@ -126,12 +129,13 @@ const ID_OK: i32 = 1; // IDOK: Enter
 const ID_CANCEL: i32 = 2; // IDCANCEL: Esc
 const ID_APPLY: i32 = 262;
 
-const TABS: [&str; 5] = ["General", "File types", "File managers", "Advanced", "About"];
+const TABS: [&str; 5] = [phrase!("General"), phrase!("File types"), phrase!("File managers"), phrase!("Advanced"), phrase!("About")];
 const ADMIN_TABS: [&str; 5] = ["General", "File types", "File managers", "Advanced", "Updates"];
 
 /// A checkbox's third state (`BST_INDETERMINATE`): in the administrator's window, users choose.
 const FREE: usize = 2;
 const USERS_CHOOSE: &str = "Users choose";
+const FOLLOW_WINDOWS: &str = phrase!("Follow Windows");
 
 // Messages from the update threads (`super::update`), each carrying a boxed value.
 /// A `Result<Version, String>`: the newest published version.
@@ -140,24 +144,26 @@ const WM_CHECKED: u32 = WM_APP + 1;
 const WM_UPDATE_STATUS: u32 = WM_APP + 2;
 /// An `update::Outcome`.
 const WM_UPDATED: u32 = WM_APP + 3;
+/// Apply changed the language: show the window in it (see [`relabel`]).
+const WM_RELABEL: u32 = WM_APP + 4;
 
 /// What each `[types]` name is called here, in the order shown (two columns, across).
 /// The update channels, in the order the About tab's list shows them.
 const CHANNEL_LABELS: [(Channel, &str); 3] =
-    [(Channel::Stable, "Stable releases"), (Channel::Beta, "Beta builds too"), (Channel::Test, "Test builds too (newest, least tried)")];
+    [(Channel::Stable, phrase!("Stable releases")), (Channel::Beta, phrase!("Beta builds too")), (Channel::Test, phrase!("Test builds too (newest, least tried)"))];
 
-const VIEW_LABELS: [(&str, &str); 4] = [("pdf", "PDFs"), ("pptx", "PowerPoint"), ("tiff", "TIFF scans, faxes"), ("image", "Pictures")];
+const VIEW_LABELS: [(&str, &str); 4] = [("pdf", phrase!("PDFs")), ("pptx", "PowerPoint"), ("tiff", phrase!("TIFF scans, faxes")), ("image", phrase!("Pictures"))];
 
 /// The opt-in file managers, in the order their checkboxes (from [`ID_APP`]) are listed.
 fn opt_in_apps() -> impl Iterator<Item = FileManager> {
     file_managers::ALL.iter().copied().filter(|m| spec(*m).setting.is_some())
 }
 
-const ADMIN_NOTE: &str = "Some settings are set by your administrator.";
-const ALL_ADMIN_NOTE: &str = "These settings are set by your administrator.";
+const ADMIN_NOTE: &str = phrase!("Some settings are set by your administrator.");
+const ALL_ADMIN_NOTE: &str = phrase!("These settings are set by your administrator.");
 
-const KEY_HINT: &str = "Click the box, then press a key such as Ctrl+Space or F3.";
-const KEY_LISTENING: &str = "Press the key or combination you want (Tab leaves the box).";
+const KEY_HINT: &str = phrase!("Click the box, then press a key such as Ctrl+Space or F3.");
+const KEY_LISTENING: &str = phrase!("Press the key or combination you want (Tab leaves the box).");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ink {
@@ -298,7 +304,7 @@ pub fn run(updated_from: Option<&str>) {
         // Asked once, as the window opens.
         let offer = update::this_copy(checks_off).offer();
 
-        let Some((main, dpi)) = open_main(hinst, CLASS, w!("qlite settings"), saved.theme) else { return };
+        let Some((main, dpi)) = open_main(hinst, CLASS, PCWSTR(wide(t("qlite settings")).as_ptr()), saved.theme) else { return };
 
         let state = State {
             admin: None,
@@ -489,13 +495,19 @@ unsafe fn button(p: HWND, id: i32, text: &str, rect: (i32, i32, i32, i32)) -> HW
     add(p, BTN, text, BS_PUSHBUTTON as u32 | WS_TABSTOP.0, WINDOW_EX_STYLE(0), id, rect, Ink::Normal)
 }
 
+/// Adds a line to a drop-down list.
+unsafe fn add_item(combo: HWND, text: &str) {
+    let text = wide(text);
+    SendMessageW(combo, CB_ADDSTRING, WPARAM(0), LPARAM(text.as_ptr() as isize));
+}
+
 /// Every control, on its page. Sizes are 96-DPI pixels; pages are about 470 x 470.
 unsafe fn build(hinst: HINSTANCE) {
     let main = with(|s| s.main).unwrap_or_default();
     let tab = add(main, w!("SysTabControl32"), "", WS_TABSTOP.0 | WS_CLIPSIBLINGS.0, WINDOW_EX_STYLE(0), ID_TAB, (10, 10, CLIENT_W - 20, CLIENT_H - 64), Ink::Normal);
     let admin = is_admin();
     for (i, name) in (if admin { ADMIN_TABS } else { TABS }).iter().enumerate() {
-        let mut text = wide(name);
+        let mut text = wide(t(name));
         let item = TCITEMW { mask: TCIF_TEXT, pszText: windows::core::PWSTR(text.as_mut_ptr()), ..Default::default() };
         SendMessageW(tab, TCM_INSERTITEMW, WPARAM(i), LPARAM(&item as *const _ as isize));
     }
@@ -513,127 +525,135 @@ unsafe fn build(hinst: HINSTANCE) {
     let [general, types, apps, advanced, about] = pages;
 
     // General.
-    group(general, "Preview key", (8, 6, 452, 116));
-    label(general, "Opens and closes:", (22, 34, 110, 20));
+    group(general, t("Preview key"), (8, 6, 452, 116));
+    label(general, t("Opens and closes:"), (22, 34, 110, 20));
     let keybox = add(general, EDIT, "", (ES_CENTER | ES_AUTOHSCROLL) as u32 | WS_TABSTOP.0, WS_EX_CLIENTEDGE, ID_KEYBOX, (136, 30, 180, 24), Ink::Normal);
     let old = SetWindowLongPtrW(keybox, GWLP_WNDPROC, keybox_proc as *const () as isize);
     KEYBOX_PROC.with(|p| *p.borrow_mut() = Some(std::mem::transmute::<isize, WNDPROC>(old)));
-    button(general, ID_KEYRESET, "Use Space", (326, 29, 100, 26));
+    button(general, ID_KEYRESET, t("Use Space"), (326, 29, 100, 26));
     if admin {
         button(general, ID_KEYFREE, USERS_CHOOSE, (326, 62, 100, 26));
-        note(general, ID_KEYNOTE, KEY_HINT, (136, 62, 182, 30));
+        note(general, ID_KEYNOTE, t(KEY_HINT), (136, 62, 182, 30));
     } else {
-        note(general, ID_KEYNOTE, KEY_HINT, (136, 62, 316, 30));
+        note(general, ID_KEYNOTE, t(KEY_HINT), (136, 62, 316, 30));
     }
-    check(general, ID_HOLD, "Hold the key to preview, let go to close", (22, 94, 430, 22));
-    group(general, "Colours", (8, 130, 452, 56));
-    let themes: &[&str] = if admin { &["Follow Windows", "Light", "Dark", USERS_CHOOSE] } else { &["Follow Windows", "Light", "Dark"] };
+    check(general, ID_HOLD, t("Hold the key to preview, let go to close"), (22, 94, 430, 22));
+    group(general, t("Colours"), (8, 130, 452, 56));
+    let themes: &[&str] = if admin { &[FOLLOW_WINDOWS, "Light", "Dark", USERS_CHOOSE] } else { &[FOLLOW_WINDOWS, phrase!("Light"), phrase!("Dark")] };
     let step = if admin { 108 } else { 140 };
     for (i, name) in themes.iter().enumerate() {
         let first = if i == 0 { WS_GROUP.0 } else { 0 };
-        add(general, BTN, name, BS_AUTORADIOBUTTON as u32 | WS_TABSTOP.0 | first, WINDOW_EX_STYLE(0), ID_THEME + i as i32, (22 + i as i32 * step, 154, step - 6, 22), Ink::Normal);
+        add(general, BTN, t(name), BS_AUTORADIOBUTTON as u32 | WS_TABSTOP.0 | first, WINDOW_EX_STYLE(0), ID_THEME + i as i32, (22 + i as i32 * step, 154, step - 6, 22), Ink::Normal);
     }
-    group(general, "How previews open", (8, 194, 452, 222));
+    group(general, t("How previews open"), (8, 194, 452, 222));
     for (i, (key, name)) in VIEW_LABELS.iter().enumerate() {
         let y = 220 + i as i32 * 32;
-        label(general, name, (22, y + 3, 124, 20));
+        label(general, t(name), (22, y + 3, 124, 20));
         let combo = add(general, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0 | if i == 0 { WS_GROUP.0 } else { 0 }, WINDOW_EX_STYLE(0), ID_VIEW + i as i32, (150, y, 172, 200), Ink::Normal);
-        for text in ["Fill (window width)", "Fit (whole page in view)", USERS_CHOOSE].iter().take(if admin { 3 } else { 2 }) {
-            let t = wide(text);
-            SendMessageW(combo, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
+        let modes = [phrase!("Fill (window width)"), phrase!("Fit (whole page in view)"), USERS_CHOOSE];
+        for text in modes.into_iter().take(if admin { 3 } else { 2 }) {
+            add_item(combo, t(text));
         }
         // Documents with pages: a wheel notch can go to the next page instead.
         if let Some(w) = PAGE_WHEELS.iter().position(|k| k == key) {
-            check(general, ID_WHEEL + w as i32, "Wheel turns pages", (332, y + 2, 124, 22));
+            check(general, ID_WHEEL + w as i32, t("Wheel turns pages"), (332, y + 2, 124, 22));
         }
     }
-    note(general, -1, "F, or the Fill / Fit button in a Preview, also changes Fill / Fit.", (22, 346, 420, 20));
-    check(general, ID_THUMBS, "Page thumbnails beside PDFs and slides (T hides or shows them)", (22, 366, 430, 22));
-    check(general, ID_WRAP, "Wrap long lines in text and code (W switches it)", (22, 388, 430, 22));
+    note(general, -1, t("F, or the Fill / Fit button in a Preview, also changes Fill / Fit."), (22, 346, 420, 20));
+    check(general, ID_THUMBS, t("Page thumbnails beside PDFs and slides (T hides or shows them)"), (22, 366, 430, 22));
+    check(general, ID_WRAP, t("Wrap long lines in text and code (W switches it)"), (22, 388, 430, 22));
     if admin {
         // Starting for everyone is the administrator's window's own box.
     } else if super::package::packaged() {
         // A Store install starts through its startup task, switched in Windows' Settings.
-        button(general, ID_STARTUP, "Start with Windows...", (10, 422, 180, 28));
+        button(general, ID_STARTUP, t("Start with Windows..."), (10, 420, 180, 28));
     } else {
-        check(general, ID_STARTUP, "Start qlite with Windows", (10, 426, 300, 22));
+        check(general, ID_STARTUP, t("Start qlite with Windows"), (10, 423, 300, 22));
+    }
+
+    label(general, t("Language:"), (10, 455, 134, 20));
+    let languages = add(general, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_LANGUAGE, (150, 451, 280, 240), Ink::Normal);
+    for choice in lang::Choice::all() {
+        add_item(languages, &language_label(choice));
+    }
+    if admin {
+        add_item(languages, USERS_CHOOSE);
     }
 
     // File types. Rows of 22 px keep the buttons and the autoplay box on the page with 16 rows.
     const ROW: i32 = 22;
-    label(types, "Untick a type to leave it alone: Space on that kind of file then does nothing.", (10, 8, 450, 20));
+    label(types, t("Untick a type to leave it alone: Space on that kind of file then does nothing."), (10, 8, 450, 20));
     debug_assert!(ID_TYPE + SWITCHES.len() as i32 <= ID_TYPE_END, "room for every type's checkbox id");
-    for (i, t) in SWITCHES.iter().enumerate() {
+    for (i, kind) in SWITCHES.iter().enumerate() {
         let (col, row) = (i as i32 % 2, i as i32 / 2);
-        check(types, ID_TYPE + i as i32, t.label, (14 + col * 226, 36 + row * ROW, 220, 20));
+        check(types, ID_TYPE + i as i32, t(kind.label), (14 + col * 226, 36 + row * ROW, 220, 20));
     }
     let below = 36 + (SWITCHES.len() as i32 + 1) / 2 * ROW + 8;
-    button(types, ID_ALL, "Tick all", (14, below, 96, 28));
-    button(types, ID_NONE, "Untick all", (118, below, 96, 28));
+    button(types, ID_ALL, t("Tick all"), (14, below, 96, 28));
+    button(types, ID_NONE, t("Untick all"), (118, below, 96, 28));
     if admin {
         button(types, ID_FREEALL, "Users choose all", (222, below, 130, 28));
     }
-    check(types, ID_AUTOPLAY, "Start audio and video playing as soon as they open", (14, below + 38, 440, 22));
+    check(types, ID_AUTOPLAY, t("Start audio and video playing as soon as they open"), (14, below + 38, 440, 22));
 
     // File managers.
-    let warning = format!(
+    let warning = tf!(
         "Experimental: not yet tested with these apps. Turning one on also turns on debug logging. \
-         If something goes wrong, please open an issue at {}.",
-        ISSUES_URL.trim_start_matches("https://")
+         If something goes wrong, please open an issue at {address}.",
+        address = ISSUES_URL.trim_start_matches("https://")
     );
     label(apps, &warning, (10, 8, 450, 48));
     let count = opt_in_apps().count() as i32;
     debug_assert!(ID_APP + count <= ID_SPACE, "room for every app's checkbox id");
     let group_h = 28 + count * 56;
-    group(apps, "Space in other file managers", (8, 64, 452, group_h));
+    group(apps, t("Space in other file managers"), (8, 64, 452, group_h));
     for (i, m) in opt_in_apps().enumerate() {
         let y = 90 + i as i32 * 56;
-        check(apps, ID_APP + i as i32, spec(m).label, (22, y, 420, 22));
-        note(apps, -1, spec(m).note, (40, y + 24, 410, 30));
+        check(apps, ID_APP + i as i32, t(spec(m).label), (22, y, 420, 22));
+        note(apps, -1, t(spec(m).note), (40, y + 24, 410, 30));
     }
     let keepers: Vec<&str> = opt_in_apps().filter(|m| spec(*m).keeps_space).map(|m| spec(m).name).collect();
     let space_y = 64 + group_h + 12;
-    check(apps, ID_SPACE, &format!("Let Space reach {} too", keepers.join(" or ")), (10, space_y, 440, 22));
-    note(apps, -1, "Off keeps their own side panel or preview from opening next to qlite's.", (28, space_y + 24, 420, 30));
+    check(apps, ID_SPACE, &tf!("Let Space reach {apps} too", apps = keepers.join(t(" or "))), (10, space_y, 440, 22));
+    note(apps, -1, t("Off keeps their own side panel or preview from opening next to qlite's."), (28, space_y + 24, 420, 30));
 
     // Advanced.
-    group(advanced, "Spreadsheets and CSV", (8, 6, 452, 64));
-    label(advanced, "Show at most", (22, 36, 84, 20));
+    group(advanced, t("Spreadsheets and CSV"), (8, 6, 452, 64));
+    label(advanced, t("Show at most"), (22, 36, 84, 20));
     add(advanced, EDIT, "", (ES_NUMBER | ES_RIGHT) as u32 | WS_TABSTOP.0, WS_EX_CLIENTEDGE, ID_ROWS, (108, 32, 80, 24), Ink::Normal);
-    label(advanced, "rows and", (196, 36, 60, 20));
+    label(advanced, t("rows and"), (196, 36, 60, 20));
     add(advanced, EDIT, "", (ES_NUMBER | ES_RIGHT) as u32 | WS_TABSTOP.0, WS_EX_CLIENTEDGE, ID_COLS, (258, 32, 60, 24), Ink::Normal);
-    label(advanced, "columns", (326, 36, 80, 20));
+    label(advanced, t("columns"), (326, 36, 80, 20));
     if admin {
         note(advanced, -1, "Empty: users choose.", (22, 56, 300, 14));
     }
-    group(advanced, "Safety", (8, 80, 452, 142));
-    check(advanced, ID_SANDBOX, "Lock each Preview down before it opens a file (recommended)", (22, 104, 430, 22));
+    group(advanced, t("Safety"), (8, 80, 452, 142));
+    check(advanced, ID_SANDBOX, t("Lock each Preview down before it opens a file (recommended)"), (22, 104, 430, 22));
     note(advanced, ID_SANDBOXNOTE, "", (40, 128, 410, 44));
-    check(advanced, ID_CONTAINERONLY, "Only open files in the AppContainer sandbox (refuse if it can't start)", (22, 172, 430, 22));
-    check(advanced, ID_SHIELD, "Show a shield in each Preview's title bar: protected or not", (22, 196, 430, 22));
-    group(advanced, "Troubleshooting", (8, 232, 452, 128));
-    check(advanced, ID_DEBUG, "Debug logging", (22, 258, 200, 22));
+    check(advanced, ID_CONTAINERONLY, t("Only open files in the AppContainer sandbox (refuse if it can't start)"), (22, 172, 430, 22));
+    check(advanced, ID_SHIELD, t("Show a shield in each Preview's title bar: protected or not"), (22, 196, 430, 22));
+    group(advanced, t("Troubleshooting"), (8, 232, 452, 128));
+    check(advanced, ID_DEBUG, t("Debug logging"), (22, 258, 200, 22));
     note(advanced, ID_DEBUGNOTE, "", (40, 284, 270, 30));
     // Each user's own: their log and where their Preview opens.
     if !admin {
-        button(advanced, ID_OPENLOG, "Open debug log", (318, 256, 128, 28));
+        button(advanced, ID_OPENLOG, t("Open debug log"), (318, 256, 128, 28));
         add(advanced, STATIC, "", 0, WINDOW_EX_STYLE(0), ID_WINDOWPOS, (22, 324, 290, 20), Ink::Normal); // filled by refresh()
-        button(advanced, ID_FORGET, "Forget", (318, 320, 128, 28));
+        button(advanced, ID_FORGET, t("Forget"), (318, 320, 128, 28));
     }
-    group(advanced, "Programs and installers", (8, 368, 452, 112));
-    check(advanced, ID_HASH, "Work out each program's SHA-256 (uses some CPU)", (22, 392, 430, 22));
-    check(advanced, ID_VIRUSTOTAL, "Add a link to look the hash up on VirusTotal", (40, 416, 410, 22));
-    note(advanced, -1, "The link opens VirusTotal's page in your browser. qlite sends nothing itself.", (58, 440, 392, 34));
+    group(advanced, t("Programs and installers"), (8, 368, 452, 112));
+    check(advanced, ID_HASH, t("Work out each program's SHA-256 (uses some CPU)"), (22, 392, 430, 22));
+    check(advanced, ID_VIRUSTOTAL, t("Add a link to look the hash up on VirusTotal"), (40, 416, 410, 22));
+    note(advanced, -1, t("The link opens VirusTotal's page in your browser. qlite sends nothing itself."), (58, 440, 392, 34));
 
     if admin {
         // Updates: only the two settings. Updating is the administrator's window's job.
-        group(about, "Updates", (8, 6, 452, 100));
-        check(about, ID_UPDCHECK, "Check for updates when Settings opens", (22, 30, 420, 22));
-        label(about, "Get:", (22, 65, 40, 20));
+        group(about, t("Updates"), (8, 6, 452, 100));
+        check(about, ID_UPDCHECK, t("Check for updates when Settings opens"), (22, 30, 420, 22));
+        label(about, t("Get:"), (22, 65, 40, 20));
         let channel = add(about, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_CHANNEL, (66, 61, 280, 200), Ink::Normal);
         for name in CHANNEL_LABELS.iter().map(|(_, n)| *n).chain(Some(USERS_CHOOSE)) {
-            let t = wide(name);
-            SendMessageW(channel, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
+            add_item(channel, name);
         }
         note(about, -1, "With update checks off for everyone, qlite makes no network requests at all; you update it from the administrator's window.", (22, 116, 430, 40));
         note(
@@ -644,46 +664,43 @@ unsafe fn build(hinst: HINSTANCE) {
         );
     } else {
         // About.
-        group(about, "Updates", (8, 6, 452, 240));
-        label(about, &format!("Installed version: {}", upd::CURRENT), (22, 34, 420, 20));
+        group(about, t("Updates"), (8, 6, 452, 240));
+        label(about, &tf!("Installed version: {version}", version = upd::CURRENT), (22, 34, 420, 20));
         note(about, ID_UPDSTATUS, "", (22, 58, 424, 54));
-        button(about, ID_CHECKNOW, "Check now", (22, 118, 110, 28));
-        button(about, ID_UPDATENOW, "Update now", (142, 118, 120, 28));
-        note(about, ID_UPDNOTE, "Open previews will close.", (22, 152, 424, 20));
-        check(about, ID_UPDCHECK, "Check for updates when Settings opens", (22, 180, 420, 22));
-        add(about, STATIC, "Get:", 0, WINDOW_EX_STYLE(0), ID_CHANNELLABEL, (22, 211, 40, 20), Ink::Normal);
+        button(about, ID_CHECKNOW, t("Check now"), (22, 118, 110, 28));
+        button(about, ID_UPDATENOW, t("Update now"), (142, 118, 120, 28));
+        note(about, ID_UPDNOTE, t("Open previews will close."), (22, 152, 424, 20));
+        check(about, ID_UPDCHECK, t("Check for updates when Settings opens"), (22, 180, 420, 22));
+        add(about, STATIC, t("Get:"), 0, WINDOW_EX_STYLE(0), ID_CHANNELLABEL, (22, 211, 40, 20), Ink::Normal);
         let channel = add(about, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_CHANNEL, (66, 207, 280, 200), Ink::Normal);
         for (_, name) in CHANNEL_LABELS {
-            let t = wide(name);
-            SendMessageW(channel, CB_ADDSTRING, WPARAM(0), LPARAM(t.as_ptr() as isize));
+            add_item(channel, t(name));
         }
-        group(about, "More", (8, 254, 452, 128));
-        button(about, ID_NOTES, "Release notes", (22, 280, 130, 28));
-        button(about, ID_LICENCES, "Licences", (162, 280, 130, 28));
+        group(about, t("More"), (8, 254, 452, 128));
+        button(about, ID_NOTES, t("Release notes"), (22, 280, 130, 28));
+        button(about, ID_LICENCES, t("Licences"), (162, 280, 130, 28));
         // Beta and test builds ask for word on how they do.
         if Version::current().is_some_and(Version::is_pre) {
-            button(about, ID_FEEDBACK, "Send feedback", (302, 280, 144, 28));
+            button(about, ID_FEEDBACK, t("Send feedback"), (302, 280, 144, 28));
         }
         // An administrator on a shared copy: in Update now's place (Check now's too, when checks
         // are off), since a user's own update can't change a shared folder.
         if let Some(offer) = with(|s| s.about.offer).filter(|o| o.updater == Updater::ThisAdministrator) {
             let x = if offer.checks { 142 } else { 22 };
-            let b = button(about, ID_FOREVERYONE, "Administer for everyone...", (x, 118, 190, 28));
+            let b = button(about, ID_FOREVERYONE, t("Administer for everyone..."), (x, 118, 190, 28));
             // The UAC shield on the button (BCM_SETSHIELD): it asks for administrator rights.
             SendMessageW(b, 0x160C, WPARAM(0), LPARAM(1));
-            note(about, ID_EVERYONENOTE, "Updates, settings and test builds for every user here. Settings closes.", (22, 152, 424, 20));
+            note(about, ID_EVERYONENOTE, t("Updates, settings and test builds for every user here. Settings closes."), (22, 152, 424, 20));
         }
         note(
             about,
             ID_NETNOTE,
-            "The only time qlite uses the network is the check above: a plain request to github.com when Settings opens, or when you press Check now. Untick it to switch that off.",
+            t("The only time qlite uses the network is the check above: a plain request to github.com when Settings opens, or when you press Check now. Untick it to switch that off."),
             (22, 316, 424, 58),
         );
 
         for page in 0..4 {
-            // Below General's last box, which reaches further down than the other pages'.
-            let y = if page == 0 { 452 } else { 434 };
-            note([general, types, apps, advanced][page], ID_ADMINNOTE + page as i32, "", (10, y, 440, 20));
+            note([general, types, apps, advanced][page], ID_ADMINNOTE + page as i32, "", (10, 480, 440, 20));
         }
     }
 
@@ -693,12 +710,26 @@ unsafe fn build(hinst: HINSTANCE) {
         // One box for the tab showing: [`show_page`] sets it from that tab's state.
         add(main, BTN, "Lock this tab for users", BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, WINDOW_EX_STYLE(0), ID_LOCK, (14, y + 4, 196, 22), Ink::Normal);
     } else {
-        button(main, ID_OPENFILE, "Open settings file", (10, y, 140, 30));
+        button(main, ID_OPENFILE, t("Open settings file"), (10, y, 140, 30));
     }
-    add(main, BTN, "OK", BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0, WINDOW_EX_STYLE(0), ID_OK, (CLIENT_W - 286, y, 88, 30), Ink::Normal);
-    button(main, ID_CANCEL, "Cancel", (CLIENT_W - 190, y, 88, 30));
-    button(main, ID_APPLY, "Apply", (CLIENT_W - 94, y, 84, 30));
+    add(main, BTN, t("OK"), BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0, WINDOW_EX_STYLE(0), ID_OK, (CLIENT_W - 286, y, 88, 30), Ink::Normal);
+    button(main, ID_CANCEL, t("Cancel"), (CLIENT_W - 190, y, 88, 30));
+    button(main, ID_APPLY, t("Apply"), (CLIENT_W - 94, y, 84, 30));
     let _ = keybox;
+}
+
+fn language_index(choice: lang::Choice) -> usize {
+    lang::Choice::all().position(|c| c == choice).unwrap_or(0)
+}
+
+/// A language as the list shows it: by its own name, so it can be found from any other.
+fn language_label(choice: lang::Choice) -> String {
+    match choice {
+        lang::Choice::System => t(FOLLOW_WINDOWS).to_string(),
+        lang::Choice::English => "English".to_string(),
+        lang::Choice::Of(i) if lang::LANGUAGES[i].draft => tf!("{language} (draft)", language = lang::LANGUAGES[i].name),
+        lang::Choice::Of(i) => lang::LANGUAGES[i].name.to_string(),
+    }
 }
 
 /// The "Preview window position" line: the last label added to the Advanced page.
@@ -794,6 +825,7 @@ fn setting_controls() -> Vec<(i32, usize, &'static str, &'static str)> {
     all.extend(PAGE_WHEELS.iter().enumerate().map(|(i, k)| (ID_WHEEL + i as i32, 0, "wheel_turns_pages", *k)));
     all.extend(SWITCHES.iter().enumerate().map(|(i, t)| (ID_TYPE + i as i32, 1, "types", t.name)));
     all.push((ID_THUMBS, 0, "view", "thumbnails"));
+    all.push((ID_LANGUAGE, 0, "view", "language"));
     all.push((ID_WRAP, 0, "view", "wrap"));
     all.push((ID_AUTOPLAY, 1, "media", "autoplay"));
     all.extend(opt_in_apps().enumerate().filter_map(|(i, m)| spec(m).setting.map(|k| (ID_APP + i as i32, 2, "apps", k))));
@@ -831,7 +863,7 @@ fn apply_locks() {
         let on_page = |p: &usize| *p == page;
         let (mine, every) = (ids.iter().filter(|(_, p)| on_page(p)).count(), all.iter().filter(|(_, p, _, _)| on_page(p)).count());
         if mine > 0 {
-            set_text(item(ID_ADMINNOTE + page as i32), if mine == every { ALL_ADMIN_NOTE } else { ADMIN_NOTE });
+            set_text(item(ID_ADMINNOTE + page as i32), t(if mine == every { ALL_ADMIN_NOTE } else { ADMIN_NOTE }));
         }
     }
 }
@@ -861,9 +893,10 @@ fn fill() {
     for (i, key) in PAGE_WHEELS.iter().enumerate() {
         set_check(ID_WHEEL + i as i32, saved.wheel_turns_pages(key));
     }
+    select(ID_LANGUAGE, language_index(saved.language));
     set_check(ID_STARTUP, startup || everyone);
     if everyone && !super::package::packaged() {
-        set_text(item(ID_STARTUP), "Start qlite with Windows (on for everyone)");
+        set_text(item(ID_STARTUP), t("Start qlite with Windows (on for everyone)"));
     }
     for (i, t) in SWITCHES.iter().enumerate() {
         set_check(ID_TYPE + i as i32, saved.types.is_on(t.name));
@@ -913,7 +946,7 @@ fn refresh() {
     enable(ID_DEBUG, !any_app);
     set_text(
         item(ID_DEBUGNOTE),
-        if any_app { "On while a file manager under File managers is on." } else { "Logs timings, memory and key presses to qlite-debug.log." },
+        if any_app { t("On while a file manager under File managers is on.") } else { t("Logs timings, memory and key presses to qlite-debug.log.") },
     );
     enable(ID_SPACE, copy_path);
     enable(ID_VIRUSTOTAL, checked(ID_HASH));
@@ -924,11 +957,11 @@ fn refresh() {
     let blocked = super::container::settings_check();
     let container = with(|s| s.saved.container).unwrap_or(true);
     let (text, good) = match (sandbox || only, container || only, blocked) {
-        (_, _, Some(why)) if only => (format!("Files won't open: {why}"), false),
-        (false, _, _) => ("Off: only for remote-desktop add-ins that must load into every program.".to_string(), false),
-        (true, false, _) => ("Previews are locked down but outside the AppContainer: it is turned off in the settings file.".to_string(), false),
-        (true, true, Some(why)) => (format!("Previews are locked down but outside the AppContainer: {why}"), false),
-        (true, true, None) => ("Previews run in the AppContainer sandbox (the green shield): they can read only the file they show.".to_string(), true),
+        (_, _, Some(why)) if only => (tf!("Files won't open: {why}", why), false),
+        (false, _, _) => (t("Off: only for remote-desktop add-ins that must load into every program.").to_string(), false),
+        (true, false, _) => (t("Previews are locked down but outside the AppContainer: it is turned off in the settings file.").to_string(), false),
+        (true, true, Some(why)) => (tf!("Previews are locked down but outside the AppContainer: {why}", why), false),
+        (true, true, None) => (t("Previews run in the AppContainer sandbox (the green shield): they can read only the file they show.").to_string(), true),
     };
     set_text(item(ID_SANDBOXNOTE), &text);
     with(|s| {
@@ -937,7 +970,7 @@ fn refresh() {
         }
     });
     let kept = with(|s| s.window.is_some()).unwrap_or(false);
-    set_text(window_label(), if kept { "Preview window position: remembered" } else { "Preview window position: beside Explorer" });
+    set_text(window_label(), if kept { t("Preview window position: remembered") } else { t("Preview window position: beside Explorer") });
     enable(ID_FORGET, kept);
     unsafe {
         let _ = InvalidateRect(item(ID_SANDBOXNOTE), None, true);
@@ -970,7 +1003,7 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
     let rows = text_of(item(ID_ROWS)).trim().parse::<usize>().ok().filter(|&n| n > 0);
     let cols = text_of(item(ID_COLS)).trim().parse::<usize>().ok().filter(|&n| n > 0);
     let (Some(max_rows), Some(max_cols)) = (rows, cols) else {
-        return Err((3, "Rows and columns need to be whole numbers above 0."));
+        return Err((3, t("Rows and columns need to be whole numbers above 0.")));
     };
     let mut s = with(|st| {
         let mut s = st.saved.clone();
@@ -996,6 +1029,7 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
     for (i, m) in opt_in_apps().enumerate() {
         s.apps.set(m, checked(ID_APP + i as i32));
     }
+    s.language = lang::Choice::all().nth(selection(ID_LANGUAGE)).unwrap_or(s.language);
     s.hold_to_preview = checked(ID_HOLD);
     s.space_to_app = checked(ID_SPACE);
     s.autoplay = checked(ID_AUTOPLAY);
@@ -1033,7 +1067,7 @@ fn apply() -> bool {
         // Never the administrator's values: those aren't the user's to write.
         let edits = qlite::settings::unlocked(qlite::settings::edits(&before, &new), &locked);
         if let Err(e) = super::settings_save::locked(|| qlite::settings::save_edits(path, &edits)) {
-            message(main, &format!("qlite couldn't save {}:\n{e}", path.display()));
+            message(main, &tf!("qlite couldn't save {file}:\n{error}", file = path.display(), error = e));
             return false;
         }
     }
@@ -1047,7 +1081,14 @@ fn apply() -> bool {
     theme::title_bar(main, theme::resolve(new.theme));
     // The controls are the new starting point. The placement is whatever the file says now
     // (a Preview may have saved one meanwhile), so the Forget button follows it.
+    let was = lang::in_use();
     let now = super::load_settings().settings;
+    if lang::in_use() != was {
+        // Posted: the Apply button that brought us here is one of the controls replaced.
+        unsafe {
+            let _ = PostMessageW(main, WM_RELABEL, WPARAM(0), LPARAM(0));
+        }
+    }
     with(|s| {
         s.window = now.window;
         s.saved = Settings { window: now.window, ..new };
@@ -1058,10 +1099,48 @@ fn apply() -> bool {
     true
 }
 
-fn message(owner: HWND, text: &str) {
-    let t = wide(text);
+/// Makes every control again, in the language now in use, on the tab that was showing.
+fn relabel() {
+    let Some((main, tab, pages, placed)) = with(|s| {
+        s.inks.clear();
+        (s.main, s.tab, s.pages, std::mem::take(&mut s.placed))
+    }) else {
+        return;
+    };
     unsafe {
-        MessageBoxW(owner, PCWSTR(t.as_ptr()), w!("qlite settings"), MB_OK | MB_ICONWARNING);
+        let page = SendMessageW(tab, TCM_GETCURSEL, WPARAM(0), LPARAM(0)).0.max(0) as usize;
+        // The key box writes its note as it loses the focus: nothing may still have it.
+        let _ = SetFocus(main);
+        for hwnd in pages.into_iter().chain(placed.iter().filter(|p| GetParent(p.hwnd).is_ok_and(|w| w == main)).map(|p| p.hwnd)) {
+            let _ = DestroyWindow(hwnd);
+        }
+        set_text(main, t("qlite settings"));
+        build(GetModuleHandleW(None).map(Into::into).unwrap_or_default());
+        fill();
+        layout();
+        select_tab(page);
+        let _ = SetFocus(item(ID_OK));
+        let _ = RedrawWindow(main, None, None, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+    }
+    // The update line, from what is known now.
+    match with(|s| (s.about.busy, s.about.latest, s.about.cant_update)) {
+        Some((Busy::Checking, ..)) => {
+            about_status(t("Checking for updates..."), false);
+            about_refresh();
+        }
+        Some((_, Some(latest), cant)) => {
+            let (text, error) = upd::checked_text(&Ok(latest), None, cant);
+            about_status(&text, error);
+            about_refresh();
+        }
+        _ => about_start(false, None),
+    }
+}
+
+fn message(owner: HWND, text: &str) {
+    let text = wide(text);
+    unsafe {
+        MessageBoxW(owner, PCWSTR(text.as_ptr()), PCWSTR(wide(t("qlite settings")).as_ptr()), MB_OK | MB_ICONWARNING);
     }
 }
 
@@ -1176,6 +1255,13 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 about_updated(*Box::from_raw(lparam.0 as *mut update::Outcome), hwnd);
                 LRESULT(0)
             }
+            WM_RELABEL => {
+                // Not while an update runs or after one: its last line would be lost.
+                if with(|s| matches!(s.about.busy, Busy::Idle | Busy::Checking)).unwrap_or(false) {
+                    relabel();
+                }
+                LRESULT(0)
+            }
             WM_DPICHANGED => {
                 with(|s| s.dpi = (wparam.0 & 0xffff) as u32);
                 let r = &*(lparam.0 as *const RECT);
@@ -1255,7 +1341,7 @@ fn command(hwnd: HWND, id: i32, code: u32) {
             if log.is_file() {
                 tray::open_in_notepad(&log);
             } else {
-                message(hwnd, "There's no debug log yet. Tick Debug logging, press Apply, then preview a few files.");
+                message(hwnd, t("There's no debug log yet. Tick Debug logging, press Apply, then preview a few files."));
             }
         }
         ID_KEYFREE => {
@@ -1290,7 +1376,7 @@ fn command(hwnd: HWND, id: i32, code: u32) {
                 }
             });
             set_text(item(ID_KEYBOX), &Hotkey::default().label());
-            key_note(KEY_HINT, false);
+            key_note(t(KEY_HINT), false);
             changed();
         }
         ID_ALL | ID_NONE => {
@@ -1311,7 +1397,7 @@ fn command(hwnd: HWND, id: i32, code: u32) {
             changed();
         }
         ID_ROWS | ID_COLS if code == EN_CHANGE => changed(),
-        _ if (ID_VIEW..ID_VIEW + 4).contains(&id) && code == CBN_SELCHANGE => changed(),
+        _ if ((ID_VIEW..ID_VIEW + 4).contains(&id) || id == ID_LANGUAGE) && code == CBN_SELCHANGE => changed(),
         _ if code == BN_CLICKED && id != ID_TAB && id >= ID_THEME => changed(),
         _ => {}
     }
@@ -1358,9 +1444,9 @@ fn about_refresh() {
     let idle = busy == Busy::Idle;
     let pending = unapplied();
     let note = match () {
-        () if ask => offer::ASK,
-        () if pending => "Apply or cancel your changes first.",
-        () => "Open previews will close.",
+        () if ask => t(offer::ASK),
+        () if pending => t("Apply or cancel your changes first."),
+        () => t("Open previews will close."),
     };
     set_text(item(ID_UPDNOTE), note);
     enable(ID_CHECKNOW, idle);
@@ -1379,11 +1465,11 @@ fn shown_channel() -> Channel {
 fn about_start(check_on_open: bool, updated_from: Option<Version>) {
     let Some(offer) = with(|s| s.about.offer) else { return };
     if let Some(line) = offer.standing() {
-        about_status(line, false);
+        about_status(t(line), false);
         let network = if offer.updater == Updater::Store {
-            "This copy never uses the network. The Microsoft Store updates it."
+            t("This copy never uses the network. The Microsoft Store updates it.")
         } else {
-            "Your administrator has turned update checks off, so qlite doesn't use the network."
+            t("Your administrator has turned update checks off, so qlite doesn't use the network.")
         };
         set_text(item(ID_NETNOTE), network);
         about_refresh();
@@ -1394,7 +1480,7 @@ fn about_start(check_on_open: bool, updated_from: Option<Version>) {
         about_status(&upd::updated_text(from), false);
         about_refresh();
     } else {
-        about_status("Not checked. Press Check now to look for a newer version.", false);
+        about_status(t("Not checked. Press Check now to look for a newer version."), false);
         about_refresh();
     }
 }
@@ -1414,7 +1500,7 @@ fn about_check() {
     }) else {
         return;
     };
-    about_status("Checking for updates...", false);
+    about_status(t("Checking for updates..."), false);
     about_refresh();
     update::spawn_check(main, WM_CHECKED, shown_channel());
 }
@@ -1440,7 +1526,7 @@ fn about_update() {
     let Some((main, latest)) = with(|s| (s.main, s.about.latest)) else { return };
     let Some(version) = latest.filter(|v| upd::is_newer(*v)) else { return };
     with(|s| s.about.busy = Busy::Updating);
-    about_status("Starting the update...", false);
+    about_status(t("Starting the update..."), false);
     about_refresh();
     // The new Helper starts with the flag this window got from the old one.
     let debug = qlite::cli::debug_flag(&std::env::args().skip(1).collect::<Vec<_>>());
@@ -1458,16 +1544,16 @@ fn about_updated(outcome: update::Outcome, main: HWND) {
             }
             return;
         }
-        NoHelper => (Busy::Done, "Updated. The new version starts the next time you run qlite.exe.".to_string(), false),
-        HelperStuck => (Busy::Done, "Updated, but the old qlite didn't close. Choose Exit in its tray menu, then run qlite.exe again.".to_string(), true),
-        OtherCopy => (Busy::Done, "Updated this copy. The qlite that's running is from another folder, so it keeps its own version.".to_string(), false),
+        NoHelper => (Busy::Done, t("Updated. The new version starts the next time you run qlite.exe.").to_string(), false),
+        HelperStuck => (Busy::Done, t("Updated, but the old qlite didn't close. Choose Exit in its tray menu, then run qlite.exe again.").to_string(), true),
+        OtherCopy => (Busy::Done, t("Updated this copy. The qlite that's running is from another folder, so it keeps its own version.").to_string(), false),
         Nothing(text) => (Busy::Idle, text, false),
         CantUpdateHere => {
             with(|s| s.about.cant_update = true);
             let from = latest.map_or_else(|| upd::LATEST_URL.trim_start_matches("https://").to_string(), upd::release_text);
-            (Busy::Idle, format!("Can't update here. Download it from {from}"), true)
+            (Busy::Idle, tf!("Can't update here. Download it from {address}", address = from), true)
         }
-        Failed(why) => (Busy::Idle, format!("The update didn't finish: {why}"), true),
+        Failed(why) => (Busy::Idle, tf!("The update didn't finish: {why}", why), true),
     };
     with(|s| s.about.busy = busy);
     about_status(&text, error);
@@ -1530,7 +1616,7 @@ extern "system" fn keybox_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                         }
                     });
                     set_text(hwnd, &key.label());
-                    key_note(KEY_LISTENING, false);
+                    key_note(t(KEY_LISTENING), false);
                     changed();
                 }
                 Err(why) => {
@@ -1539,7 +1625,7 @@ extern "system" fn keybox_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     if let Some(first) = why.get(..1) {
                         why = first.to_uppercase() + &why[1..];
                     }
-                    key_note(&format!("{why}. Pick another."), true);
+                    key_note(&tf!("{why}. Pick another.", why), true);
                 }
             }
             LRESULT(0)
@@ -1558,12 +1644,12 @@ extern "system" fn keybox_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             unsafe {
                 let _ = HideCaret(hwnd);
             }
-            key_note(KEY_LISTENING, false);
+            key_note(t(KEY_LISTENING), false);
             r
         }
         WM_KILLFOCUS => {
             set_text(hwnd, &key_label());
-            key_note(KEY_HINT, false);
+            key_note(t(KEY_HINT), false);
             pass()
         }
         WM_LBUTTONDOWN => {
@@ -1716,6 +1802,7 @@ fn admin_fill() {
             set_tri(ID_APP + i as i32, on("apps", key, v.apps.on(m)));
         }
     }
+    select(ID_LANGUAGE, if before.sets("view", "language") { language_index(v.language) } else { lang::Choice::all().count() });
     set_tri(ID_HOLD, on("keys", "hold_to_preview", v.hold_to_preview));
     set_tri(ID_SPACE, on("apps", "space_to_app", v.space_to_app));
     set_tri(ID_AUTOPLAY, on("media", "autoplay", v.autoplay));
@@ -1817,6 +1904,10 @@ fn admin_gather() -> Result<AdminFile, (usize, &'static str)> {
             s.apps.set(m, on);
             take(("apps", key), true);
         }
+    }
+    if let Some(choice) = lang::Choice::all().nth(selection(ID_LANGUAGE)) {
+        s.language = choice;
+        take(("view", "language"), true);
     }
     let bools: [(i32, &'static str, &'static str, fn(&mut Settings, bool)); 12] = [
         (ID_HOLD, "keys", "hold_to_preview", |s, v| s.hold_to_preview = v),

@@ -480,6 +480,7 @@ fn every_setting_round_trips_through_its_edit() {
     for key in qlite::settings::PAGE_WHEELS {
         s.set_wheel_turns_pages(key, true);
     }
+    s.language = qlite::lang::Choice::English;
     s.autoplay = false;
     s.volume = 35;
     s.program_hash = true;

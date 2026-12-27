@@ -9,6 +9,8 @@
 use crate::documents::media::PlayKey;
 use crate::documents::Nav;
 use crate::helper::Modifiers;
+use crate::lang::{fill, t};
+use crate::phrase;
 
 /// Virtual-key codes (the Win32 `VK_*` values), kept here so this module needs no Windows API.
 pub mod vk {
@@ -87,7 +89,7 @@ impl Hotkey {
     pub fn from_press(vk: u16, mods: Modifiers) -> Result<Hotkey, String> {
         let known = key_code(&key_name(vk)) == Some(vk);
         if !known {
-            return Err("qlite can't use that key; try Space, a letter, a digit or F1 to F24".into());
+            return Err(t("qlite can't use that key; try Space, a letter, a digit or F1 to F24").into());
         }
         Hotkey { vk, mods }.free()
     }
@@ -134,7 +136,7 @@ impl Hotkey {
     /// `Ok(self)` unless the key map already gives this key a job other than the preview key's.
     fn free(self) -> Result<Hotkey, String> {
         match map_entry(self.vk, self.mods) {
-            Some(e) if e.action != Action::PreviewKey => Err(format!("{} already {} in the Preview", self.label(), e.does)),
+            Some(e) if e.action != Action::PreviewKey => Err(fill(t(e.taken), &[("key", &self.label())])),
             _ => Ok(self),
         }
     }
@@ -206,32 +208,32 @@ struct Entry {
     vk: u16,
     held: Held,
     action: Action,
-    /// For the settings window, after "<key> already".
-    does: &'static str,
+    /// Why the settings window can't take this key as the preview key.
+    taken: &'static str,
 }
 
 /// The Preview's keys, besides its preview key. The Preview window acts on these and the
 /// preview key may not be any of them, so the two can't disagree.
 const KEYS: &[Entry] = &[
-    Entry { vk: vk::SPACE, held: Held::AnyButAlt, action: Action::PreviewKey, does: "closes it" },
-    Entry { vk: vk::ESCAPE, held: Held::AnyButAlt, action: Action::Close, does: "closes it" },
-    Entry { vk: vk::A, held: Held::Ctrl, action: Action::SelectAll, does: "selects everything" },
-    Entry { vk: vk::C, held: Held::Ctrl, action: Action::Copy, does: "copies" },
-    Entry { vk: vk::INSERT, held: Held::Ctrl, action: Action::Copy, does: "copies" },
-    Entry { vk: vk::P, held: Held::None, action: Action::Pin, does: "pins it" },
-    Entry { vk: vk::F, held: Held::None, action: Action::ToggleView, does: "switches between fill and fit" },
-    Entry { vk: vk::T, held: Held::None, action: Action::ToggleThumbnails, does: "shows or hides page thumbnails" },
-    Entry { vk: vk::W, held: Held::None, action: Action::ToggleWrap, does: "switches line wrap" },
-    Entry { vk: vk::F5, held: Held::None, action: Action::Reload, does: "reloads the file" },
-    Entry { vk: vk::ENTER, held: Held::AnyButAlt, action: Action::Play(PlayKey::Toggle), does: "plays and pauses audio and video" },
-    Entry { vk: vk::LEFT, held: Held::AnyButAlt, action: Action::Move { play: Some(PlayKey::Back), nav: Nav::LineLeft }, does: "moves" },
-    Entry { vk: vk::RIGHT, held: Held::AnyButAlt, action: Action::Move { play: Some(PlayKey::Forward), nav: Nav::LineRight }, does: "moves" },
-    Entry { vk: vk::UP, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::LineUp }, does: "moves" },
-    Entry { vk: vk::DOWN, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::LineDown }, does: "moves" },
-    Entry { vk: vk::PRIOR, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::PageUp }, does: "moves" },
-    Entry { vk: vk::NEXT, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::PageDown }, does: "moves" },
-    Entry { vk: vk::HOME, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::Home }, does: "moves" },
-    Entry { vk: vk::END, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::End }, does: "moves" },
+    Entry { vk: vk::SPACE, held: Held::AnyButAlt, action: Action::PreviewKey, taken: phrase!("{key} already closes it in the Preview") },
+    Entry { vk: vk::ESCAPE, held: Held::AnyButAlt, action: Action::Close, taken: phrase!("{key} already closes it in the Preview") },
+    Entry { vk: vk::A, held: Held::Ctrl, action: Action::SelectAll, taken: phrase!("{key} already selects everything in the Preview") },
+    Entry { vk: vk::C, held: Held::Ctrl, action: Action::Copy, taken: phrase!("{key} already copies in the Preview") },
+    Entry { vk: vk::INSERT, held: Held::Ctrl, action: Action::Copy, taken: phrase!("{key} already copies in the Preview") },
+    Entry { vk: vk::P, held: Held::None, action: Action::Pin, taken: phrase!("{key} already pins it in the Preview") },
+    Entry { vk: vk::F, held: Held::None, action: Action::ToggleView, taken: phrase!("{key} already switches between fill and fit in the Preview") },
+    Entry { vk: vk::T, held: Held::None, action: Action::ToggleThumbnails, taken: phrase!("{key} already shows or hides page thumbnails in the Preview") },
+    Entry { vk: vk::W, held: Held::None, action: Action::ToggleWrap, taken: phrase!("{key} already switches line wrap in the Preview") },
+    Entry { vk: vk::F5, held: Held::None, action: Action::Reload, taken: phrase!("{key} already reloads the file in the Preview") },
+    Entry { vk: vk::ENTER, held: Held::AnyButAlt, action: Action::Play(PlayKey::Toggle), taken: phrase!("{key} already plays and pauses audio and video in the Preview") },
+    Entry { vk: vk::LEFT, held: Held::AnyButAlt, action: Action::Move { play: Some(PlayKey::Back), nav: Nav::LineLeft }, taken: phrase!("{key} already moves in the Preview") },
+    Entry { vk: vk::RIGHT, held: Held::AnyButAlt, action: Action::Move { play: Some(PlayKey::Forward), nav: Nav::LineRight }, taken: phrase!("{key} already moves in the Preview") },
+    Entry { vk: vk::UP, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::LineUp }, taken: phrase!("{key} already moves in the Preview") },
+    Entry { vk: vk::DOWN, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::LineDown }, taken: phrase!("{key} already moves in the Preview") },
+    Entry { vk: vk::PRIOR, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::PageUp }, taken: phrase!("{key} already moves in the Preview") },
+    Entry { vk: vk::NEXT, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::PageDown }, taken: phrase!("{key} already moves in the Preview") },
+    Entry { vk: vk::HOME, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::Home }, taken: phrase!("{key} already moves in the Preview") },
+    Entry { vk: vk::END, held: Held::AnyButAlt, action: Action::Move { play: None, nav: Nav::End }, taken: phrase!("{key} already moves in the Preview") },
 ];
 
 fn map_entry(vk: u16, held: Modifiers) -> Option<&'static Entry> {

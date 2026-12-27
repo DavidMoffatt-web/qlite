@@ -11,6 +11,7 @@
 //! had since Windows 10 and draws its own title bar buttons with. Nothing to load.
 
 pub use super::caption_buttons::Caption;
+use crate::{lang::t, phrase};
 use super::shield::{cross_points, shield_rows, wrap, Protection};
 use super::{theme, Align, Color, Family, Frame, Measure, Rect, TextStyle, ViewMode, Viewport};
 
@@ -43,13 +44,13 @@ const UNSAFE: Color = Color::hex(0x8A8A8A);
 const CROSS: Color = Color::hex(0xE5484D);
 const HINT: [Color; 3] = [Color::hex(0x6A6A6A), Color::hex(0x202020), Color::hex(0xE8E8E8)];
 
-pub const OPEN_HINT: &str = "Open in its default app";
-pub const PIN_HINT: &str = "Keep this preview open (P)";
-pub const UNPIN_HINT: &str = "Unpin (P)";
-pub const FILL_HINT: &str = "Fill: as wide as the window. Click for Fit (F)";
-pub const FIT_HINT: &str = "Fit: the whole page in view. Click for Fill (F)";
-pub const WRAP_HINT: &str = "Long lines wrap. Click to let them run off the side (W)";
-pub const NO_WRAP_HINT: &str = "Long lines run off the side. Click to wrap them (W)";
+pub const OPEN_HINT: &str = phrase!("Open in its default app");
+pub const PIN_HINT: &str = phrase!("Keep this preview open (P)");
+pub const UNPIN_HINT: &str = phrase!("Unpin (P)");
+pub const FILL_HINT: &str = phrase!("Fill: as wide as the window. Click for Fit (F)");
+pub const FIT_HINT: &str = phrase!("Fit: the whole page in view. Click for Fill (F)");
+pub const WRAP_HINT: &str = phrase!("Long lines wrap. Click to let them run off the side (W)");
+pub const NO_WRAP_HINT: &str = phrase!("Long lines run off the side. Click to wrap them (W)");
 
 /// One of the strip's buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,13 +202,13 @@ impl TitleBar {
 /// What the hint under button `b` says, or `None` for none.
 fn hint(b: Button, c: &Content) -> Option<String> {
     Some(match b {
-        Button::Pin if c.pinned == Some(true) => UNPIN_HINT.to_string(),
-        Button::Pin => PIN_HINT.to_string(),
-        Button::Open => OPEN_HINT.to_string(),
-        Button::View if c.view == Some(ViewMode::Fit) => FIT_HINT.to_string(),
-        Button::View => FILL_HINT.to_string(),
-        Button::Wrap if c.wrap == Some(true) => WRAP_HINT.to_string(),
-        Button::Wrap => NO_WRAP_HINT.to_string(),
+        Button::Pin if c.pinned == Some(true) => t(UNPIN_HINT).to_string(),
+        Button::Pin => t(PIN_HINT).to_string(),
+        Button::Open => t(OPEN_HINT).to_string(),
+        Button::View if c.view == Some(ViewMode::Fit) => t(FIT_HINT).to_string(),
+        Button::View => t(FILL_HINT).to_string(),
+        Button::Wrap if c.wrap == Some(true) => t(WRAP_HINT).to_string(),
+        Button::Wrap => t(NO_WRAP_HINT).to_string(),
         Button::Shield => c.protection?.hint(),
     })
 }

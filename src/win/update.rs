@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use qlite::lang::t;
+use qlite::tf;
 use qlite::update::offer::{Copy, Rights};
 use qlite::update::run::{self, FrontEnd, Progress, ReleaseSource};
 use qlite::update::{self, Channel, Files, Version};
@@ -379,9 +381,9 @@ struct Window<'a>(&'a dyn Fn(&str));
 impl FrontEnd for Window<'_> {
     fn progress(&mut self, step: Progress) {
         match step {
-            Progress::Downloading(v) => (self.0)(&format!("Downloading qlite {v}...")),
-            Progress::CheckingDownload => (self.0)("Checking the download..."),
-            Progress::Installing(_) => (self.0)("Installing..."),
+            Progress::Downloading(v) => (self.0)(&tf!("Downloading qlite {version}...", version = v)),
+            Progress::CheckingDownload => (self.0)(t("Checking the download...")),
+            Progress::Installing(_) => (self.0)(t("Installing...")),
             _ => {}
         }
     }
@@ -407,8 +409,8 @@ fn install(version: Version, debug: bool, status: &dyn Fn(&str)) -> Outcome {
         // What it left alone (a LICENSE.txt that isn't qlite's) is no failure.
         run::Outcome::Installed { .. } => {}
         run::Outcome::NotQliteCopy | run::Outcome::NotWritable { .. } => return Outcome::CantUpdateHere,
-        run::Outcome::UpToDate(v) => return Outcome::Nothing(format!("qlite {v} is already installed.")),
-        run::Outcome::Older(v) => return Outcome::Nothing(format!("qlite {v} is older than this copy, so it wasn't installed.")),
+        run::Outcome::UpToDate(v) => return Outcome::Nothing(tf!("qlite {version} is already installed.", version = v)),
+        run::Outcome::Older(v) => return Outcome::Nothing(tf!("qlite {version} is older than this copy, so it wasn't installed.", version = v)),
         run::Outcome::NoRelease { why, .. } | run::Outcome::Failed { why, .. } | run::Outcome::NoPrevious(why) => return Outcome::Failed(why),
         run::Outcome::RolledBack => {}
     }
@@ -420,7 +422,7 @@ fn install(version: Version, debug: bool, status: &dyn Fn(&str)) -> Outcome {
     if !helper_folder(old_helper).zip(ours).is_some_and(|(theirs, ours)| run::same_folder(&theirs, ours)) {
         return Outcome::OtherCopy;
     }
-    status("Restarting...");
+    status(t("Restarting..."));
     if !wait_for_new_helper(old_helper) {
         return Outcome::HelperStuck;
     }

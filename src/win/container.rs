@@ -75,6 +75,7 @@ use windows::{
 };
 
 use qlite::launch::{Handle, Launch, Reason};
+use qlite::tf;
 
 use super::{instance::Answer, low_spawn::Started};
 
@@ -912,9 +913,11 @@ fn ask_user(pid: u32, ask: u32, from: PathBuf, servers: Vec<String>) -> Option<i
 fn box_says_yes(from: &Path, servers: &[String]) -> bool {
     let names = servers.join(", ");
     let file = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let text = format!(
+    let text = tf!(
         "Load the pictures {file} links to on {names}?\n\nLoad only if you trust {names} and whoever sent you this file. \
-         Windows will sign in to that computer as you, handing it your Windows sign-in."
+         Windows will sign in to that computer as you, handing it your Windows sign-in.",
+        file,
+        names
     );
     let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND;

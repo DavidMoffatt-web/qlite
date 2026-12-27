@@ -1,8 +1,42 @@
 //! Embeds assets/qlite.ico in Windows builds (the exe's icon, also used for the tray and the
 //! Preview window) and a version resource (product name and version, shown in the file's
-//! Properties). Nothing to do for other targets, so `cargo test` on Linux is unaffected.
+//! Properties). For every target, turns the translations in lang/ into the tables `src/lang.rs`
+//! includes; a file it can't read stops the build with the file and line.
 
 use std::{env, fs, path::PathBuf, process::Command};
+
+#[path = "src/lang_file.rs"]
+#[allow(dead_code)]
+mod lang_file;
+
+/// `LANGUAGES`, from every `lang/<code>.toml`, by code. `template.toml` is the list translators
+/// start from, not a language.
+fn languages() -> String {
+    let mut files: Vec<PathBuf> = fs::read_dir("lang").expect("read lang/").flatten().map(|e| e.path()).collect();
+    files.retain(|p| p.extension().is_some_and(|e| e == "toml") && p.file_stem().is_some_and(|s| s != "template"));
+    files.sort();
+    let template = fs::read_to_string("lang/template.toml").expect("read lang/template.toml");
+    let mut out = String::from("/// Every translation, by code.\npub static LANGUAGES: &[Language] = &[\n");
+    for path in files {
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let mut file = lang_file::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        // An English side that was changed would never be found: say so rather than drop it.
+        for (line, english, _) in &file.phrases {
+            if !template.contains(&format!("\n{} = ", lang_file::quote(english))) {
+                panic!("{}: line {line}: {english:?} isn't in lang/template.toml: the English must stay as it is there", path.display());
+            }
+        }
+        file.phrases.retain(|(_, _, translation)| !translation.is_empty());
+        file.phrases.sort_by(|a, b| a.1.cmp(&b.1));
+        let code = path.file_stem().unwrap().to_string_lossy();
+        out += &format!("    Language {{ code: {code:?}, name: {:?}, draft: {}, phrases: &[\n", file.name, file.draft);
+        for (_, english, translation) in &file.phrases {
+            out += &format!("        ({english:?}, {translation:?}),\n");
+        }
+        out += "    ] },\n";
+    }
+    out + "];\n"
+}
 
 /// assets/qlite.rc plus a VERSIONINFO block built from the crate's version. The result is
 /// written to OUT_DIR, so the icon is still found through the `assets` include dir.
@@ -54,10 +88,13 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/qlite.ico");
     println!("cargo:rerun-if-changed=assets/settings.manifest");
     println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=lang");
+    println!("cargo:rerun-if-changed=src/lang_file.rs");
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    fs::write(out.join("languages.rs"), languages()).expect("write languages.rs");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let rc = out.join("qlite.rc");
     fs::write(&rc, resource_script()).expect("write qlite.rc");
     let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");

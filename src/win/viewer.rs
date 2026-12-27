@@ -54,6 +54,7 @@ use super::{
 };
 use qlite::debug::Event;
 use qlite::documents::thumb_pacing::Repaint;
+use qlite::lang::t;
 
 struct Viewer {
     /// The file on show, its document, and whether it is pinned.
@@ -810,7 +811,8 @@ unsafe fn add_pin_item(hwnd: HWND) {
         return;
     }
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(menu, MF_STRING, IDM_PIN, w!("Pin\tP"));
+    let item: Vec<u16> = format!("{}\tP", t("Pin")).encode_utf16().chain(Some(0)).collect();
+    let _ = AppendMenuW(menu, MF_STRING, IDM_PIN, PCWSTR(item.as_ptr()));
 }
 
 unsafe fn check_pin_item(hwnd: HWND, checked: bool) {
@@ -1363,7 +1365,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         let taken = settings.is_some();
                         if let Some(settings) = settings {
                             PREVIEW_KEY.store(settings.preview_key.pack(), std::sync::atomic::Ordering::Relaxed);
-                            if STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.apply_settings(settings))) {
+                            let relabelled = super::use_language(settings.language);
+                            if STATE.with(|s| s.borrow_mut().as_mut().is_some_and(|v| v.shown.apply_settings(settings))) || relabelled {
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
                             apply_theme(hwnd);

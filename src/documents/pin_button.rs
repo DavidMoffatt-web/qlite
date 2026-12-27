@@ -5,6 +5,7 @@
 //!
 //! Drawn into the frame like the toggle: no child window, no tooltip control, nothing to load.
 
+use crate::{lang::t, phrase};
 use super::{Align, Color, Frame, Measure, Rect, TextStyle, Viewport};
 
 // Metrics at 96 dpi (the button does not zoom with the content).
@@ -24,8 +25,8 @@ const ON_HOVER: [Color; 3] = [Color::hex(0x6A6A6A), Color::hex(0x1A7FD4), Color:
 const HINT: [Color; 2] = [Color::hex(0x202020), Color::hex(0xE8E8E8)];
 
 /// What the hint says, unpinned and pinned.
-pub const PIN_HINT: &str = "Keep this preview open (P)";
-pub const UNPIN_HINT: &str = "Unpin (P)";
+pub const PIN_HINT: &str = phrase!("Keep this preview open (P)");
+pub const UNPIN_HINT: &str = phrase!("Unpin (P)");
 
 /// Where the button was drawn, for hit-testing. Empty when there is none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,10 +84,10 @@ impl PinButton {
         f.fill(r, bg);
         let style = TextStyle { align: Align::Center, ..TextStyle::sized(ui.px(FONT)) };
         let pad = ((r.h - ui.px(FONT)) / 2 - b).max(0);
-        let label = if pinned { "Pinned" } else { "Pin" };
+        let label = if pinned { t("Pinned") } else { t("Pin") };
         f.text(Rect::new(r.x, r.y + pad, r.w, r.h - pad), label, style.colored(ink));
         if hover {
-            let hint = if pinned { UNPIN_HINT } else { PIN_HINT };
+            let hint = t(if pinned { UNPIN_HINT } else { PIN_HINT });
             let style = TextStyle::sized(ui.px(FONT)).colored(HINT[1]);
             let pad = ui.px(HINT_PAD);
             let w = measure.text_width(hint, &style) + 2 * pad;

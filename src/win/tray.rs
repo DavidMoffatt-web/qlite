@@ -13,6 +13,7 @@ use std::{
 
 use qlite::documents::theme::Choice;
 use qlite::helper::{Event, TrayCommand, STARTUP_ENTRY_NAME};
+use qlite::lang::t;
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -137,11 +138,21 @@ fn add_icon() {
     }
 }
 
+/// Shows the icon's tip again, after the language changed.
+pub fn refresh_tip() {
+    let mut nid = icon_data();
+    nid.uFlags = NIF_TIP;
+    fill(&mut nid.szTip, tip());
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
 fn tip() -> &'static str {
     if super::debug::on() {
-        "qlite: Space previews the selected file (debug log on)"
+        t("qlite: Space previews the selected file (debug log on)")
     } else {
-        "qlite: Space previews the selected file"
+        t("qlite: Space previews the selected file")
     }
 }
 
@@ -271,33 +282,33 @@ unsafe fn show_menu(hwnd: HWND) {
     let checked = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
     if super::package::packaged() {
         // The package's startup task is switched in Settings, which the item opens.
-        let _ = AppendMenuW(menu, MF_STRING, CMD_STARTUP, w!("Start with Windows..."));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_STARTUP, PCWSTR(wide(t("Start with Windows...")).as_ptr()));
     } else {
         let mine = startup_on();
         if !mine && machine_startup().is_some() {
             // The administrator starts qlite for everyone; a user entry too would only start a
             // second Helper that exits again. A user who has one can still untick it.
-            let _ = AppendMenuW(menu, MF_STRING | MF_CHECKED | MF_GRAYED, CMD_STARTUP, w!("Start with Windows (on for everyone)"));
+            let _ = AppendMenuW(menu, MF_STRING | MF_CHECKED | MF_GRAYED, CMD_STARTUP, PCWSTR(wide(t("Start with Windows (on for everyone)")).as_ptr()));
         } else {
-            let _ = AppendMenuW(menu, MF_STRING | checked(mine), CMD_STARTUP, w!("Start with Windows"));
+            let _ = AppendMenuW(menu, MF_STRING | checked(mine), CMD_STARTUP, PCWSTR(wide(t("Start with Windows")).as_ptr()));
         }
     }
     if let Ok(themes) = CreatePopupMenu() {
         let current = THEME.load(Ordering::Relaxed);
-        for (choice, label) in [(Choice::System, w!("Follow system")), (Choice::Light, w!("Light")), (Choice::Dark, w!("Dark"))] {
-            let _ = AppendMenuW(themes, MF_STRING, CMD_THEME + choice.code(), label);
+        for (choice, label) in [(Choice::System, t("Follow system")), (Choice::Light, t("Light")), (Choice::Dark, t("Dark"))] {
+            let _ = AppendMenuW(themes, MF_STRING, CMD_THEME + choice.code(), PCWSTR(wide(label).as_ptr()));
         }
         // Radio dots rather than ticks: one of the three is always on.
         let _ = CheckMenuRadioItem(themes, CMD_THEME as u32, (CMD_THEME + 2) as u32, (CMD_THEME + current) as u32, MF_BYCOMMAND.0);
         // Destroyed with `menu`.
-        let _ = AppendMenuW(menu, MF_POPUP, themes.0 as usize, w!("Theme"));
+        let _ = AppendMenuW(menu, MF_POPUP, themes.0 as usize, PCWSTR(wide(t("Theme")).as_ptr()));
     }
-    let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Settings"));
+    let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, PCWSTR(wide(t("Settings")).as_ptr()));
     if super::debug::on() {
-        let _ = AppendMenuW(menu, MF_STRING, CMD_DEBUG_LOG, w!("Open debug log"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_DEBUG_LOG, PCWSTR(wide(t("Open debug log")).as_ptr()));
     }
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, w!("Exit"));
+    let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, PCWSTR(wide(t("Exit")).as_ptr()));
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
     // Without this the menu doesn't close when the user clicks elsewhere.
