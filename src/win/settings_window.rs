@@ -27,7 +27,7 @@ use qlite::helper::{startup_command, Modifiers, ISSUES_URL};
 use qlite::hotkey::Hotkey;
 use qlite::lang::{self, t};
 use qlite::{phrase, tf};
-use qlite::settings::{AdminFile, Settings, PAGE_WHEELS, SWITCHES};
+use qlite::settings::{AdminFile, PressMode, Settings, PAGE_WHEELS, SWITCHES};
 use qlite::update::offer::{self, Offer, Updater};
 use qlite::update::{self as upd, Channel, Version};
 use windows::{
@@ -86,7 +86,7 @@ const ID_AUTOPLAY: i32 = 232;
 const ID_FREEALL: i32 = 233;
 const ID_APP: i32 = 240; // .. +4
 const ID_SPACE: i32 = 245;
-const ID_HOLD: i32 = 263;
+const ID_PRESS: i32 = 263;
 const ID_ROWS: i32 = 250;
 const ID_COLS: i32 = 251;
 const ID_SANDBOX: i32 = 252;
@@ -148,6 +148,13 @@ const WM_UPDATED: u32 = WM_APP + 3;
 const WM_RELABEL: u32 = WM_APP + 4;
 
 /// What each `[types]` name is called here, in the order shown (two columns, across).
+/// What a press of the preview key does, in the order the General tab's list shows it.
+const PRESS_LABELS: [(PressMode, &str); 3] = [
+    (PressMode::Auto, phrase!("Automatic: tap to open, hold to peek")),
+    (PressMode::Tap, phrase!("Tap to open, tap again to close")),
+    (PressMode::Hold, phrase!("Hold to open, let go to close")),
+];
+
 /// The update channels, in the order the About tab's list shows them.
 const CHANNEL_LABELS: [(Channel, &str); 3] =
     [(Channel::Stable, phrase!("Stable releases")), (Channel::Beta, phrase!("Beta builds too")), (Channel::Test, phrase!("Test builds too (newest, least tried)"))];
@@ -537,7 +544,14 @@ unsafe fn build(hinst: HINSTANCE) {
     } else {
         note(general, ID_KEYNOTE, t(KEY_HINT), (136, 62, 316, 30));
     }
-    check(general, ID_HOLD, t("Hold the key to preview, let go to close"), (22, 94, 430, 22));
+    label(general, t("When pressed:"), (22, 96, 110, 20));
+    let press = add(general, COMBO, "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), ID_PRESS, (136, 92, 290, 200), Ink::Normal);
+    for (_, name) in PRESS_LABELS {
+        add_item(press, t(name));
+    }
+    if admin {
+        add_item(press, USERS_CHOOSE);
+    }
     group(general, t("Colours"), (8, 130, 452, 56));
     let themes: &[&str] = if admin { &[FOLLOW_WINDOWS, "Light", "Dark", USERS_CHOOSE] } else { &[FOLLOW_WINDOWS, phrase!("Light"), phrase!("Dark")] };
     let step = if admin { 108 } else { 140 };
@@ -718,6 +732,10 @@ unsafe fn build(hinst: HINSTANCE) {
     let _ = keybox;
 }
 
+fn press_index(mode: PressMode) -> usize {
+    PRESS_LABELS.iter().position(|(m, _)| *m == mode).unwrap_or(0)
+}
+
 fn language_index(choice: lang::Choice) -> usize {
     lang::Choice::all().position(|c| c == choice).unwrap_or(0)
 }
@@ -819,7 +837,7 @@ fn lock_ids(locked: &[(&str, &str)]) -> Vec<(i32, usize)> {
 
 /// Every control that shows a setting: its id, its page, and the setting's section and key.
 fn setting_controls() -> Vec<(i32, usize, &'static str, &'static str)> {
-    let mut all: Vec<(i32, usize, &str, &str)> = vec![(ID_KEYBOX, 0, "keys", "preview"), (ID_KEYRESET, 0, "keys", "preview"), (ID_HOLD, 0, "keys", "hold_to_preview")];
+    let mut all: Vec<(i32, usize, &str, &str)> = vec![(ID_KEYBOX, 0, "keys", "preview"), (ID_KEYRESET, 0, "keys", "preview"), (ID_PRESS, 0, "keys", "press")];
     all.extend((0..3).map(|i| (ID_THEME + i, 0, "view", "theme")));
     all.extend(VIEW_LABELS.iter().enumerate().map(|(i, (k, _))| (ID_VIEW + i as i32, 0, "view", *k)));
     all.extend(PAGE_WHEELS.iter().enumerate().map(|(i, k)| (ID_WHEEL + i as i32, 0, "wheel_turns_pages", *k)));
@@ -904,7 +922,7 @@ fn fill() {
     for (i, m) in opt_in_apps().enumerate() {
         set_check(ID_APP + i as i32, saved.apps.on(m));
     }
-    set_check(ID_HOLD, saved.hold_to_preview);
+    select(ID_PRESS, press_index(saved.press));
     set_check(ID_SPACE, saved.space_to_app);
     set_check(ID_AUTOPLAY, saved.autoplay);
     set_check(ID_THUMBS, saved.thumbnails);
@@ -1030,7 +1048,7 @@ fn gather() -> Result<(Settings, bool), (usize, &'static str)> {
         s.apps.set(m, checked(ID_APP + i as i32));
     }
     s.language = lang::Choice::all().nth(selection(ID_LANGUAGE)).unwrap_or(s.language);
-    s.hold_to_preview = checked(ID_HOLD);
+    s.press = PRESS_LABELS.get(selection(ID_PRESS)).map_or(s.press, |(m, _)| *m);
     s.space_to_app = checked(ID_SPACE);
     s.autoplay = checked(ID_AUTOPLAY);
     s.thumbnails = checked(ID_THUMBS);
@@ -1397,7 +1415,7 @@ fn command(hwnd: HWND, id: i32, code: u32) {
             changed();
         }
         ID_ROWS | ID_COLS if code == EN_CHANGE => changed(),
-        _ if ((ID_VIEW..ID_VIEW + 4).contains(&id) || id == ID_LANGUAGE) && code == CBN_SELCHANGE => changed(),
+        _ if ((ID_VIEW..ID_VIEW + 4).contains(&id) || id == ID_LANGUAGE || id == ID_PRESS) && code == CBN_SELCHANGE => changed(),
         _ if code == BN_CLICKED && id != ID_TAB && id >= ID_THEME => changed(),
         _ => {}
     }
@@ -1803,7 +1821,7 @@ fn admin_fill() {
         }
     }
     select(ID_LANGUAGE, if before.sets("view", "language") { language_index(v.language) } else { lang::Choice::all().count() });
-    set_tri(ID_HOLD, on("keys", "hold_to_preview", v.hold_to_preview));
+    select(ID_PRESS, if before.sets("keys", "press") { press_index(v.press) } else { PRESS_LABELS.len() });
     set_tri(ID_SPACE, on("apps", "space_to_app", v.space_to_app));
     set_tri(ID_AUTOPLAY, on("media", "autoplay", v.autoplay));
     set_tri(ID_THUMBS, on("view", "thumbnails", v.thumbnails));
@@ -1909,8 +1927,11 @@ fn admin_gather() -> Result<AdminFile, (usize, &'static str)> {
         s.language = choice;
         take(("view", "language"), true);
     }
-    let bools: [(i32, &'static str, &'static str, fn(&mut Settings, bool)); 12] = [
-        (ID_HOLD, "keys", "hold_to_preview", |s, v| s.hold_to_preview = v),
+    if let Some((mode, _)) = PRESS_LABELS.get(selection(ID_PRESS)) {
+        s.press = *mode;
+        take(("keys", "press"), true);
+    }
+    let bools: [(i32, &'static str, &'static str, fn(&mut Settings, bool)); 11] = [
         (ID_SPACE, "apps", "space_to_app", |s, v| s.space_to_app = v),
         (ID_AUTOPLAY, "media", "autoplay", |s, v| s.autoplay = v),
         (ID_THUMBS, "view", "thumbnails", |s, v| s.thumbnails = v),

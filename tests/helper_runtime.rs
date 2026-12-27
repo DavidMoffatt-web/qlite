@@ -373,7 +373,7 @@ fn escape_while_the_viewer_starts_closes_it_once_ready() {
 
 #[test]
 fn a_held_key_let_go_while_the_viewer_starts_closes_it_once_ready() {
-    let mut s = vec![Step::Wake(Wake::Event(Event::SettingsLoaded(qlite::settings::Settings::parse("[keys]\nhold_to_preview = true\n"))))];
+    let mut s = vec![Step::Wake(Wake::Event(Event::SettingsLoaded(qlite::settings::Settings::parse("[keys]\npress = \"hold\"\n"))))];
     s.extend(space_on("a.pdf"));
     s.extend([Step::Wake(Wake::Event(Event::PreviewKeyReleased)), Step::Viewer(Viewer::Open), Step::Wake(Wake::ViewerReady)]);
     let f = run(Viewer::Starting, s);

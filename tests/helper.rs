@@ -955,19 +955,19 @@ fn explorers_xaml_list_on_home_keeps_plain_space_and_still_follows_arrows() {
     }
 }
 
-mod hold_to_preview {
-    //! `[keys] hold_to_preview`: the Preview shows while the preview key is down.
+mod press_mode {
+    //! `[keys] press`: whether letting the preview key go closes the Preview.
 
     use super::{file, space};
     use qlite::handover::How;
-    use qlite::helper::{Action, Event, HeldKey, Helper, Key, PinCheck, Selection};
+    use qlite::helper::{Action, Event, HeldKey, Helper, Key, PinCheck, PressFor, Selection};
     use qlite::hotkey::vk;
     use qlite::preview_request::{Asker, PreviewRequest};
-    use qlite::settings::Settings;
+    use qlite::settings::{PressMode, Settings};
 
     fn holding() -> Helper {
         let mut h = Helper::new();
-        h.handle(Event::SettingsLoaded(Settings::parse("[keys]\nhold_to_preview = true\n")));
+        h.handle(Event::SettingsLoaded(Settings::parse("[keys]\npress = \"hold\"\n")));
         h
     }
 
@@ -985,8 +985,34 @@ mod hold_to_preview {
     }
 
     #[test]
-    fn off_by_default_letting_go_changes_nothing() {
+    fn by_default_a_tap_opens_it_until_the_next_press_and_a_long_press_only_while_held() {
         let mut h = Helper::new();
+        // A tap: the hook reports no release.
+        space(&mut h, one("a.pdf"));
+        assert_eq!(space(&mut h, one("a.pdf")), vec![Action::Close]);
+        // That press was held on: there is nothing left to close.
+        assert_eq!(h.handle(Event::PreviewKeyReleased), vec![]);
+        space(&mut h, one("a.pdf"));
+        assert_eq!(h.handle(Event::PreviewKeyReleased), vec![Action::Close]);
+        // Held on another file with a Preview open: it moves there, then closes.
+        space(&mut h, one("a.pdf"));
+        assert_eq!(space(&mut h, one("b.pdf")), vec![Action::Show(file("b.pdf"))]);
+        assert_eq!(h.handle(Event::PreviewKeyReleased), vec![Action::Close]);
+    }
+
+    #[test]
+    fn only_a_long_press_closes_on_release_unless_set_otherwise() {
+        assert_eq!(Settings::default().press, PressMode::Auto);
+        assert!(!PressMode::Auto.closes_after(PressMode::LONG_MS - 1));
+        assert!(PressMode::Auto.closes_after(PressMode::LONG_MS));
+        assert!(!PressMode::Tap.closes_after(60_000));
+        assert!(PressMode::Hold.closes_after(0));
+    }
+
+    #[test]
+    fn with_tap_letting_go_changes_nothing() {
+        let mut h = Helper::new();
+        h.handle(Event::SettingsLoaded(Settings::parse("[keys]\npress = \"tap\"\n")));
         space(&mut h, one("a.pdf"));
         assert_eq!(h.handle(Event::PreviewKeyReleased), vec![]);
         assert_eq!(space(&mut h, one("a.pdf")), vec![Action::Close]);
@@ -1053,19 +1079,31 @@ mod hold_to_preview {
     #[test]
     fn repeats_are_told_from_a_new_press() {
         let mut k = HeldKey::default();
-        assert!(!k.repeats(vk::SPACE, 1000));
-        assert!(!k.release(vk::SPACE));
-        k.press(vk::SPACE, 1000);
-        assert!(k.repeats(vk::SPACE, 2000), "after the longest repeat delay");
-        assert!(k.repeats(vk::SPACE, 2030));
-        assert!(!k.repeats(vk::F5, 2040));
-        assert!(!k.release(vk::F5));
-        assert!(k.release(vk::SPACE));
-        assert!(!k.repeats(vk::SPACE, 2050));
+        assert_eq!(k.repeats(vk::SPACE, 1000), None);
+        assert_eq!(k.release(vk::SPACE, 1000), None);
+        k.press(vk::SPACE, 1000, PressFor::Helper);
+        assert_eq!(k.repeats(vk::SPACE, 2000), Some(PressFor::Helper), "after the longest repeat delay");
+        assert_eq!(k.repeats(vk::SPACE, 2030), Some(PressFor::Helper));
+        assert_eq!(k.repeats(vk::F5, 2040), None);
+        assert_eq!(k.release(vk::F5, 2045), None);
+        assert_eq!(k.release(vk::SPACE, 2050), Some(1050), "down since its first key-down");
+        assert_eq!(k.repeats(vk::SPACE, 2050), None);
         // The key-up never came: a press much later is a new one.
-        k.press(vk::SPACE, 3000);
-        assert!(!k.repeats(vk::SPACE, 9000));
+        k.press(vk::SPACE, 3000, PressFor::Helper);
+        assert_eq!(k.repeats(vk::SPACE, 9000), None);
         // Held in silence (another key took over the repeats), its key-up still counts.
-        assert!(k.release(vk::SPACE));
+        assert_eq!(k.release(vk::SPACE, 9010), Some(6010));
+    }
+
+    /// A space held in a text box or in the Preview's own window, which closes on it and hands
+    /// the focus back to Explorer: neither its repeats nor its key-up are the Helper's.
+    #[test]
+    fn a_press_for_another_app_never_becomes_the_helpers_while_held() {
+        let mut k = HeldKey::default();
+        k.press(vk::SPACE, 1000, PressFor::App);
+        assert_eq!(k.repeats(vk::SPACE, 1500), Some(PressFor::App));
+        assert_eq!(k.repeats(vk::SPACE, 1530), Some(PressFor::App));
+        assert_eq!(k.release(vk::SPACE, 1540), None);
+        assert_eq!(k.repeats(vk::SPACE, 1560), None, "let go, so a new press");
     }
 }

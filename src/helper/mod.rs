@@ -16,7 +16,7 @@ use crate::documents::theme::Choice;
 use crate::file_managers::{focus_on, spec, FileManager, FocusOn};
 use crate::handover::{same_file, How};
 use crate::preview_request::{Asker, PreviewRequest};
-use crate::settings::{Change, HookKeys, Loaded, Settings};
+use crate::settings::{Change, HookKeys, Loaded, PressMode, Settings};
 use crate::lang::t;
 use crate::{phrase, tf};
 
@@ -117,35 +117,55 @@ impl SeenModifiers {
     }
 }
 
-/// The preview key while it is held down, for `[keys] hold_to_preview`. Its repeats say nothing
-/// new, and letting it go closes the Preview.
+/// The preview key while it is held down. Its repeats are never new presses: they would open
+/// and close the Preview over and over. Letting it go can close the Preview, by how long it was
+/// down ([`PressMode`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HeldKey {
-    /// The key and the hook time stamp of its last key-down, while still down.
-    down: Option<(u16, u32)>,
+    down: Option<Press>,
+}
+
+/// One press of a key still down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Press {
+    vk: u16,
+    /// The hook time stamps of its first and its last key-down.
+    first: u32,
+    last: u32,
+    whose: PressFor,
+}
+
+/// Who a press of the preview key was for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PressFor {
+    /// The Helper was sent it. Its repeats are kept from every app.
+    Helper,
+    /// The app with the focus: a space typed in a text box, or the Preview's own window
+    /// closing on it. Its repeats never reach the Helper, nor a file manager's items view.
+    App,
 }
 
 impl HeldKey {
-    /// The Helper was sent this press.
-    pub fn press(&mut self, vk: u16, time: u32) {
-        self.down = Some((vk, time));
+    pub fn press(&mut self, vk: u16, time: u32, whose: PressFor) {
+        self.down = Some(Press { vk, first: time, last: time, whose });
     }
 
-    /// Whether this key-down only repeats the press being held. A gap longer than any repeat
+    /// Whose press this key-down repeats, or None for a new press. A gap longer than any repeat
     /// delay makes it a new press: the key-up was lost, to a desktop switch such as Win+L.
-    pub fn repeats(&mut self, vk: u16, time: u32) -> bool {
+    pub fn repeats(&mut self, vk: u16, time: u32) -> Option<PressFor> {
         match &mut self.down {
-            Some((held, at)) if *held == vk && time.wrapping_sub(*at) < SeenModifiers::FRESH_MS => {
-                *at = time;
-                true
+            Some(p) if p.vk == vk && time.wrapping_sub(p.last) < SeenModifiers::FRESH_MS => {
+                p.last = time;
+                Some(p.whose)
             }
-            _ => false,
+            _ => None,
         }
     }
 
-    /// Whether this key-up lets go of the press being held.
-    pub fn release(&mut self, vk: u16) -> bool {
-        self.down.take_if(|(held, _)| *held == vk).is_some()
+    /// For a key-up at hook time `time` that lets go of a press the Helper was sent: how many
+    /// milliseconds the key was down.
+    pub fn release(&mut self, vk: u16, time: u32) -> Option<u32> {
+        self.down.take_if(|p| p.vk == vk).filter(|p| p.whose == PressFor::Helper).map(|p| time.wrapping_sub(p.first))
     }
 }
 
@@ -263,7 +283,8 @@ pub enum Event {
     ArrowRepeat,
     /// A held arrow key was let go.
     ArrowReleased,
-    /// The preview key was let go. Only reported with `[keys] hold_to_preview` on.
+    /// The preview key was let go, after a press the Helper was sent, and that closes the
+    /// Preview ([`PressMode::closes_after`]).
     PreviewKeyReleased,
     /// The shell's answer to [`Action::ReadSelection`].
     Selected(Selection),
@@ -492,7 +513,7 @@ pub struct Helper {
     /// The file Space selected while [`Action::RaisePinned`] is outstanding.
     pending_space: Option<PathBuf>,
     /// The preview key is down and letting it go closes the Preview
-    /// ([`Settings::hold_to_preview`]).
+    /// ([`Settings::press`]).
     holding: bool,
 }
 
@@ -522,7 +543,7 @@ impl Helper {
         match event {
             Event::Key(Key::Space) => {
                 self.settling = None;
-                self.holding = self.settings.hold_to_preview;
+                self.holding = self.settings.press != PressMode::Tap;
                 self.asked_by = Some(Key::Space);
                 vec![Action::ReadSelection]
             }
@@ -797,11 +818,11 @@ impl Helper {
 
     /// Space toggles: a different single file is shown in the Preview (reusing it if open);
     /// anything else (including a type switched off in settings) closes an open Preview, and
-    /// with none open leaves Explorer alone. While the key is being held, the file already shown
+    /// with none open leaves Explorer alone. With [`PressMode::Hold`], the file already shown
     /// stays: letting go closes it.
     fn space_on(&mut self, sel: Selection) -> Vec<Action> {
         match sel {
-            Selection::One(path) if self.holding && self.host.is_none() && self.shown.as_ref() == Some(&path) => vec![],
+            Selection::One(path) if self.holding && self.settings.press == PressMode::Hold && self.host.is_none() && self.shown.as_ref() == Some(&path) => vec![],
             Selection::One(path) if (self.shown.as_ref() != Some(&path) || self.host.is_some()) && self.previews(&path) => {
                 if self.pins_open {
                     // A pinned window already showing it comes forward instead (no duplicate).

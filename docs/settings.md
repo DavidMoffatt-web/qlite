@@ -24,7 +24,7 @@ A new file lists every setting with a comment saying what it does. The main sect
 | `[view]` | `theme`, `language`, whether each kind of preview starts in fill or fit, page `thumbnails`, and whether long lines in text `wrap`. |
 | `[media]` | `autoplay`: whether audio and video start playing as soon as the preview opens. `volume`: how loud they play, 0 to 100; the volume slider in a preview sets it, so the next file plays as loud. |
 | `[program]` | `hash`: work out a program's or installer's SHA-256 on its card and compare it with a `SHA256SUMS` or `<name>.sha256` file next to it (off by default; it reads the whole file). `virustotal`: a link that opens VirusTotal's page for that hash in the browser (off by default). |
-| `[keys]` | `preview`: the key that opens and closes a preview. `hold_to_preview`: show the preview only while that key is held (off by default). |
+| `[keys]` | `preview`: the key that opens and closes a preview. `press`: whether letting that key go closes the preview: `"auto"` (the default, after a long press), `"tap"` (never) or `"hold"` (always). |
 | `[apps]` | [Other file managers](file-managers.md) (experimental). |
 | `[security]` | `sandbox`: the preview lock-down. `container`: also run previews in an AppContainer, so a preview can read only the file it shows and can't use the network (on by default; needs `sandbox`). `trusted_servers`: computers pictures in a Markdown or SVG file may load from without asking, like `["fs01", "files.corp.local", "*.corp.local"]`: exact names, `*.corp.local` for a whole domain, and a short name also covers its full name in this computer's own domain; a WebDAV address with a port needs its own entry. See [Security and privacy](security-and-privacy.md). |
 | `[updates]` | `check`: the update check when the settings window opens. `channel`: which builds it offers: `"stable"` (releases, the default), `"beta"` (beta builds too) or `"test"` (test builds too). See [Beta and test builds](security-and-privacy.md#beta-and-test-builds). |
@@ -47,10 +47,14 @@ preview = "ctrl+space"
 Keys the preview already uses (Esc, the arrows, paging, P, F, T, W, F5, Enter, Ctrl+A, Ctrl+C) can't be
 chosen.
 
-To peek at a file, tick **Hold the key to preview, let go to close** on the General tab, or set
-`hold_to_preview = true` under `[keys]`. The preview then stays only while you hold the key. The
-arrow keys and clicks still move it to other files, and a preview you pin stays open. Apps that
-open qlite through QuickLook's pipe (RustyFiles, Arke) keep opening and closing it with one press each.
+Tap the key and the preview stays open until the next press. Hold it for half a second or more and
+you only peek: the preview closes when you let go. To have just one of the two, change **When
+pressed** on the General tab, or set `press` under `[keys]` to `"tap"` (always stays open) or `"hold"`
+(always closes when you let go).
+
+While you hold the key, the arrow keys and clicks still move it to other files, and a preview you
+pin stays open. Apps that open qlite through QuickLook's pipe (RustyFiles, Arke) keep opening and
+closing it with one press each.
 
 If QuickLook is running too, both open a preview on Space, and qlite tells you once. Giving qlite
 another key lets you keep both.

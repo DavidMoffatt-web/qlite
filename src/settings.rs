@@ -268,9 +268,10 @@ virustotal = false
 # such as "ctrl+space", "alt+q" or "f3". Applies at once from the settings window, else when
 # the Helper next starts.
 preview = "space"
-# true: the Preview shows while that key is held down and closes when it is let go. false: one
-# press opens it, the next closes it.
-hold_to_preview = false
+# How long a press of that key keeps the Preview open. "auto": after a tap it stays until the
+# next press; held for half a second or more, it closes when the key is let go. "tap": it
+# always stays until the next press. "hold": it always closes when the key is let go.
+press = "auto"
 
 [apps]
 # Experimental, not yet tested with these apps: Space in other file managers. Turning one on
@@ -399,8 +400,8 @@ pub struct Settings {
     pub virustotal: bool,
     /// The key that opens and closes a Preview.
     pub preview_key: Hotkey,
-    /// Whether the Preview shows only while that key is held down (off by default).
-    pub hold_to_preview: bool,
+    /// Whether letting that key go closes the Preview.
+    pub press: PressMode,
     /// The opt-in file managers switched on under `[apps]` (experimental, all off unless
     /// asked): one key per [`crate::file_managers::Spec::setting`].
     pub apps: Switches,
@@ -436,7 +437,7 @@ impl Default for Settings {
             program_hash: false,
             virustotal: false,
             preview_key: Hotkey::default(),
-            hold_to_preview: false,
+            press: PressMode::Auto,
             apps: Switches::default(),
             space_to_app: false,
             update_check: true,
@@ -445,11 +446,53 @@ impl Default for Settings {
     }
 }
 
+/// Whether letting the preview key go closes the Preview (`[keys] press`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PressMode {
+    /// Only after a long press ([`PressMode::LONG_MS`]).
+    #[default]
+    Auto,
+    /// Never: one press opens it, the next closes it.
+    Tap,
+    /// Always: it shows only while the key is down.
+    Hold,
+}
+
+impl PressMode {
+    pub const ALL: [PressMode; 3] = [PressMode::Auto, PressMode::Tap, PressMode::Hold];
+
+    /// How long the key is down, in milliseconds, before letting it go closes the Preview in
+    /// [`PressMode::Auto`]. Well past any tap.
+    pub const LONG_MS: u32 = 500;
+
+    /// The name in the settings file.
+    pub fn name(self) -> &'static str {
+        match self {
+            PressMode::Auto => "auto",
+            PressMode::Tap => "tap",
+            PressMode::Hold => "hold",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<PressMode> {
+        PressMode::ALL.into_iter().find(|m| m.name().eq_ignore_ascii_case(name))
+    }
+
+    /// Whether letting the key go after `held_ms` closes the Preview.
+    pub fn closes_after(self, held_ms: u32) -> bool {
+        match self {
+            PressMode::Auto => held_ms >= Self::LONG_MS,
+            PressMode::Tap => false,
+            PressMode::Hold => true,
+        }
+    }
+}
+
 /// The values the Helper's keyboard hook and shell side go by: `[keys]` and `[apps]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HookKeys {
     pub preview_key: Hotkey,
-    pub hold_to_preview: bool,
+    pub press: PressMode,
     pub space_to_app: bool,
     pub apps: Switches,
 }
@@ -522,7 +565,7 @@ impl Settings {
             // starts a fresh one (`launch::fits`).
             sandbox: _, container: _, container_only: _,
             // The Helper's and the settings window's.
-            hold_to_preview: _, debug: _, apps: _, space_to_app: _, update_check: _, update_channel: _,
+            press: _, debug: _, apps: _, space_to_app: _, update_check: _, update_channel: _,
         } = self.clone();
         Settings {
             types, max_rows, max_cols, views, page_wheels, theme, language, trusted_servers, shield, thumbnails, wrap, autoplay, volume,
@@ -558,7 +601,7 @@ impl Settings {
     pub fn keys(&self) -> HookKeys {
         HookKeys {
             preview_key: self.preview_key,
-            hold_to_preview: self.hold_to_preview,
+            press: self.press,
             space_to_app: self.space_to_app,
             apps: self.apps,
         }
@@ -645,6 +688,8 @@ impl Settings {
                         bad(format!("{section}.{key} {why}, found {value:?}; using {}", default.trim_matches('"')));
                     }
                 }
+                // What test build 0.3.2-test.207 called `press`: holding the key works without it.
+                None if section == "keys" && key == "hold_to_preview" => {}
                 None => {
                     let full = if section.is_empty() { key.to_string() } else { format!("{section}.{key}") };
                     bad(format!("unknown setting {full:?}, ignored"));
@@ -859,7 +904,15 @@ const FIELDS: &[Field] = &[
             Ok(())
         },
     },
-    flag!("keys", "hold_to_preview", hold_to_preview),
+    Field {
+        section: "keys",
+        keys: Keys::One("press"),
+        write: |s, _| quoted(s.press.name()),
+        read: |s, _, v| {
+            s.press = PressMode::from_name(v.trim_matches('"')).ok_or_else(|| "should be \"auto\", \"tap\" or \"hold\"".to_string())?;
+            Ok(())
+        },
+    },
     Field {
         section: "apps",
         keys: Keys::Apps,

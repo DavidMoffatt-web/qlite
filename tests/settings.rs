@@ -486,7 +486,7 @@ fn every_setting_round_trips_through_its_edit() {
     s.program_hash = true;
     s.virustotal = true;
     s.preview_key = Hotkey::parse("alt+q").unwrap();
-    s.hold_to_preview = true;
+    s.press = qlite::settings::PressMode::Hold;
     for app in qlite::file_managers::ALL {
         s.apps.set(*app, true);
     }

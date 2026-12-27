@@ -34,8 +34,9 @@ use qlite::handover::{ViewerExit, HELPER_WINDOW_CLASS, RAISE_IF_SHOWING, VIEWER_
 use qlite::helper::intake::{self, Request};
 use qlite::helper::runtime::{Apply, Clock, Delivery, Inbox, Log, Logged, Runtime, Shell, Tray, ViewerProcess, Wake};
 use qlite::file_managers::{spec, FileManager, Read};
-use qlite::helper::{hook_check, keep_from_app, Event, HeldKey, HookCheck, Key, Modifiers, PinCheck, SeenModifiers, Selection, TrayCommand, HELPER_MUTEX};
+use qlite::helper::{hook_check, keep_from_app, Event, HeldKey, HookCheck, Key, Modifiers, PinCheck, PressFor, SeenModifiers, Selection, TrayCommand, HELPER_MUTEX};
 use qlite::hotkey::Hotkey;
+use qlite::settings::PressMode;
 use windows::{
     core::{Interface, GUID, VARIANT},
     Win32::{
@@ -67,8 +68,9 @@ static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
 /// The preview key from the settings file ([`Hotkey::pack`]), set before the hook is installed
 /// and again whenever the settings window saves.
 static PREVIEW_KEY: AtomicU32 = AtomicU32::new(vk_space_packed());
-/// `[keys] hold_to_preview`: letting the preview key go closes the Preview.
-static HOLD_TO_PREVIEW: AtomicBool = AtomicBool::new(false);
+/// `[keys] press`: whether letting the preview key go closes the Preview, as the place in
+/// [`PressMode::ALL`].
+static PRESS_MODE: AtomicU32 = AtomicU32::new(0);
 /// `[apps] space_to_app`: plain Space also reaches the apps qlite keeps it from
 /// ([`qlite::file_managers::Spec::keeps_space`]).
 static SPACE_TO_APP: AtomicBool = AtomicBool::new(false);
@@ -79,10 +81,15 @@ const fn vk_space_packed() -> u32 {
     qlite::hotkey::vk::SPACE as u32
 }
 
+/// `[keys] press`, as last applied.
+fn press_mode() -> PressMode {
+    PressMode::ALL.get(PRESS_MODE.load(Ordering::Relaxed) as usize).copied().unwrap_or_default()
+}
+
 /// The `[keys]` and `[apps]` values the hook and the shell side go by.
 fn apply_hook_settings(k: &qlite::settings::HookKeys) {
     PREVIEW_KEY.store(k.preview_key.pack(), Ordering::Relaxed);
-    HOLD_TO_PREVIEW.store(k.hold_to_preview, Ordering::Relaxed);
+    PRESS_MODE.store(k.press as u32, Ordering::Relaxed);
     SPACE_TO_APP.store(k.space_to_app, Ordering::Relaxed);
     file_managers::enable(k.apps);
     quicklook_pipe::enable(k.apps.on(FileManager::QuickLookApps), post);
@@ -1075,7 +1082,9 @@ extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESU
                 post(Event::ArrowReleased);
             }
             // The held preview key, let go, wherever the focus is by now.
-            if k.dwExtraInfo != copy_path::INJECTED && held_key(|h| h.release(k.vkCode as u16)) {
+            if k.dwExtraInfo != copy_path::INJECTED
+                && held_key(|h| h.release(k.vkCode as u16, k.time)).is_some_and(|ms| press_mode().closes_after(ms))
+            {
                 post(Event::PreviewKeyReleased);
             }
         }
@@ -1088,10 +1097,15 @@ extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESU
             }
             let preview_key = Hotkey::unpack(PREVIEW_KEY.load(Ordering::Relaxed));
             let vk = VIRTUAL_KEY(k.vkCode as u16);
-            // A held preview key repeats. Kept from every app: the Preview would close on it if
-            // it has the focus by now, and Ctrl let go before Space would send plain Spaces.
-            if held_key(|h| h.repeats(vk.0, k.time)) {
+            // A held preview key repeats: never a new press. The Helper's own is kept from every
+            // app: the Preview would close on it if it has the focus by now, and Ctrl let go
+            // before Space would send plain Spaces.
+            let repeats = held_key(|h| h.repeats(vk.0, k.time));
+            if repeats == Some(PressFor::Helper) {
                 return LRESULT(1);
+            }
+            if repeats.is_none() && vk.0 == preview_key.vk {
+                held_key(|h| h.press(vk.0, k.time, PressFor::App));
             }
             // The modifiers are read only for the keys the Helper cares about.
             let key = if vk.0 == preview_key.vk {
@@ -1111,6 +1125,13 @@ extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESU
                 if let Some((fg, focused)) = focus_hwnds() {
                     let (focus, fg, focused) = file_managers::focus(fg, focused);
                     let check = hook_check(key, mods, focus);
+                    // Pressed in the Preview, say, which closed on it, and still down now that a
+                    // file manager has the focus: not a new press, and not the file manager's
+                    // either, where Ctrl+D would delete the file.
+                    if repeats.is_some() {
+                        let kept = check == HookCheck::Wanted;
+                        return if kept { LRESULT(1) } else { CallNextHookEx(None, code, wparam, lparam) };
+                    }
                     debug::emit_later(|| DebugEvent::Key {
                         key,
                         waited_ms: waited_ms(k.time),
@@ -1123,8 +1144,8 @@ extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESU
                         } else {
                             post(Event::Key(key));
                         }
-                        if key == Key::Space && HOLD_TO_PREVIEW.load(Ordering::Relaxed) {
-                            held_key(|h| h.press(vk.0, k.time));
+                        if key == Key::Space {
+                            held_key(|h| h.press(vk.0, k.time, PressFor::Helper));
                         }
                         if keep_from_app(key, preview_key.is_plain_space(), SPACE_TO_APP.load(Ordering::Relaxed), focus) {
                             return LRESULT(1);
@@ -1151,7 +1172,7 @@ thread_local! {
 }
 
 thread_local! {
-    /// The preview key while held, with `[keys] hold_to_preview` on (empty with it off).
+    /// The preview key while held.
     static HELD_KEY: std::cell::Cell<HeldKey> = std::cell::Cell::new(HeldKey::default());
 }
 
