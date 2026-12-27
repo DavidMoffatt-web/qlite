@@ -90,6 +90,7 @@ trusted_servers = ["fs01", "files.corp.local", "*.corp.local"]   # pictures from
 everything = false   # experimental file manager support stays off
 filepilot = false
 onecommander = false
+directoryopus = false
 quicklook_apps = false
 
 [media]

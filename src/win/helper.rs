@@ -69,7 +69,8 @@ static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
 static PREVIEW_KEY: AtomicU32 = AtomicU32::new(vk_space_packed());
 /// `[keys] hold_to_preview`: letting the preview key go closes the Preview.
 static HOLD_TO_PREVIEW: AtomicBool = AtomicBool::new(false);
-/// `[apps] space_to_app`: plain Space also reaches File Pilot and One Commander.
+/// `[apps] space_to_app`: plain Space also reaches the apps qlite keeps it from
+/// ([`qlite::file_managers::Spec::keeps_space`]).
 static SPACE_TO_APP: AtomicBool = AtomicBool::new(false);
 /// Posted to [`PIN_WINDOW`]: WPARAM 1 hooks the mouse, 0 unhooks it.
 const WM_WATCH_CLICKS: u32 = WM_APP + 2;
@@ -1214,6 +1215,7 @@ fn selection() -> Selection {
                 let Some(&owner) = PIN_WINDOW.get() else { return Selection::Unknown };
                 copy_path::selection(HWND(owner as *mut _))
             }
+            Read::OpusMessage => super::directory_opus::selection(),
             // No window of these apps is ever found (they have no classes or exes).
             Read::QuickLookPipe => Selection::Unknown,
         }

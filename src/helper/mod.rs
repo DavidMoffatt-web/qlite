@@ -233,7 +233,7 @@ pub fn hook_check(key: Key, mods: Modifiers, focus: Focus) -> HookCheck {
 /// Whether a key the hook passed on is also kept from the app. Only the preview key ever is:
 /// when it isn't plain Space (the user picked it for qlite, and Ctrl+Space would change
 /// Explorer's selection), and in file managers whose own use of Space (File Pilot's side
-/// panel, One Commander's preview) would open alongside qlite's
+/// panel, One Commander's preview, Directory Opus selecting files) would run alongside qlite's
 /// ([`crate::file_managers::Spec::keeps_space`]). Plain Space in Explorer goes on as it
 /// always has, and so does plain Space in those apps when the user asked for it
 /// (`space_to_app`). Explorer's XAML list (Home) always keeps it: there Space drops the

@@ -84,7 +84,7 @@ const ID_NONE: i32 = 231;
 const ID_AUTOPLAY: i32 = 232;
 /// Administrator's window: every type back to each user's choice.
 const ID_FREEALL: i32 = 233;
-const ID_APP: i32 = 240; // .. +3
+const ID_APP: i32 = 240; // .. +4
 const ID_SPACE: i32 = 245;
 const ID_HOLD: i32 = 263;
 const ID_ROWS: i32 = 250;

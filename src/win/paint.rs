@@ -142,24 +142,36 @@ fn rect(r: Rect) -> RECT {
 /// window in one step, so the screen never shows a half-drawn frame (the background filled
 /// but page tiles or the selection not drawn yet) while a drag repaints quickly. The bitmap
 /// lives only for this paint. If it can't be made, paints straight onto `hdc`.
+///
+/// The copy goes out opaque. GDI leaves a pixel's alpha at 0, which Windows ignores in a plain
+/// window, but not in one given a see-through backdrop from outside (Windhawk's Translucent
+/// Windows does it to every program): there the backdrop is added to each colour, and
+/// everything looks washed out.
 pub unsafe fn paint_buffered(hdc: HDC, gdi: &Gdi, frame: &Frame, client: RECT) -> PaintStats {
     let (w, h) = (client.right - client.left, client.bottom - client.top);
     if w <= 0 || h <= 0 {
         return paint_frame(hdc, gdi, frame, client);
     }
     let mem = CreateCompatibleDC(hdc);
-    let bmp = CreateCompatibleBitmap(hdc, w, h);
-    if mem.is_invalid() || bmp.is_invalid() {
-        if !bmp.is_invalid() {
-            let _ = DeleteObject(bmp);
-        }
-        if !mem.is_invalid() {
-            let _ = DeleteDC(mem);
-        }
+    if mem.is_invalid() {
         return paint_frame(hdc, gdi, frame, client);
     }
+    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+    let bmp = match CreateDIBSection(hdc, &bitmap_info(w, h), DIB_RGB_COLORS, &mut bits, None, 0) {
+        Ok(bmp) if !bits.is_null() => bmp,
+        _ => {
+            let _ = DeleteDC(mem);
+            return paint_frame(hdc, gdi, frame, client);
+        }
+    };
     let old = SelectObject(mem, bmp);
     let st = paint_frame(mem, gdi, frame, client);
+    // GDI may still be drawing: it finishes before the pixels are touched here.
+    let _ = GdiFlush();
+    // SAFETY: a 32-bit bitmap of w by h, its rows unpadded, alive until it is deleted below.
+    for px in std::slice::from_raw_parts_mut(bits.cast::<u32>(), w as usize * h as usize) {
+        *px |= 0xFF00_0000;
+    }
     let _ = BitBlt(hdc, client.left, client.top, w, h, mem, client.left, client.top, SRCCOPY);
     SelectObject(mem, old);
     let _ = DeleteObject(bmp);
@@ -346,3 +358,8 @@ fn bitmap_info(w: i32, h: i32) -> BITMAPINFO {
         ..Default::default()
     }
 }
+
+/// Checks with Windows' GDI (`cargo test --bin qlite` on Windows).
+#[cfg(test)]
+#[path = "../../tests/win/paint_checks.rs"]
+mod checks;

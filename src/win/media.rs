@@ -36,7 +36,7 @@ use qlite::documents::{
 use windows::{
     core::{implement, w, Interface, BSTR, GUID, HRESULT, IUnknown, PCWSTR, PROPVARIANT},
     Win32::{
-        Foundation::{BOOL, E_FAIL, E_NOTIMPL, S_FALSE, S_OK, STG_E_ACCESSDENIED, STG_E_INVALIDFUNCTION},
+        Foundation::{BOOL, E_FAIL, E_NOTIMPL, E_OUTOFMEMORY, S_FALSE, S_OK, STG_E_ACCESSDENIED, STG_E_INVALIDFUNCTION},
         Media::MediaFoundation::*,
         System::{
             Com::{
@@ -106,6 +106,7 @@ fn reason(e: &windows::core::Error) -> String {
         MF_E_UNSUPPORTED_BYTESTREAM_TYPE | MF_E_UNSUPPORTED_FORMAT | MF_E_INVALIDMEDIATYPE | MF_E_UNSUPPORTED_SCHEME => {
             "Windows can't play this kind of file".to_string()
         }
+        E_OUTOFMEMORY => "There wasn't enough memory to play this file (0x8007000E)".to_string(),
         MF_E_INVALID_FILE_FORMAT | MF_E_INVALID_FORMAT => "This file is damaged or isn't what its name says".to_string(),
         _ => format!("Windows couldn't play this file ({:#010X})", e.code().0 as u32),
     }

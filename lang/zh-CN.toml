@@ -156,6 +156,7 @@ draft = true
 "Space, the arrows and clicks in its results (1.5). In 1.4, Space only, read through the clipboard." = "1.5 版支持空格、方向键和在结果中点击。1.4 版只支持空格，通过剪贴板读取。"
 "qlite presses Ctrl+Shift+C to read the path, then puts your clipboard back." = "qlite 会按 Ctrl+Shift+C 读取路径，然后恢复剪贴板内容。"
 "The same way as File Pilot. Space only; the arrows don't follow." = "与 File Pilot 方式相同。只支持空格，不跟随方向键。"
+"Space, the arrows and clicks in its file list. qlite asks Opus which file is selected." = ""
 "RustyFiles, Arke (apps that send files to QuickLook)" = "RustyFiles、Arke（向 QuickLook 发送文件的应用）"
 "qlite answers in QuickLook's place: turn on the app's QuickLook option, and quit QuickLook." = "qlite 代替 QuickLook 响应：请开启应用中的 QuickLook 选项，并退出 QuickLook。"
 

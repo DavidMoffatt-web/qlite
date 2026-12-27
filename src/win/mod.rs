@@ -9,6 +9,7 @@ mod container;
 mod copy_out;
 mod copy_path;
 mod decoder_broker;
+mod directory_opus;
 mod cursor;
 mod file_managers;
 mod fonts;

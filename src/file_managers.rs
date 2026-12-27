@@ -27,6 +27,8 @@ pub enum FileManager {
     FilePilot,
     /// One Commander.
     OneCommander,
+    /// Directory Opus.
+    DirectoryOpus,
     /// Apps that hand the file to QuickLook over its pipe themselves (RustyFiles, Arke): no
     /// window to watch, the Helper answers on QuickLook's pipe ([`crate::quicklook_pipe`]).
     QuickLookApps,
@@ -40,6 +42,7 @@ pub const ALL: &[FileManager] = &[
     FileManager::Everything,
     FileManager::FilePilot,
     FileManager::OneCommander,
+    FileManager::DirectoryOpus,
     FileManager::QuickLookApps,
 ];
 
@@ -58,6 +61,8 @@ pub enum Read {
     /// Press the app's copy-path keys (Ctrl+Shift+C) and read the clipboard, then put the
     /// user's clipboard back ([`parse_copied`]). Borrows the clipboard, so Space only.
     CopyPathKeys,
+    /// Ask Directory Opus with a message; it answers with XML ([`parse_opus`]).
+    OpusMessage,
     /// Nothing to read: the app sends the file to QuickLook's pipe itself, on its own Space
     /// and as its selection moves. The keyboard hook never acts for it.
     QuickLookPipe,
@@ -165,6 +170,18 @@ pub const fn spec(m: FileManager) -> Spec {
             note: phrase!("The same way as File Pilot. Space only; the arrows don't follow."),
             exes: &["OneCommander.exe"],
             ..COPY_PATH_APP
+        },
+        FileManager::DirectoryOpus => Spec {
+            setting: Some("directoryopus"),
+            name: "Directory Opus",
+            label: "Directory Opus",
+            note: phrase!("Space, the arrows and clicks in its file list. qlite asks Opus which file is selected."),
+            classes: &["dopus.lister"],
+            focus: FocusRule::NoCaret,
+            read: Read::OpusMessage,
+            // Opus's own Space changes the selection qlite is about to ask for.
+            keeps_space: true,
+            ..SHELL_VIEW
         },
         FileManager::QuickLookApps => Spec {
             setting: Some("quicklook_apps"),
@@ -282,8 +299,8 @@ const EVERYTHING_14_RESULTS_CLASS: &str = "SysListView32";
 
 /// Where the focus is in `m`'s window. `focus_class` is the focused window's class; `cue`
 /// is asked only for apps that need a second look: whether Everything's hidden result-list
-/// window is there (1.5; 1.4 goes by the focused class), or whether a copy-path app shows a
-/// text caret.
+/// window is there (1.5; 1.4 goes by the focused class), or whether an app that
+/// draws its own controls shows a text caret.
 pub fn focus_on(m: FileManager, focus_class: &str, cue: impl FnOnce() -> bool) -> FocusOn {
     match spec(m).focus {
         FocusRule::ItemsViewClass if ITEMS_VIEW_CLASSES.contains(&focus_class) => FocusOn::Items,
@@ -323,6 +340,37 @@ pub fn parse_copied(text: &str) -> Selection {
 /// The path in a hidden window's text (Everything's focused result).
 pub fn window_text_path(text: &str) -> Selection {
     one_path(text.trim_matches(|c: char| c.is_whitespace() || c == '\0'))
+}
+
+/// Directory Opus's answer to `listsel`: XML with an `<items>` holding one `<item path="...">`
+/// for each selected file or folder.
+pub fn parse_opus(xml: &str) -> Selection {
+    use quick_xml::{events::Event, Reader, XmlVersion};
+    let mut reader = Reader::from_str(xml);
+    let mut answered = false;
+    let mut selected = Selection::Nothing;
+    loop {
+        let e = match reader.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) => e,
+            Ok(Event::Eof) => return if answered { selected } else { Selection::Unknown },
+            Ok(_) => continue,
+            Err(_) => return Selection::Unknown,
+        };
+        match e.name().as_ref() {
+            "items" => answered = true,
+            "item" => {
+                if selected != Selection::Nothing {
+                    return Selection::Many;
+                }
+                let path = e.attributes().flatten().find(|a| a.key.as_ref() == "path");
+                let Some(path) = path.and_then(|a| Some(a.normalized_value(XmlVersion::Implicit1_0).ok()?.into_owned())) else { continue };
+                // A folder may end in a backslash; a drive keeps its own.
+                let path = if path.len() > 3 { path.trim_end_matches('\\') } else { &path };
+                selected = one_path(path);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A full Windows path (drive or UNC). Checked by hand so the rule is the same on every

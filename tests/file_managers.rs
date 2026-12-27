@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use qlite::file_managers::{by_class, by_exe, focus_on, parse_copied, spec, window_text_path, FileManager, FocusOn, Read, Switches, ALL};
+use qlite::file_managers::{by_class, by_exe, focus_on, parse_copied, parse_opus, spec, window_text_path, FileManager, FocusOn, Read, Switches, ALL};
 use qlite::helper::Selection;
 
 fn on(apps: &[FileManager]) -> Switches {
@@ -65,10 +65,10 @@ fn every_opt_in_app_has_a_settings_key_and_a_label() {
     let opt_in: Vec<_> = ALL.iter().filter(|m| spec(**m).setting.is_some()).collect();
     assert_eq!(
         opt_in,
-        [&FileManager::Everything, &FileManager::FilePilot, &FileManager::OneCommander, &FileManager::QuickLookApps]
+        [&FileManager::Everything, &FileManager::FilePilot, &FileManager::OneCommander, &FileManager::DirectoryOpus, &FileManager::QuickLookApps]
     );
     let keys: Vec<_> = opt_in.iter().map(|m| spec(**m).setting.unwrap()).collect();
-    assert_eq!(keys, ["everything", "filepilot", "onecommander", "quicklook_apps"], "the settings file's keys stay as they were");
+    assert_eq!(keys, ["everything", "filepilot", "onecommander", "directoryopus", "quicklook_apps"], "the settings file's keys stay as they were");
     for m in opt_in {
         assert!(!spec(*m).label.is_empty() && !spec(*m).note.is_empty(), "{m:?}");
         assert_eq!(FileManager::from_setting(spec(*m).setting.unwrap()), Some(*m));
@@ -85,6 +85,7 @@ fn each_kind_reads_its_selection_its_own_way() {
     assert_eq!(spec(FileManager::Everything).read, Read::WindowText);
     assert_eq!(spec(FileManager::FilePilot).read, Read::CopyPathKeys);
     assert_eq!(spec(FileManager::OneCommander).read, Read::CopyPathKeys);
+    assert_eq!(spec(FileManager::DirectoryOpus).read, Read::OpusMessage);
     assert_eq!(spec(FileManager::QuickLookApps).read, Read::QuickLookPipe);
 }
 
@@ -101,11 +102,11 @@ fn quicklook_apps_have_no_window_the_hook_could_act_in() {
 }
 
 #[test]
-fn only_clipboard_apps_keep_space_and_skip_arrows_and_clicks() {
+fn only_clipboard_apps_skip_arrows_and_clicks_and_apps_with_a_space_of_their_own_keep_it() {
     for m in ALL {
         let clipboard = spec(*m).read == Read::CopyPathKeys;
         assert_eq!(spec(*m).follows_selection, !clipboard, "{m:?}");
-        assert_eq!(spec(*m).keeps_space, clipboard, "{m:?}");
+        assert_eq!(spec(*m).keeps_space, clipboard || *m == FileManager::DirectoryOpus, "{m:?}");
     }
 }
 
@@ -165,6 +166,36 @@ fn copied_text_is_one_path_or_several() {
     assert_eq!(parse_copied(""), Selection::Nothing);
     assert_eq!(parse_copied("\r\n  \r\n"), Selection::Nothing);
     assert_eq!(parse_copied("just some words"), Selection::Nothing);
+}
+
+#[test]
+fn directory_opus_is_known_by_its_window_class_only_while_switched_on() {
+    let opus = on(&[FileManager::DirectoryOpus]);
+    assert_eq!(by_class("dopus.lister", opus), Some(FileManager::DirectoryOpus));
+    assert_eq!(by_class("dopus.lister", Switches::default()), None);
+    // Its other windows (Preferences, the viewer) keep their Space.
+    assert_eq!(by_class("#32770", opus), Some(FileManager::FileDialog));
+    assert_eq!(by_class("DOpus.ParentWindow", opus), None);
+    assert!(!opus.any_copy_path());
+    assert_eq!(focus_on(FileManager::DirectoryOpus, "anything", || false), FocusOn::Items);
+    assert_eq!(focus_on(FileManager::DirectoryOpus, "anything", || true), FocusOn::TextBox, "renaming or typing a path");
+}
+
+#[test]
+fn directory_opus_answers_with_the_selected_items() {
+    let answer = |items: &str| format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<results command=\"listsel\" result=\"1\">\n<items path=\"C:\\a\">{items}</items>\n</results>");
+    let one = |p: &str| Selection::One(PathBuf::from(p));
+    assert_eq!(parse_opus(&answer(r#"<item name="b.txt" path="C:\a\b.txt" />"#)), one("C:\\a\\b.txt"));
+    assert_eq!(parse_opus(&answer(r#"<item path="C:\R&amp;D\it&apos;s é 好.pdf"/>"#)), one("C:\\R&D\\it's é 好.pdf"));
+    assert_eq!(parse_opus(&answer(r#"<item path="\\server\share\x.png"></item>"#)), one("\\\\server\\share\\x.png"));
+    assert_eq!(parse_opus(&answer(r#"<item path="C:\folder\"/>"#)), one("C:\\folder"));
+    assert_eq!(parse_opus(&answer(r#"<item path="C:\"/>"#)), one("C:\\"));
+    assert_eq!(parse_opus(&answer(r#"<item path="C:\1"/><item path="C:\2"/>"#)), Selection::Many);
+    assert_eq!(parse_opus(&answer("")), Selection::Nothing);
+    assert_eq!(parse_opus(&answer(r#"<item path="lib://Documents"/>"#)), Selection::Nothing, "not a file's path");
+    for bad in ["", "no xml", "<results/>", "<items><item path=\"C:\\a"] {
+        assert_eq!(parse_opus(bad), Selection::Unknown, "{bad}");
+    }
 }
 
 #[test]

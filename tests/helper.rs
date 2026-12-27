@@ -584,7 +584,7 @@ fn space_is_kept_from_copy_path_apps_and_for_a_picked_key_only() {
     use qlite::file_managers::{FileManager, FocusOn};
     use qlite::helper::{keep_from_app, Focus, Key};
     let explorer = shell_focus("CabinetWClass", "DirectUIHWND");
-    for app in [FileManager::FilePilot, FileManager::OneCommander] {
+    for app in [FileManager::FilePilot, FileManager::OneCommander, FileManager::DirectoryOpus] {
         let pilot = Focus { manager: Some(app), on: FocusOn::Items };
         assert!(keep_from_app(Key::Space, true, false, pilot), "{app:?}'s own Space action stays shut");
         assert!(!keep_from_app(Key::Space, true, true, pilot), "unless space_to_app lets it through");
