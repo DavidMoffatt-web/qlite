@@ -80,17 +80,21 @@ impl Channel {
 }
 
 /// What makes a version a pre-release: `-beta.N` or `-test.N`, N counting up as builds are made.
+///
+/// Test and beta builds share one count (the public build's run number), so the higher N is the
+/// later build whichever it is: `n` comes first, for the comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pre {
+    pub n: u32,
     /// Beta or Test (never Stable).
     pub channel: Channel,
-    pub n: u32,
 }
 
 /// A release number, `major.minor.patch`, with `-beta.N` or `-test.N` after it for a
-/// pre-release. Compared numerically, and as semantic versioning does: a pre-release comes
-/// before the release of the same number, and a test build after the beta of the same number
-/// (test is promoted to beta, so a beta never holds anything newer than the test builds).
+/// pre-release. Compared numerically: a pre-release comes before the release of the same number,
+/// and one pre-release before another by when it was built (see [`Pre`]). Semantic versioning
+/// would put every test build after every beta, and someone who moved from Test to Beta would
+/// never be offered another beta.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version(pub u32, pub u32, pub u32, pub Option<Pre>);
 
@@ -265,14 +269,20 @@ pub fn tag_from_location(location: &str) -> Option<Version> {
 
 /// The newest release in the releases feed that `channel` takes: the versions of every link to
 /// one of this repository's `releases/tag/vX.Y.Z` pages. None if it lists none.
+///
+/// A test build goes before a beta of the same number, even a later one: a beta is a test build
+/// promoted, so on Test it would only be the same build again.
 pub fn newest_in_feed(feed: &str, channel: Channel) -> Option<Version> {
     let marker = format!("{RELEASES}/tag/v");
+    let rank = |v: Version| ((v.0, v.1, v.2), !v.is_pre(), v.3.map(|pre| (pre.channel, pre.n)));
     let mut newest: Option<Version> = None;
     for (at, _) in feed.match_indices(&marker) {
         let rest = feed.cut(at + marker.len()..);
         let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-')).unwrap_or(rest.len());
         if let Some(v) = Version::parse(rest.cut(..end)).filter(|v| channel.takes(*v)) {
-            newest = newest.max(Some(v));
+            if newest.map_or(true, |best| rank(v) > rank(best)) {
+                newest = Some(v);
+            }
         }
     }
     newest

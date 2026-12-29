@@ -618,13 +618,13 @@ fn pre_release_versions_read_and_print_as_their_tags_say() {
 }
 
 #[test]
-fn a_pre_release_comes_before_its_release_and_test_after_beta() {
+fn a_pre_release_comes_before_its_release_and_after_the_builds_before_it() {
     let stable = Version(0, 2, 1, None);
     let beta = pre(0, 2, 1, Channel::Beta, 3);
     let test = pre(0, 2, 1, Channel::Test, 1);
     assert!(Version(0, 2, 0, None) < beta);
-    assert!(beta < test);
-    assert!(test < stable);
+    assert!(test < beta && beta < pre(0, 2, 1, Channel::Test, 4));
+    assert!(test < stable && beta < stable);
     assert!(pre(0, 2, 1, Channel::Test, 10) > pre(0, 2, 1, Channel::Test, 9));
     assert!(stable < pre(0, 2, 2, Channel::Test, 1));
 }
@@ -673,6 +673,20 @@ fn the_feed_gives_the_newest_release_each_channel_takes() {
     let released = FEED.replace("v0.2.0\"", "v0.2.1\"");
     assert_eq!(newest_in_feed(&released, Channel::Test), Some(Version(0, 2, 1, None)));
     assert_eq!(newest_in_feed("<feed></feed>", Channel::Test), None);
+}
+
+/// The builds as they were on 2026-12-29: test 201 was told it was the latest on Beta.
+#[test]
+fn moving_between_test_and_beta_offers_later_code_and_never_the_same_again() {
+    let link = |tag: &str| format!("<link href=\"https://github.com/DavidMoffatt-web/qlite/releases/tag/{tag}\"/>");
+    let feed: String = ["v0.3.2-test.215", "v0.3.2-beta.216", "v0.3.2-test.213", "v0.3.2-beta.214", "v0.3.1"].map(link).concat();
+    let (test, beta) = (|n| pre(0, 3, 2, Channel::Test, n), |n| pre(0, 3, 2, Channel::Beta, n));
+    let offered = |now: Version, channel| newest_in_feed(&feed, channel).filter(|v| *v > now);
+    assert_eq!(offered(test(201), Channel::Beta), Some(beta(216)));
+    assert_eq!(offered(beta(214), Channel::Test), Some(test(215)));
+    // Beta 216 is test 215, promoted.
+    assert_eq!(offered(test(215), Channel::Test), None);
+    assert_eq!(offered(beta(216), Channel::Test), None);
 }
 
 #[test]
