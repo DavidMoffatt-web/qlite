@@ -58,11 +58,28 @@ impl Svg {
             opt.font_family = "Segoe UI".to_string();
             opt.fontdb = Arc::new(db);
         }
+        if !noise_is_sound(bytes) {
+            return Err("This SVG drawing is damaged".to_string());
+        }
         let tree = usvg::Tree::from_data(bytes, &opt).map_err(|e| format!("This SVG drawing can't be read: {e}"))?;
         let s = tree.size();
         let natural = Size { width: (s.width().round() as i32).max(1), height: (s.height().round() as i32).max(1) };
         Ok(Svg { tree, size: vector_size(natural) })
     }
+}
+
+/// Whether every noise filter in a drawing has a frequency that is a number. usvg 0.50 panics on
+/// one too big to be ("1E+309"), which would end the Viewer.
+fn noise_is_sound(bytes: &[u8]) -> bool {
+    // Read once more, and only where there is one: hardly any drawing has.
+    if memchr::memmem::find(bytes, b"baseFrequency").is_none() {
+        return true;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else { return true };
+    let options = usvg::roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+    let Ok(xml) = usvg::roxmltree::Document::parse_with_options(text, options) else { return true };
+    let sound = |v: &str| v.split([' ', ',', '\t', '\r', '\n']).filter(|n| !n.is_empty()).all(|n| n.parse::<f32>().is_ok_and(f32::is_finite));
+    xml.descendants().filter_map(|n| n.attribute("baseFrequency")).all(sound)
 }
 
 /// How an `<image>` link is loaded: `data:` pictures as usvg does; a path only if `links`
@@ -71,15 +88,18 @@ impl Svg {
 /// user's credentials.
 fn pictures(links: Option<&Check>) -> usvg::ImageHrefResolver<'_> {
     let decode = usvg::ImageHrefResolver::default_data_resolver();
+    let data_url = usvg::ImageHrefResolver::default_data_resolver();
     usvg::ImageHrefResolver {
-        resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+        resolve_data: Box::new(move |mime, data, opt| {
+            if noise_is_sound(&data) { data_url(mime, data, opt) } else { None }
+        }),
         resolve_string: Box::new(move |href, opt| {
             let links = links?;
             let path = links.file(href)?;
             // Read here (through the check, so a Viewer in an AppContainer gets it from the
             // Helper), then decoded as usvg would: "text/plain" makes it look at the bytes.
             let bytes = links.read_picture(&path, u64::MAX)?;
-            decode("text/plain", Arc::new(bytes), opt)
+            if noise_is_sound(&bytes) { decode("text/plain", Arc::new(bytes), opt) } else { None }
         }),
     }
 }

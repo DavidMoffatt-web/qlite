@@ -32,7 +32,9 @@ use windows::{
 /// Startup entries: values under this key run at sign-in, under HKCU for one user and under
 /// HKLM for everyone.
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const WM_TRAY: u32 = WM_APP + 1;
+qlite::distinct! { u32;
+    const WM_TRAY = WM_APP + 1;
+}
 const ICON_ID: u32 = 1;
 const CMD_STARTUP: usize = 2;
 const CMD_SETTINGS: usize = 3;

@@ -178,6 +178,7 @@ fn everything_results(everything: HWND) -> Option<HWND> {
 /// 1.5): no clipboard, no COM. Everything 1.4 has no such window, so it is asked to copy
 /// the selected path, and the clipboard is put back after (Space only: see
 /// [`qlite::file_managers::FocusOn::ItemsSpaceOnly`]). `owner` is the clipboard owner for that.
+#[expect(clippy::disallowed_methods, reason = "on the Helper's worker, which has no window")]
 pub fn window_text_selection(fg: HWND, owner: Option<HWND>) -> Selection {
     let Some(results) = everything_results(fg) else {
         let Some(owner) = owner else { return Selection::Unknown };

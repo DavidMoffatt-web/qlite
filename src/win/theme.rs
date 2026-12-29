@@ -93,6 +93,7 @@ pub(super) fn build() -> u32 {
 /// Windows has no documented switch for this. Explorer and Notepad use uxtheme's
 /// SetPreferredAppMode (ordinal 135) and FlushMenuThemes (ordinal 136), present since
 /// Windows 10 1903 (build 18362); on older Windows, or if they are missing, menus stay light.
+#[expect(clippy::disallowed_methods, reason = "SetDefaultDllDirectories limits it to System32 from the start")]
 pub fn menus(choice: Choice) {
     if build() < 18362 {
         return;

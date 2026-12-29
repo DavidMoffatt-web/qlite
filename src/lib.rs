@@ -8,7 +8,9 @@
 pub mod bench;
 pub mod cli;
 pub mod copy_out;
+pub mod cut;
 pub mod debug;
+pub mod distinct;
 pub mod documents;
 pub mod file_managers;
 pub mod file_dialog;
@@ -30,6 +32,8 @@ pub mod scrollbar;
 pub mod settings;
 pub mod shown;
 pub mod test_copy;
+pub mod threads;
+pub mod ui_cell;
 pub mod update;
 pub mod update_cleanup;
 pub mod wheel;

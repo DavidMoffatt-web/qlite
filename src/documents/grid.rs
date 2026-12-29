@@ -4,6 +4,7 @@
 //!
 //! Only the cells inside the viewport are asked for, so a source can decode lazily.
 
+use crate::cut::Cut;
 use super::{theme::Palette, Align, Color, Family, Frame, Item, Measure, Rect, Size, Steps, TextStyle, Viewport};
 
 // Grid metrics at 96 dpi, zoom 1. Sources without their own sizes get COL_W by ROW_H cells.
@@ -440,7 +441,7 @@ impl Lay<'_> {
             w += self.pad - 1;
         }
         let room = w;
-        if !cell.wrap && (cell.shrink || cell.number) && cell.text.chars().count() as i32 * style.size / 2 >= room {
+        if !cell.wrap && (cell.shrink || cell.number) && cell.text.chars().count() as i64 * i64::from(style.size) / 2 >= i64::from(room) {
             let tw = self.m.text_width(&cell.text, &style);
             if tw > room && cell.shrink {
                 // Font widths do not scale exactly with size (hinting), so measure again
@@ -476,7 +477,7 @@ impl Lay<'_> {
         let mut lines = Vec::new();
         for para in cell.text.split('\n') {
             for range in super::wrap::wrap(para, w, &style, self.m) {
-                lines.push(para[range].trim_end().to_string());
+                lines.push(para.cut(range).trim_end().to_string());
             }
         }
         let block = (lines.len() as i32 - 1) * step + line;
@@ -503,7 +504,7 @@ impl Lay<'_> {
                 continue;
             }
             // Line breaks show as nothing on one line, as in an unwrapped Excel cell.
-            let text = cell.text[at..end].replace(['\r', '\n'], "");
+            let text = cell.text.cut(at..end).replace(['\r', '\n'], "");
             let st = TextStyle { align: Align::Left, ..self.style_with(cell, run.font.or(cell.font)) };
             let tw = self.m.text_width(&text, &st);
             total += tw;

@@ -10,6 +10,7 @@
 pub mod sfnt;
 pub mod woff;
 
+use crate::cut::Cut;
 use std::{
     any::Any,
     path::Path,
@@ -225,7 +226,7 @@ impl Font {
 
 fn clip(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {
-        Some((i, _)) => format!("{}\u{2026}", s[..i].trim_end()),
+        Some((i, _)) => format!("{}\u{2026}", s.cut(..i).trim_end()),
         None => s.to_string(),
     }
 }

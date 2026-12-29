@@ -5,6 +5,7 @@
 //! Photos embedded in the file are decoded only when they scroll into view. Photos given as a
 //! web link are never fetched.
 
+use crate::cut::Cut;
 use std::path::Path;
 
 use super::{
@@ -191,11 +192,11 @@ fn birthday(v: &str) -> String {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let digits: String = v.split('T').next().unwrap_or("").chars().filter(|c| c.is_ascii_digit()).collect();
     let (year, rest) = match (v.starts_with("--"), digits.len()) {
-        (true, 4) => (None, &digits[..]),
-        (false, 8) => (Some(&digits[..4]), &digits[4..]),
+        (true, 4) => (None, digits.cut(..)),
+        (false, 8) => (Some(digits.cut(..4)), digits.cut(4..)),
         _ => return v.to_string(),
     };
-    let (m, d) = (rest[..2].parse::<usize>().unwrap_or(0), rest[2..].parse::<u32>().unwrap_or(0));
+    let (m, d) = (rest.cut(..2).parse::<usize>().unwrap_or(0), rest.cut(2..).parse::<u32>().unwrap_or(0));
     if !(1..=12).contains(&m) || d == 0 {
         return v.to_string();
     }

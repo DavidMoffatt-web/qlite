@@ -4,6 +4,7 @@
 //! Formats parse their own dialect (WordprocessingML, PresentationML) with these; how the text
 //! looks lives in [`flow::style`](super::flow::style).
 
+use crate::cut::Cut;
 use std::{collections::HashMap, io::Read, path::Path};
 
 use quick_xml::events::{BytesRef, BytesStart, Event};
@@ -136,7 +137,7 @@ impl Package {
     /// The relationships of part `name` ("" for the package itself), by id.
     pub fn rels(&mut self, name: &str) -> HashMap<String, Rel> {
         let (dir, file) = match name.rfind('/') {
-            Some(i) => (&name[..i], &name[i + 1..]),
+            Some(i) => (name.cut(..i), name.cut(i + 1..)),
             None => ("", name),
         };
         let rels_name = if dir.is_empty() { format!("_rels/{file}.rels") } else { format!("{dir}/_rels/{file}.rels") };

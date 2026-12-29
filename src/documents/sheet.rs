@@ -16,7 +16,7 @@ mod xlsx_formats;
 
 use std::{
     collections::HashMap,
-    io::BufReader,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
 };
@@ -284,8 +284,12 @@ pub const MAX_WHOLE_READ: u64 = 5 << 20;
 /// Largest size the parts of a workbook that are read whole may unpack to: the shared strings,
 /// styles and workbook parts of an xlsx or xlsb, and the content of an ods. A few MB on disk
 /// can unpack to GBs; a workbook past this gets a File card. (Worksheets are read as a
-/// stream, so they have no such limit.)
+/// stream, so they have no such limit unless they are [`PACKED_TIGHT`].)
 pub const MAX_UNPACKED: u64 = 64 << 20;
+/// How many times smaller than its contents a big worksheet has to be to count as filler. Rows
+/// of cells pack about 10 times smaller, the emptiest perhaps 50; a run of one character, which
+/// the reader has to hold whole, packs up to 1000.
+const PACKED_TIGHT: u64 = 250;
 
 /// Refuses a zip-packed workbook with a part that is read whole and unpacks past
 /// [`MAX_UNPACKED`]. Anything else, also a file that isn't a zip, is left for the reader.
@@ -294,18 +298,134 @@ fn check_unpacked(path: &Path) -> Result<(), String> {
     let Ok(mut zip) = zip::ZipArchive::new(BufReader::new(file)) else { return Ok(()) };
     let whole = |name: &str| {
         let name = name.to_ascii_lowercase();
-        !name.contains("/worksheets/") && (name.ends_with(".xml") || name.ends_with(".bin") || name.ends_with(".rels"))
+        let read = name.ends_with(".xml") || name.ends_with(".bin") || name.ends_with(".rels");
+        read.then(|| !name.contains("/worksheets/"))
     };
-    let read_whole: Vec<usize> =
-        (0..zip.len()).filter(|&i| matches!(zip.name_for_index(i), Some(Ok(n)) if whole(&n))).collect();
-    for i in read_whole {
+    let read: Vec<(usize, bool)> =
+        (0..zip.len()).filter_map(|i| zip.name_for_index(i)?.ok().and_then(|n| whole(&n)).map(|w| (i, w))).collect();
+    for (i, whole) in read {
         // The reader stops with an error at the size the directory gives, so a part can't
         // unpack to more than it says here.
-        if zip.by_index_raw(i).is_ok_and(|part| part.size() > MAX_UNPACKED) {
+        let too_much = |size: u64, packed: u64| size > MAX_UNPACKED && (whole || size / PACKED_TIGHT > packed);
+        if zip.by_index_raw(i).is_ok_and(|part| too_much(part.size(), part.compressed_size())) {
             return Err("This workbook is too large to preview".to_string());
         }
     }
-    Ok(())
+    let checked = match zip.by_name("content.xml") {
+        Ok(content) => check_repeats(content),
+        Err(_) => Ok(()),
+    };
+    checked
+}
+
+/// Most cells an ods may come to once its repeats are written out, all its sheets together. A
+/// few KB can ask for a row of 16,000 cells a million times over, and calamine writes them all
+/// out before anything shows.
+const MAX_ODS_CELLS: u64 = 2_000_000;
+
+/// Refuses an ods whose repeated rows and cells come to more than [`MAX_ODS_CELLS`]. Rows and
+/// cells that are empty to the end cost nothing: every ods ends with a million of those.
+///
+/// The reader goes through all of the content again after this, so only the rows that repeat
+/// something that counts are taken apart here; the rest hold no more than they say.
+fn check_repeats(content: impl std::io::Read) -> Result<(), String> {
+    let (repeated, row_end) = (memchr::memmem::Finder::new("-repeated"), memchr::memmem::Finder::new("table-row>"));
+    let mut content = BufReader::with_capacity(1 << 16, content);
+    let mut tally = Repeats { rows: 1, ..Repeats::default() };
+    let mut buf = Vec::new();
+    // Up to here `buf` holds no end of a row.
+    let mut seen = 0;
+    loop {
+        let more = content.fill_buf().map_or(0, |b| {
+            buf.extend_from_slice(b);
+            b.len()
+        });
+        content.consume(more);
+        let mut done = 0;
+        while let Some(at) = row_end.find(&buf[seen..]) {
+            let end = seen + at + row_end.needle().len();
+            let row = &buf[done..end];
+            if tally.in_row || repeated.find(row).is_some_and(|at| !only_pads_the_end(row, at)) {
+                tally.add(row);
+            }
+            if !tally.in_row {
+                (tally.rows, tally.width, tally.filled) = (1, 0, 0);
+            }
+            (done, seen) = (end, end);
+        }
+        if more == 0 {
+            tally.add(&buf[done..]); // rows whose end is written another way
+        }
+        if tally.cells > MAX_ODS_CELLS {
+            return Err("This workbook is too large to preview".to_string());
+        }
+        if more == 0 {
+            return Ok(()); // the end, or damage, which the reader reports better
+        }
+        buf.drain(..done);
+        seen = buf.len().saturating_sub(row_end.needle().len());
+    }
+}
+
+/// Whether all `row` repeats is one empty cell that ends it, its `-repeated` being at `at`:
+/// that comes to nothing. Excel ends every row so, and taking each apart took as long as
+/// reading the sheet.
+fn only_pads_the_end(row: &[u8], at: usize) -> bool {
+    let Some(cell) = memchr::memrchr(b'<', &row[..at]) else { return false };
+    let (cell, repeats) = (&row[cell..], &row[at + 1..]);
+    // With its quotes in pairs, the cell isn't part of another's attribute.
+    cell.starts_with(b"<table:table-cell ")
+        && memchr::memmem::find(repeats, b"-repeated").is_none()
+        && memchr::memchr_iter(b'<', &cell[1..]).all(|i| cell.get(i + 2) == Some(&b'/'))
+        && [&b"value-type"[..], b"formula", b"'"].iter().all(|n| memchr::memmem::find(cell, n).is_none())
+        && memchr::memchr_iter(b'"', cell).count() % 2 == 0
+}
+
+/// What an ods's repeats come to.
+#[derive(Default)]
+struct Repeats {
+    cells: u64,
+    in_row: bool,
+    /// The row being read: how often it repeats, how wide it is, and as far as something shows.
+    rows: u64,
+    width: u64,
+    filled: u64,
+}
+
+impl Repeats {
+    /// Counts the cells in `xml`, a piece of the content that ends where a row does.
+    fn add(&mut self, xml: &[u8]) {
+        use quick_xml::events::Event;
+        let repeats = |e: &quick_xml::events::BytesStart, name: &[u8]| -> u64 {
+            xlsx_formats::attr(e, name).and_then(|v| v.parse().ok()).unwrap_or(1)
+        };
+        let mut r = quick_xml::Reader::from_reader(xml);
+        r.config_mut().check_end_names = false;
+        r.config_mut().allow_unmatched_ends = true;
+        let mut buf = Vec::new();
+        loop {
+            match r.read_event_into(&mut buf) {
+                Ok(Event::Start(e)) if e.local_name().as_ref().as_bytes() == b"table-row" => {
+                    (self.in_row, self.rows, self.width, self.filled) = (true, repeats(&e, b"number-rows-repeated"), 0, 0);
+                }
+                Ok(Event::Start(e) | Event::Empty(e)) if matches!(e.local_name().as_ref().as_bytes(), b"table-cell" | b"covered-table-cell") => {
+                    self.width = self.width.saturating_add(repeats(&e, b"number-columns-repeated"));
+                    if xlsx_formats::attr(&e, b"value-type").is_some() || xlsx_formats::attr(&e, b"formula").is_some() {
+                        self.filled = self.width;
+                    }
+                }
+                // A cell's text.
+                Ok(Event::Start(e)) if e.local_name().as_ref().as_bytes() == b"p" => self.filled = self.width,
+                Ok(Event::End(e)) if e.local_name().as_ref().as_bytes() == b"table-row" => {
+                    self.cells = self.cells.saturating_add(self.rows.saturating_mul(self.filled));
+                    self.in_row = false;
+                }
+                Ok(Event::Eof) | Err(_) => return,
+                _ => {}
+            }
+            buf.clear();
+        }
+    }
 }
 
 fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {

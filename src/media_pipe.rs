@@ -500,7 +500,7 @@ where
     let (open_tx, opened) = mpsc::channel();
     {
         let waiting = waiting.clone();
-        std::thread::spawn(move || {
+        let reading = crate::threads::spawn("media-steps", move || {
             let mut r = BufReader::new(input);
             let mut open_tx = Some(open_tx);
             loop {
@@ -525,6 +525,9 @@ where
             waiting.lock().unwrap_or_else(|p| p.into_inner()).clear();
             let _ = tx.send(Nudge::Gone);
         });
+        if reading.is_err() {
+            return; // the Viewer sees the pipe close
+        }
     }
     let say = |m: &FromChild| write_from_child(&mut *out.lock().unwrap_or_else(|p| p.into_inner()), m).is_ok();
     let Ok((name, len)) = opened.recv() else { return };
@@ -635,7 +638,10 @@ impl ChildEngine {
         {
             let to_child = to_child.clone();
             let latest = latest.clone();
-            std::thread::spawn(move || reader(stdout, file, to_child, latest, opened_tx, wake, note));
+            if crate::threads::spawn("media-replies", move || reader(stdout, file, to_child, latest, opened_tx, wake, note)).is_err() {
+                process.end();
+                return Err(FAILED.to_string());
+            }
         }
         let sent = write_to_child(&mut *to_child.lock().unwrap_or_else(|p| p.into_inner()), &ToChild::Open { name: name.to_string(), len });
         if sent.is_err() {

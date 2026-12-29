@@ -5,9 +5,24 @@
 //! Lines break after whitespace, never inside a word, even one whose letters change style
 //! ("**bold**er"); a word wider than a whole line is broken between characters.
 
+use crate::cut::Cut;
 use std::ops::Range;
 
 use super::{Align, Item, Measure, Rect, TextStyle, Wrapped};
+
+/// The widest a word, line or box is taken to be, and the furthest down a line starts, in
+/// pixels: far past any window, and low enough that places in a paragraph can be added up
+/// without overflow, whatever sizes a file asks for.
+const FAR: i32 = 1 << 28;
+
+/// `a` and `b`, neither over [`FAR`], added up to at most that.
+fn add(a: i32, b: i32) -> i32 {
+    (a + b).min(FAR)
+}
+
+fn text_width(m: &dyn Measure, text: &str, style: &TextStyle) -> i32 {
+    m.text_width(text, style).clamp(0, FAR)
+}
 
 /// One piece of a paragraph's content, in reading order.
 #[derive(Clone, Debug)]
@@ -50,7 +65,7 @@ struct Part {
 enum Unit {
     /// Parts that must stay on one line (a word, possibly spanning style changes).
     Word(Vec<Part>),
-    Box(usize),
+    Box { w: i32, h: i32, id: usize },
     Break,
 }
 
@@ -58,40 +73,38 @@ enum Unit {
 /// line as tall as `empty` text.
 pub fn layout(atoms: &[Atom], width: i32, empty: &TextStyle, m: &dyn Measure) -> Vec<Line> {
     let width = width.max(1);
+    // Last first, so a word that is broken up goes back on top without moving the rest along.
     let mut units = split_units(atoms, m);
     let ends_with_break = matches!(units.last(), Some(Unit::Break));
+    units.reverse();
     let mut lines = Vec::new();
     let mut cur: Vec<Unit> = Vec::new();
     let mut cur_w = 0; // including trailing whitespace of the last unit
     // Whether the line being filled continues the one above after a wrap.
     let mut wrap_next = false;
-    let mut i = 0;
-    while i < units.len() {
-        let (full, trim) = unit_width(&units[i], atoms);
-        if matches!(units[i], Unit::Break) {
+    while let Some(unit) = units.pop() {
+        if matches!(unit, Unit::Break) {
             lines.push(Line { wrapped: wrap_next, ..finish(std::mem::take(&mut cur), atoms, empty, m) });
             wrap_next = false;
             cur_w = 0;
-            i += 1;
             continue;
         }
-        if cur_w + trim > width && !cur.is_empty() {
+        let (full, trim) = unit_width(&unit);
+        if add(cur_w, trim) > width && !cur.is_empty() {
             lines.push(Line { wrapped: wrap_next, ..finish(std::mem::take(&mut cur), atoms, empty, m) });
             cur_w = 0;
             wrap_next = true;
-            continue;
         }
-        if trim > width && cur.is_empty() {
-            if let Unit::Word(parts) = &units[i] {
-                if let Some(split) = split_chars(parts, atoms, m) {
-                    units.splice(i..=i, split);
+        if trim > width {
+            if let Unit::Word(parts) = &unit {
+                if let Some(split) = split_word(parts, width, atoms, m) {
+                    units.extend(split.into_iter().rev());
                     continue;
                 }
             }
         }
-        cur_w += full;
-        cur.push(std::mem::replace(&mut units[i], Unit::Break));
-        i += 1;
+        cur_w = add(cur_w, full);
+        cur.push(unit);
     }
     if !cur.is_empty() || lines.is_empty() || ends_with_break {
         lines.push(Line { wrapped: wrap_next, ..finish(cur, atoms, empty, m) });
@@ -101,7 +114,7 @@ pub fn layout(atoms: &[Atom], width: i32, empty: &TextStyle, m: &dyn Measure) ->
 
 /// Total height of `lines`.
 pub fn height(lines: &[Line]) -> i32 {
-    lines.iter().map(|l| l.height).sum()
+    lines.iter().fold(0, |y, l| add(y, l.height))
 }
 
 /// Places `lines` with their top-left at (`x`, `y`) in a column `width` wide, aligned as asked:
@@ -131,7 +144,7 @@ pub fn emit(
                 Piece::Box { x: px, y: py, w, h, id } => on_box(Rect::new(x + dx + px, y + py, *w, *h), *id),
             }
         }
-        y += line.height;
+        y = y.saturating_add(line.height).min(FAR.max(y));
     }
     y
 }
@@ -144,10 +157,10 @@ fn split_units(atoms: &[Atom], m: &dyn Measure) -> Vec<Unit> {
             Atom::Text(text, style) => {
                 let mut at = 0;
                 while at < text.len() {
-                    let word_end = text[at..].find(char::is_whitespace).map_or(text.len(), |i| at + i);
-                    let end = text[word_end..].find(|c: char| !c.is_whitespace()).map_or(text.len(), |i| word_end + i);
-                    let trim = if word_end > at { m.text_width(&text[at..word_end], style) } else { 0 };
-                    let full = if end > word_end { trim + m.text_width(&text[word_end..end], style) } else { trim };
+                    let word_end = text.cut(at..).find(char::is_whitespace).map_or(text.len(), |i| at + i);
+                    let end = text.cut(word_end..).find(|c: char| !c.is_whitespace()).map_or(text.len(), |i| word_end + i);
+                    let trim = if word_end > at { text_width(m, text.cut(at..word_end), style) } else { 0 };
+                    let full = if end > word_end { add(trim, text_width(m, text.cut(word_end..end), style)) } else { trim };
                     word.push(Part { atom: ai, range: at..end, full, trim });
                     if end > word_end {
                         units.push(Unit::Word(std::mem::take(&mut word)));
@@ -155,11 +168,11 @@ fn split_units(atoms: &[Atom], m: &dyn Measure) -> Vec<Unit> {
                     at = end;
                 }
             }
-            Atom::Box { id, .. } => {
+            Atom::Box { w, h, id } => {
                 if !word.is_empty() {
                     units.push(Unit::Word(std::mem::take(&mut word)));
                 }
-                units.push(Unit::Box(*id));
+                units.push(Unit::Box { w: (*w).clamp(0, FAR), h: (*h).clamp(0, FAR), id: *id });
             }
             Atom::Break => {
                 if !word.is_empty() {
@@ -176,42 +189,47 @@ fn split_units(atoms: &[Atom], m: &dyn Measure) -> Vec<Unit> {
 }
 
 /// (width with trailing whitespace, width without).
-fn unit_width(u: &Unit, atoms: &[Atom]) -> (i32, i32) {
+fn unit_width(u: &Unit) -> (i32, i32) {
     match u {
         Unit::Word(parts) => {
-            let before: i32 = parts[..parts.len() - 1].iter().map(|p| p.full).sum();
+            let before: i32 = parts[..parts.len() - 1].iter().fold(0, |w, p| add(w, p.full));
             let last = parts.last().map_or((0, 0), |p| (p.full, p.trim));
-            (before + last.0, before + last.1)
+            (add(before, last.0), add(before, last.1))
         }
-        Unit::Box(id) => {
-            let w = box_of(atoms, *id).map_or(0, |(w, _)| w);
-            (w, w)
-        }
+        Unit::Box { w, .. } => (*w, *w),
         Unit::Break => (0, 0),
     }
 }
 
-fn box_of(atoms: &[Atom], id: usize) -> Option<(i32, i32)> {
-    atoms.iter().find_map(|a| match a {
-        Atom::Box { w, h, id: i } if *i == id => Some((*w, *h)),
-        _ => None,
-    })
-}
-
-/// An over-long word as one unit per character. `None` if it is a single character already.
-fn split_chars(parts: &[Part], atoms: &[Atom], m: &dyn Measure) -> Option<Vec<Unit>> {
-    let mut out = Vec::new();
+/// A word wider than a line, in pieces that each fill one (broken between characters). `None` if
+/// it can't be broken. Whole lines at a time: a word can be a megabyte long.
+fn split_word(parts: &[Part], width: i32, atoms: &[Atom], m: &dyn Measure) -> Option<Vec<Unit>> {
+    let mut out: Vec<Vec<Part>> = vec![Vec::new()];
+    let mut line = 0;
     for p in parts {
         let Atom::Text(text, style) = &atoms[p.atom] else { continue };
-        for (i, c) in text[p.range.clone()].char_indices() {
+        for (i, c) in text.cut(p.range.clone()).char_indices() {
             let s = p.range.start + i;
             let r = s..s + c.len_utf8();
-            let w = m.text_width(&text[r.clone()], style);
+            let w = text_width(m, text.cut(r.clone()), style);
             let trim = if c.is_whitespace() { 0 } else { w };
-            out.push(Part { atom: p.atom, range: r, full: w, trim });
+            if add(line, trim) > width && line > 0 {
+                out.push(Vec::new());
+                line = 0;
+            }
+            let piece = out.last_mut().expect("starts with one");
+            match piece.last_mut() {
+                Some(last) if last.atom == p.atom => {
+                    last.trim = if trim > 0 { add(last.full, trim) } else { last.trim };
+                    last.full = add(last.full, w);
+                    last.range.end = r.end;
+                }
+                _ => piece.push(Part { atom: p.atom, range: r, full: w, trim }),
+            }
+            line = add(line, w);
         }
     }
-    (out.len() > 1).then(|| out.into_iter().map(|p| Unit::Word(vec![p])).collect())
+    (out.len() > 1).then(|| out.into_iter().map(Unit::Word).collect())
 }
 
 /// Turns the units of one line into positioned pieces, merging neighbouring parts of the same
@@ -220,7 +238,7 @@ fn finish(units: Vec<Unit>, atoms: &[Atom], empty: &TextStyle, m: &dyn Measure) 
     // (atom, range) for text, or a box id, in order.
     enum Seg {
         Text(usize, Range<usize>),
-        Box(usize),
+        Box { w: i32, h: i32, id: usize },
     }
     let mut segs: Vec<Seg> = Vec::new();
     for u in units {
@@ -233,14 +251,14 @@ fn finish(units: Vec<Unit>, atoms: &[Atom], empty: &TextStyle, m: &dyn Measure) 
                     }
                 }
             }
-            Unit::Box(id) => segs.push(Seg::Box(id)),
+            Unit::Box { w, h, id } => segs.push(Seg::Box { w, h, id }),
             Unit::Break => {}
         }
     }
     // Trailing whitespace of the last text piece does not count.
     if let Some(Seg::Text(a, r)) = segs.last_mut() {
         if let Atom::Text(text, _) = &atoms[*a] {
-            r.end = r.start + text[r.clone()].trim_end().len();
+            r.end = r.start + text.cut(r.clone()).trim_end().len();
         }
     }
 
@@ -251,20 +269,19 @@ fn finish(units: Vec<Unit>, atoms: &[Atom], empty: &TextStyle, m: &dyn Measure) 
         match s {
             Seg::Text(a, r) => {
                 let Atom::Text(text, style) = &atoms[a] else { continue };
-                let t = &text[r];
-                let w = m.text_width(t, style);
+                let t = text.cut(r);
+                let w = text_width(m, t, style);
                 let h = m.line_height(style);
                 height = height.max(h);
                 if !t.is_empty() {
                     pieces.push(Piece::Text { x, y: 0, w, h, text: t.to_string(), style: *style });
                 }
-                x += w;
+                x = add(x, w);
             }
-            Seg::Box(id) => {
-                let (w, h) = box_of(atoms, id).unwrap_or((0, 0));
+            Seg::Box { w, h, id } => {
                 height = height.max(h);
                 pieces.push(Piece::Box { x, y: 0, w, h, id });
-                x += w;
+                x = add(x, w);
             }
         }
     }

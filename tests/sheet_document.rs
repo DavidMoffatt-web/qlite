@@ -601,3 +601,48 @@ fn a_workbook_whose_strings_unpack_past_the_limit_gets_a_file_card() {
         assert!(t.iter().any(|s| s.contains("too large")), "{t:?}");
     }
 }
+
+#[test]
+fn an_ods_is_refused_for_what_its_repeats_come_to_not_for_empty_ones() {
+    let dir = TempDir::new("ods-repeats");
+    let manifest = br#"<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>"#;
+    let opens = |rows: &str| {
+        let p = dir.join("book.ods");
+        let content = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2"><office:body><office:spreadsheet><table:table table:name="S">{rows}</table:table></office:spreadsheet></office:body></office:document-content>"#
+        );
+        support::write_zip(&p, &[("mimetype", b"application/vnd.oasis.opendocument.spreadsheet"), ("META-INF/manifest.xml", manifest), ("content.xml", content.as_bytes())]);
+        let mut doc = documents::open(&p, &OpenContext::default());
+        let t = owned(doc.view(&Viewport::new(600, 400), &FixedMeasure).texts());
+        assert!(doc.kind() == "sheet" || t.iter().any(|s| s.contains("too large")), "{t:?}");
+        doc.kind() == "sheet"
+    };
+    let cell = r#"<table:table-cell office:value-type="string" table:number-columns-repeated="16000"><text:p>x</text:p></table:table-cell>"#;
+    let one = r#"<table:table-row><table:table-cell office:value-type="string"><text:p>tide</text:p></table:table-cell></table:table-row>"#;
+    // How LibreOffice ends every sheet.
+    let end = r#"<table:table-row table:number-rows-repeated="1048575"><table:table-cell table:number-columns-repeated="16384"/></table:table-row>"#;
+    assert!(opens(&format!("{one}{end}")));
+    // A plain row after a much repeated one isn't repeated.
+    let often = one.replace("<table:table-row>", r#"<table:table-row table:number-rows-repeated="100000">"#);
+    assert!(opens(&format!("{often}{}", one.repeat(50))));
+    let many = format!(r#"<table:table-row table:number-rows-repeated="1000">{cell}</table:table-row>"#);
+    assert!(!opens(&format!("{one}{many}{end}")));
+    assert!(!opens(&many.replace("</table:table-row>", "</table:table-row >")));
+    // How Excel ends every row, and rows that only look like it.
+    let row = |cells: &str| format!("<table:table-row>{cells}</table:table-row>");
+    let pad = r#"<table:table-cell table:number-columns-repeated="16383"/>"#;
+    let text = r#"<table:table-cell office:value-type="string"><text:p>tide</text:p></table:table-cell>"#;
+    assert!(opens(&row(&format!("{text}{pad}")).repeat(200)));
+    for filled in [
+        r#"<table:table-cell office:value-type="string" table:number-columns-repeated="16383"/>"#,
+        r#"<table:table-cell table:number-columns-repeated="16383" office:value-type="string"/>"#,
+        r#"<table:table-cell table:number-columns-repeated="16383"><text:p>x</text:p></table:table-cell>"#,
+        r#"<table:table-cell office:value-type="><table:table-cell " table:number-columns-repeated="16383"/>"#,
+        r#"<table:table-cell office:value-type='><table:table-cell ' table:number-columns-repeated="16383"/>"#,
+        &format!("{pad}{text}"),
+    ] {
+        assert!(!opens(&row(filled).repeat(200)), "{filled}");
+    }
+    // A row that only seems to end, inside a comment.
+    assert!(!opens(&many.replace("1000\">", "1000\"><!-- </table:table-row> -->")));
+}

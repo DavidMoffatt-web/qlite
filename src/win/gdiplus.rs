@@ -77,6 +77,7 @@ fn api() -> Option<&'static Api> {
     API.get_or_init(|| unsafe { load() }).as_ref()
 }
 
+#[expect(clippy::disallowed_methods, reason = "SetDefaultDllDirectories limits it to System32 from the start")]
 unsafe fn load() -> Option<Api> {
     let dll: HMODULE = LoadLibraryW(w!("gdiplus.dll")).ok()?;
     macro_rules! f {

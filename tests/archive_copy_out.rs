@@ -47,7 +47,7 @@ static PLATFORM: Platform = Platform { copy_out: stand_in, ..PORTABLE };
 fn no_wake() {}
 
 fn open(p: &Path) -> Box<dyn Document> {
-    let host = Host { spawn: later::inline, wake: no_wake, platform: &PLATFORM };
+    let host = Host { spawn: later::inline, wake: no_wake, picture_thread: true, platform: &PLATFORM };
     documents::open(p, &OpenContext { host, ..OpenContext::default() })
 }
 

@@ -5,6 +5,7 @@
 //! it colours only the lines being drawn; block comments and multi-line strings carry over
 //! to the next line through [`State`].
 
+use crate::cut::Cut;
 use std::ops::Range;
 
 use super::{State, COMMENT, KEY, LITERAL, MARKUP, NUMBER, STRING, TAG};
@@ -328,7 +329,7 @@ fn code_spans(lang: &Lang, line: &str, state: &mut State) -> Vec<(Range<usize>, 
             let e = string_end(b, i + 1, c);
             if lang.short_char && c == b'\'' {
                 // 'a', '\n', '\u{1F600}' are characters; 'a alone is a lifetime.
-                let one_char = line[i + 1..].chars().next().map_or(0, char::len_utf8);
+                let one_char = line.cut(i + 1..).chars().next().map_or(0, char::len_utf8);
                 let e = if b.get(i + 1) == Some(&b'\\') {
                     e.filter(|&e| e - i <= 12)
                 } else {
@@ -362,7 +363,7 @@ fn code_spans(lang: &Lang, line: &str, state: &mut State) -> Vec<(Range<usize>, 
             while i < b.len() && (ident(b[i]) || matches!(b[i], b'{' | b'}' | b':')) {
                 i += 1;
             }
-            let word = &line[s..i];
+            let word = line.cut(s..i);
             let color = if lang.keywords.iter().any(|k| k.eq_ignore_ascii_case(word)) { LITERAL } else { KEY };
             out.push((s..i, color));
             continue;
@@ -376,7 +377,7 @@ fn code_spans(lang: &Lang, line: &str, state: &mut State) -> Vec<(Range<usize>, 
             if s > 0 && ident(b[s - 1]) {
                 continue;
             }
-            let word = &line[s..i];
+            let word = line.cut(s..i);
             let hit = if lang.any_case {
                 lang.keywords.iter().any(|k| k.eq_ignore_ascii_case(word))
             } else {
@@ -414,7 +415,7 @@ fn ini_spans(line: &str) -> Vec<(Range<usize>, Color)> {
             Some(b'"' | b'\'') => out.push((v..b.len(), STRING)),
             Some(c) if c.is_ascii_digit() || *c == b'-' => out.push((v..b.len(), NUMBER)),
             _ => {
-                let rest = line[v..].trim_end();
+                let rest = line.cut(v..).trim_end();
                 if matches!(rest, "true" | "false" | "yes" | "no" | "on" | "off") {
                     out.push((v..v + rest.len(), LITERAL));
                 }
@@ -443,7 +444,7 @@ fn yaml_spans(line: &str) -> Vec<(Range<usize>, Color)> {
     }
     let v = i + b[i.min(b.len())..].iter().take_while(|c| c.is_ascii_whitespace()).count();
     if v < b.len() {
-        let rest = line[v..].trim_end();
+        let rest = line.cut(v..).trim_end();
         let end = match memchr::memmem::find(&b[v..], b" #") {
             Some(p) if !matches!(b[v], b'"' | b'\'') => {
                 out.push((v + p + 1..b.len(), COMMENT));
@@ -454,7 +455,7 @@ fn yaml_spans(line: &str) -> Vec<(Range<usize>, Color)> {
         match b[v] {
             b'"' | b'\'' => out.insert(out.len(), (v..end, STRING)),
             c if c.is_ascii_digit() => out.insert(out.len().saturating_sub(usize::from(end < v + rest.len())), (v..end, NUMBER)),
-            _ if matches!(line[v..end].trim(), "true" | "false" | "null" | "~" | "yes" | "no") => {
+            _ if matches!(line.cut(v..end).trim(), "true" | "false" | "null" | "~" | "yes" | "no") => {
                 out.insert(out.len().saturating_sub(usize::from(end < v + rest.len())), (v..end, LITERAL))
             }
             _ => {}

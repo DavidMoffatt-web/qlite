@@ -8,6 +8,7 @@
 //! tray's theme), the settings window saves what the user changed, and every other line,
 //! comments included, stays as the user wrote it.
 
+use crate::cut::Cut;
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -1758,7 +1759,7 @@ fn with_values(text: &str, section: &str, values: &[(&str, String)]) -> String {
             Some(i) if done[i] => continue, // a repeat: the first one now holds the value
             Some(i) => {
                 done[i] = true;
-                let comment = &raw[strip_comment(raw).len()..];
+                let comment = raw.cut(strip_comment(raw).len()..);
                 let (k, v) = &values[i];
                 let spacer = if comment.is_empty() { "" } else { "   " };
                 out.push_str(&format!("{k} = {v}{spacer}{}\n", comment.trim_start()));
@@ -1800,7 +1801,7 @@ fn strip_comment(line: &str) -> &str {
     for (i, c) in line.char_indices() {
         match c {
             '"' => quoted = !quoted,
-            '#' if !quoted => return &line[..i],
+            '#' if !quoted => return line.cut(..i),
             _ => {}
         }
     }

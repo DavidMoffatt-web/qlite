@@ -18,8 +18,10 @@
 //! an activation context (the manifest is resource 2, see assets/qlite.rc) and loads
 //! comctl32 at run time: the Helper and the Viewers never load it.
 
-use std::{cell::RefCell, path::PathBuf};
+use qlite::cut::Cut;
+use std::path::PathBuf;
 
+use qlite::ui_cell::UiCell;
 use qlite::documents::{theme::Choice, ViewMode};
 use qlite::file_managers::{self, spec, FileManager};
 use qlite::handover::RELOAD_SETTINGS;
@@ -65,69 +67,74 @@ const PAGE_CLASS: PCWSTR = w!("qlite_settings_page");
 const CLIENT_W: i32 = 500;
 const CLIENT_H: i32 = 630;
 
+/// Room for the type checkboxes' ids, for types still to come.
+const TYPE_IDS: usize = 60;
+const _: () = assert!(SWITCHES.len() <= TYPE_IDS, "room for every type's checkbox id");
+
 // Control ids.
-const ID_TAB: i32 = 100;
-const ID_KEYBOX: i32 = 110;
-const ID_KEYRESET: i32 = 111;
-/// Administrator's window: the preview key back to each user's choice.
-const ID_KEYFREE: i32 = 112;
-const ID_THEME: i32 = 120; // .. +3
-const ID_VIEW: i32 = 130; // .. +4
-/// "Wheel turns pages", one per [`PAGE_WHEELS`] key.
-const ID_WHEEL: i32 = 135; // .. +3
-const ID_STARTUP: i32 = 140;
-// The type checkboxes have a range of their own, roomy enough for types still to come.
-const ID_TYPE: i32 = 300; // .. ID_TYPE_END
-const ID_TYPE_END: i32 = 360;
-const ID_ALL: i32 = 230;
-const ID_NONE: i32 = 231;
-const ID_AUTOPLAY: i32 = 232;
-/// Administrator's window: every type back to each user's choice.
-const ID_FREEALL: i32 = 233;
-const ID_APP: i32 = 240; // .. +4
-const ID_SPACE: i32 = 245;
-const ID_PRESS: i32 = 263;
-const ID_ROWS: i32 = 250;
-const ID_COLS: i32 = 251;
-const ID_SANDBOX: i32 = 252;
-const ID_CONTAINERONLY: i32 = 253;
-const ID_SHIELD: i32 = 259;
-const ID_THUMBS: i32 = 261;
-const ID_LANGUAGE: i32 = 264;
-const ID_WRAP: i32 = 265;
-const ID_HASH: i32 = 256;
-const ID_VIRUSTOTAL: i32 = 257;
-const ID_DEBUG: i32 = 254;
-const ID_OPENLOG: i32 = 255;
-const ID_FORGET: i32 = 258;
-const ID_OPENFILE: i32 = 260;
-const ID_UPDCHECK: i32 = 270;
-const ID_CHECKNOW: i32 = 271;
-const ID_UPDATENOW: i32 = 272;
-const ID_NOTES: i32 = 273;
-const ID_LICENCES: i32 = 274;
-const ID_FOREVERYONE: i32 = 275;
-const ID_CHANNEL: i32 = 276;
-const ID_FEEDBACK: i32 = 277;
-/// The "Get:" label beside the channel list, hidden with it.
-const ID_CHANNELLABEL: i32 = 278;
-// Notes the window rewrites. Ids of their own, apart from every range above (the key box's
-// note once shared 210 with the Pictures box, so Pictures read as unticked).
-const ID_KEYNOTE: i32 = 900;
-const ID_SANDBOXNOTE: i32 = 901;
-const ID_DEBUGNOTE: i32 = 902;
-const ID_UPDSTATUS: i32 = 903;
-const ID_UPDNOTE: i32 = 904;
-const ID_NETNOTE: i32 = 905;
-const ID_EVERYONENOTE: i32 = 907;
-const ID_WINDOWPOS: i32 = 906;
-/// One note per tab (General to Advanced): `+ page`.
-const ID_ADMINNOTE: i32 = 910;
-/// Administrator's window: the "Lock this tab" box, for the tab showing.
-const ID_LOCK: i32 = 930;
-const ID_OK: i32 = 1; // IDOK: Enter
-const ID_CANCEL: i32 = 2; // IDCANCEL: Esc
-const ID_APPLY: i32 = 262;
+qlite::distinct! { i32;
+    const ID_TAB = 100;
+    const ID_KEYBOX = 110;
+    const ID_KEYRESET = 111;
+    /// Administrator's window: the preview key back to each user's choice.
+    const ID_KEYFREE = 112;
+    const ID_THEME[3] = 120;
+    const ID_VIEW[4] = 130;
+    /// "Wheel turns pages", one per [`PAGE_WHEELS`] key.
+    const ID_WHEEL[3] = 135;
+    const ID_STARTUP = 140;
+    // The type checkboxes have a range of their own, roomy enough for types still to come.
+    const ID_TYPE[TYPE_IDS] = 300;
+    const ID_ALL = 230;
+    const ID_NONE = 231;
+    const ID_AUTOPLAY = 232;
+    /// Administrator's window: every type back to each user's choice.
+    const ID_FREEALL = 233;
+    const ID_APP[5] = 240;
+    const ID_SPACE = 245;
+    const ID_PRESS = 263;
+    const ID_ROWS = 250;
+    const ID_COLS = 251;
+    const ID_SANDBOX = 252;
+    const ID_CONTAINERONLY = 253;
+    const ID_SHIELD = 259;
+    const ID_THUMBS = 261;
+    const ID_LANGUAGE = 264;
+    const ID_WRAP = 265;
+    const ID_HASH = 256;
+    const ID_VIRUSTOTAL = 257;
+    const ID_DEBUG = 254;
+    const ID_OPENLOG = 255;
+    const ID_FORGET = 258;
+    const ID_OPENFILE = 260;
+    const ID_UPDCHECK = 270;
+    const ID_CHECKNOW = 271;
+    const ID_UPDATENOW = 272;
+    const ID_NOTES = 273;
+    const ID_LICENCES = 274;
+    const ID_FOREVERYONE = 275;
+    const ID_CHANNEL = 276;
+    const ID_FEEDBACK = 277;
+    /// The "Get:" label beside the channel list, hidden with it.
+    const ID_CHANNELLABEL = 278;
+    // Notes the window rewrites. Ids of their own, apart from every range above (the key box's
+    // note once shared 210 with the Pictures box, so Pictures read as unticked).
+    const ID_KEYNOTE = 900;
+    const ID_SANDBOXNOTE = 901;
+    const ID_DEBUGNOTE = 902;
+    const ID_UPDSTATUS = 903;
+    const ID_UPDNOTE = 904;
+    const ID_NETNOTE = 905;
+    const ID_EVERYONENOTE = 907;
+    const ID_WINDOWPOS = 906;
+    /// One note per tab (General to Advanced): `+ page`.
+    const ID_ADMINNOTE[TABS.len()] = 910;
+    /// Administrator's window: the "Lock this tab" box, for the tab showing.
+    const ID_LOCK = 930;
+    const ID_OK = 1; // IDOK: Enter
+    const ID_CANCEL = 2; // IDCANCEL: Esc
+    const ID_APPLY = 262;
+}
 
 const TABS: [&str; 5] = [phrase!("General"), phrase!("File types"), phrase!("File managers"), phrase!("Advanced"), phrase!("About")];
 const ADMIN_TABS: [&str; 5] = ["General", "File types", "File managers", "Advanced", "Updates"];
@@ -138,14 +145,16 @@ const USERS_CHOOSE: &str = "Users choose";
 const FOLLOW_WINDOWS: &str = phrase!("Follow Windows");
 
 // Messages from the update threads (`super::update`), each carrying a boxed value.
-/// A `Result<Version, String>`: the newest published version.
-const WM_CHECKED: u32 = WM_APP + 1;
-/// A `String`: what Update now is doing.
-const WM_UPDATE_STATUS: u32 = WM_APP + 2;
-/// An `update::Outcome`.
-const WM_UPDATED: u32 = WM_APP + 3;
-/// Apply changed the language: show the window in it (see [`relabel`]).
-const WM_RELABEL: u32 = WM_APP + 4;
+qlite::distinct! { u32;
+    /// A `Result<Version, String>`: the newest published version.
+    const WM_CHECKED = WM_APP + 1;
+    /// A `String`: what Update now is doing.
+    const WM_UPDATE_STATUS = WM_APP + 2;
+    /// An `update::Outcome`.
+    const WM_UPDATED = WM_APP + 3;
+    /// Apply changed the language: show the window in it (see [`relabel`]).
+    const WM_RELABEL = WM_APP + 4;
+}
 
 /// What each `[types]` name is called here, in the order shown (two columns, across).
 /// What a press of the preview key does, in the order the General tab's list shows it.
@@ -262,8 +271,8 @@ enum Busy {
 }
 
 thread_local! {
-    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
-    static KEYBOX_PROC: RefCell<Option<WNDPROC>> = const { RefCell::new(None) };
+    static STATE: UiCell<State> = const { UiCell::empty() };
+    static KEYBOX_PROC: UiCell<WNDPROC> = const { UiCell::empty() };
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -399,6 +408,7 @@ unsafe fn open_main(hinst: HINSTANCE, class: PCWSTR, title: PCWSTR, choice: Choi
 
 /// Turns on Common Controls 6 for this process and registers the tab control. Failing that
 /// (it never should), the window still works with the plain controls.
+#[expect(clippy::disallowed_methods, reason = "the activation context picks this DLL's version, from Windows' own store")]
 pub(super) unsafe fn common_controls(hinst: HINSTANCE) {
     let ctx = ACTCTXW {
         cbSize: std::mem::size_of::<ACTCTXW>() as u32,
@@ -597,7 +607,6 @@ unsafe fn build(hinst: HINSTANCE) {
     // File types. Rows of 22 px keep the buttons and the autoplay box on the page with 16 rows.
     const ROW: i32 = 22;
     label(types, t("Untick a type to leave it alone: Space on that kind of file then does nothing."), (10, 8, 450, 20));
-    debug_assert!(ID_TYPE + SWITCHES.len() as i32 <= ID_TYPE_END, "room for every type's checkbox id");
     for (i, kind) in SWITCHES.iter().enumerate() {
         let (col, row) = (i as i32 % 2, i as i32 / 2);
         check(types, ID_TYPE + i as i32, t(kind.label), (14 + col * 226, 36 + row * ROW, 220, 20));
@@ -1641,7 +1650,7 @@ extern "system" fn keybox_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     set_text(hwnd, &key_label());
                     let mut why = why;
                     if let Some(first) = why.get(..1) {
-                        why = first.to_uppercase() + &why[1..];
+                        why = first.to_uppercase() + why.cut(1..);
                     }
                     key_note(&tf!("{why}. Pick another.", why), true);
                 }

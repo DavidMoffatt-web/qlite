@@ -17,6 +17,7 @@
 //! fall inside one another's height share a line, and a line reads left to right. A character
 //! is selected when its middle lies between the two points in that order.
 
+use crate::cut::Cut;
 use super::grid::{self, GridSource};
 use super::{Document, Frame, Item, Measure, Rect, TextStyle, ViewMode, Viewport, Wrapped};
 
@@ -378,7 +379,7 @@ impl<'a> TextLayer<'a> {
             } else if *i == 0 {
                 r.x
             } else {
-                r.x + self.m.text_width(&r.text[..*i], r.style)
+                r.x + self.m.text_width(r.text.cut(..*i), r.style)
             };
         }
         out
@@ -481,7 +482,7 @@ impl Copier {
                 continue;
             }
             let Some((b0, b1, x0, x1)) = layer.selected(r, s, e) else { continue };
-            let t = &r.text[b0..b1];
+            let t = r.text.cut(b0..b1);
             let key = (chunk, r.line);
             if let Some((pkey, px, pws)) = self.prev {
                 let starts_ws = t.starts_with(char::is_whitespace);

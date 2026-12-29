@@ -3,6 +3,7 @@
 //! currency, scientific, fractions, dates, times, elapsed time, and section colours such as
 //! `[Red]`); anything else falls back to General.
 
+use crate::cut::Cut;
 use super::super::Color;
 
 /// The user's short date as an Excel format code and their date separator, as Excel takes
@@ -566,12 +567,12 @@ fn format_date(sec: &Section, v: f64, date1904: bool) -> String {
             Tok::Year(_) => out.push_str(&format!("{y:04}")),
             Tok::Month(1) => out.push_str(&mo.to_string()),
             Tok::Month(2) => out.push_str(&format!("{mo:02}")),
-            Tok::Month(3) => out.push_str(&MONTHS[(mo - 1) as usize][..3]),
-            Tok::Month(5) => out.push_str(&MONTHS[(mo - 1) as usize][..1]),
+            Tok::Month(3) => out.push_str(MONTHS[(mo - 1) as usize].cut(..3)),
+            Tok::Month(5) => out.push_str(MONTHS[(mo - 1) as usize].cut(..1)),
             Tok::Month(_) => out.push_str(MONTHS[(mo - 1) as usize]),
             Tok::Day(1) => out.push_str(&d.to_string()),
             Tok::Day(2) => out.push_str(&format!("{d:02}")),
-            Tok::Day(3) => out.push_str(&DAYS[weekday][..3]),
+            Tok::Day(3) => out.push_str(DAYS[weekday].cut(..3)),
             Tok::Day(_) => out.push_str(DAYS[weekday]),
             Tok::Hour(n) => {
                 let h = if twelve { (hh + 11) % 12 + 1 } else { hh };

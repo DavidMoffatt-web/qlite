@@ -5,6 +5,7 @@
 //! checkpoint every [`MARK_EVERY`] lines, built only as far as the user has scrolled, so
 //! memory stays small and opening costs the same for a 2 KB note and a 2 GB log.
 
+use crate::cut::Cut;
 use std::path::Path;
 
 use crate::documents::FileBytes;
@@ -599,11 +600,11 @@ impl Document for TextDocument {
                     let y = margin + (row as i64 * lh as i64 - vp.scroll_y as i64) as i32;
                     let mut end = 0;
                     for piece in pieces(&line) {
-                        let (x, w) = (margin + end - vp.scroll_x, drawn_w(&line[piece.clone()]));
+                        let (x, w) = (margin + end - vp.scroll_x, drawn_w(line.cut(piece.clone())));
                         end += w;
                         if vp.text_only || (x < vp.width && x + w > 0) {
                             let segments = segments(&spans, piece.clone(), style.color);
-                            items.push((Rect::new(x, y, w + wrap.advance, lh), line[piece.clone()].to_string(), segments, piece.start, false));
+                            items.push((Rect::new(x, y, w + wrap.advance, lh), line.cut(piece.clone()).to_string(), segments, piece.start, false));
                         }
                     }
                     widest = widest.max(end);
@@ -618,7 +619,7 @@ impl Document for TextDocument {
                     let y = margin + (row as i64 * lh as i64 - vp.scroll_y as i64) as i32;
                     let segments = segments(&spans, piece.clone(), style.color);
                     // Rows after a line's first are the rest of it, wrapped to fit.
-                    items.push((Rect::new(margin, y, text_w, lh), line[piece.clone()].to_string(), segments, piece.start, i > 0));
+                    items.push((Rect::new(margin, y, text_w, lh), line.cut(piece.clone()).to_string(), segments, piece.start, i > 0));
                     row += 1;
                 }
                 skip = 0;
@@ -650,9 +651,9 @@ impl Document for TextDocument {
             for (range, color) in segments {
                 let color = if dark && color != style.color { syntax::dark(self.syntax, color) } else { color };
                 let (from, to) = (range.start - base, range.end - base);
-                let s = &text[from..to];
+                let s = text.cut(from..to);
                 let w = drawn_w(s) + wrap.advance;
-                f.text(Rect::new(rect.x + drawn_w(&text[..from]), rect.y, w, rect.h), s, style.colored(color));
+                f.text(Rect::new(rect.x + drawn_w(text.cut(..from)), rect.y, w, rect.h), s, style.colored(color));
             }
         }
         f
@@ -664,8 +665,8 @@ impl Document for TextDocument {
 fn pieces(line: &str) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
     let mut start = 0;
-    while let Some((cut, _)) = line[start..].char_indices().nth(PIECE) {
-        let piece = &line[start..start + cut];
+    while let Some((cut, _)) = line.cut(start..).char_indices().nth(PIECE) {
+        let piece = line.cut(start..start + cut);
         let end = piece.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(cut, |(i, c)| i + c.len_utf8());
         out.push(start..start + end);
         start += end;

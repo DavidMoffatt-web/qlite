@@ -258,6 +258,7 @@ pub fn window() -> Option<HWND> {
 /// change handled then would borrow it again and abort the Viewer. A Viewer that waits longer
 /// than the Helper's hand-over allows is ended as stuck instead, as one reading a slow share
 /// by itself is.
+#[expect(clippy::disallowed_methods, reason = "the one with SMTO_BLOCK")]
 pub fn ask(broker: HWND, tag: usize, data: &str, timeout_ms: u32) -> Option<usize> {
     let data: Vec<u16> = OsStr::new(data).encode_wide().collect();
     let cds = COPYDATASTRUCT { dwData: tag, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as *mut _ };

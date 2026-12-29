@@ -26,6 +26,7 @@
 //! through [`OpenContext::background`], which tests set to run jobs inline so every phase runs
 //! to the end without waiting.
 
+use crate::cut::Cut;
 use std::{
     cmp::Ordering,
     collections::HashMap,
@@ -997,8 +998,8 @@ pub(crate) fn safe_name(name: &str) -> String {
         .collect();
     // A long name is shortened in the middle of its stem, so the extension still says what it is.
     if s.chars().count() > MAX_NAME {
-        let ext_at = s.rfind('.').filter(|&i| s[i..].chars().count() <= 16).unwrap_or(s.len());
-        let keep = MAX_NAME.saturating_sub(s[ext_at..].chars().count());
+        let ext_at = s.rfind('.').filter(|&i| s.cut(i..).chars().count() <= 16).unwrap_or(s.len());
+        let keep = MAX_NAME.saturating_sub(s.cut(ext_at..).chars().count());
         let cut = s.char_indices().nth(keep).map_or(ext_at, |(i, _)| i.min(ext_at));
         s.replace_range(cut..ext_at, "");
     }

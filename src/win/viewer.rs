@@ -10,12 +10,12 @@
 //! none is open.
 
 use std::{
-    cell::RefCell,
     io::Write,
     path::Path,
     time::Instant,
 };
 
+use qlite::ui_cell::UiCell;
 use qlite::{
     bench::Run,
     cli::ViewerArgs,
@@ -73,17 +73,19 @@ struct Viewer {
 
 /// The window menu's Pin item (a system command id: below 0xF000, low four bits clear).
 const IDM_PIN: usize = 0x0010;
-/// Timer that lets a burst of writes settle before a pinned window reloads.
-const RELOAD_TIMER: usize = 1;
-/// A hidden, lingering live Viewer ends when this fires (see [`handover::LINGER_MS`]).
-const LINGER_TIMER: usize = 4;
-/// Ticks while a text drag is held past the window's top or bottom edge, scrolling it.
-const AUTOSCROLL_TIMER: usize = 2;
+qlite::distinct! { usize;
+    /// Lets a burst of writes settle before a pinned window reloads.
+    const RELOAD_TIMER = 1;
+    /// Ticks while a text drag is held past the window's top or bottom edge, scrolling it.
+    const AUTOSCROLL_TIMER = 2;
+    /// Repaints a preview that asked for it later: a playing file's clock, or a TIFF's
+    /// thumbnails (see `Preview::repaint`).
+    const REPAINT_TIMER = 3;
+    /// A hidden, lingering live Viewer ends when this fires (see [`handover::LINGER_MS`]).
+    const LINGER_TIMER = 4;
+}
 const AUTOSCROLL_MS: u32 = 30;
 const RELOAD_SETTLE_MS: u32 = 300;
-/// Repaints a preview that asked for it later: a playing file's clock, or a TIFF's thumbnails
-/// (see `Preview::repaint`).
-const REPAINT_TIMER: usize = 3;
 /// Sent once the mouse leaves the window, after a `TrackMouseEvent` (in Win32::UI::Controls,
 /// a feature this crate does not otherwise need).
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -106,9 +108,9 @@ unsafe fn key_action(vk: VIRTUAL_KEY) -> Option<qlite::hotkey::Action> {
 }
 
 thread_local! {
-    static STATE: RefCell<Option<Viewer>> = const { RefCell::new(None) };
+    static STATE: UiCell<Viewer> = const { UiCell::empty() };
     /// The part wheel notch carried between wheel messages (touchpads send less than 120).
-    static WHEEL: RefCell<WheelTally> = RefCell::new(WheelTally::default());
+    static WHEEL: UiCell<WheelTally> = const { UiCell::empty() };
 }
 
 /// Puts the Preview in the host's frame: no title bar or border, the host's corners and
@@ -220,7 +222,7 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     set_date_locale();
     // Window creation pays one-time costs (theme and DWM DLLs, the shell font) that do not
     // depend on the document: pay them on a second thread while the document opens.
-    std::thread::spawn(|| unsafe { warm_up() });
+    let _ = qlite::threads::spawn("warm-up", || unsafe { warm_up() });
 
     PREVIEW_KEY.store(settings.preview_key.pack(), std::sync::atomic::Ordering::Relaxed);
     // Before the document opens: a picture blends its see-through pixels onto the surround.
@@ -285,7 +287,7 @@ pub fn run(args: ViewerArgs, settings: Settings) {
     let stop = STATE.with(|s| s.borrow().as_ref().is_some_and(|v| v.shown.preview().document().stop_before_exit()));
     if stop {
         // If letting the player go ever hangs, the process ends anyway.
-        std::thread::spawn(|| {
+        let _ = qlite::threads::spawn("media-exit", || {
             std::thread::sleep(MEDIA_EXIT_LIMIT);
             end_now();
         });
@@ -1295,7 +1297,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 } else {
                     WheelUse::Scroll
                 };
-                let notches = WHEEL.with(|w| w.borrow_mut().add(what, delta));
+                let notches = WHEEL.with(|w| w.borrow_mut().get_or_insert_default().add(what, delta));
                 if notches == 0 {
                 } else if what == WheelUse::Sideways {
                     // Shift+wheel scrolls sideways: away from the user goes left.
@@ -1318,7 +1320,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_MOUSEHWHEEL => {
                 // Same tally as Shift+wheel, but positive is right here and left there.
                 let delta = ((wparam.0 >> 16) as i16) as i32;
-                let notches = -WHEEL.with(|w| w.borrow_mut().add(WheelUse::Sideways, -delta));
+                let notches = -WHEEL.with(|w| w.borrow_mut().get_or_insert_default().add(WheelUse::Sideways, -delta));
                 if notches != 0 {
                     navigate(hwnd, Nav::WheelSideways(notches));
                 }

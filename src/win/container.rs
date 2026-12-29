@@ -222,7 +222,7 @@ pub fn settings_check() -> Option<String> {
 /// Makes the profile and checks qlite's files now, on a thread of its own, so the first Space
 /// doesn't wait.
 pub fn prepare() {
-    std::thread::spawn(|| {
+    let _ = qlite::threads::spawn("container-check", || {
         let _ = files_problem();
     });
 }
@@ -1272,6 +1272,7 @@ impl Iterator for Listing {
                     0
                 }
             };
+            #[expect(clippy::cast_ptr_alignment, reason = "Windows aligns each record to 8 bytes, and the buffer is of u64")]
             // SAFETY: Windows wrote whole, aligned records; `at` is a record's start.
             let info = unsafe { &*((self.buf.as_ptr() as *const u8).add(at) as *const FILE_FULL_DIR_INFO) };
             let chars = info.FileNameLength as usize / 2;

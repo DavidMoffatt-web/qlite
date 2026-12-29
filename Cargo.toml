@@ -105,6 +105,34 @@ features = [
   "Win32_System_ApplicationInstallationAndServicing",
 ]
 
+# What `tools/check.sh` and the public build refuse. Few and
+# named, not whole groups, so a newer toolchain rarely breaks a build. Each is here because qlite broke that way; docs/guardrails.md says when.
+[lints.rust]
+unused_must_use = "deny"
+unfulfilled_lint_expectations = "deny"
+non_ascii_idents = "deny"
+
+[lints.clippy]
+all = { level = "allow", priority = -1 }
+correctness = { level = "deny", priority = -1 }
+string_slice = "deny"
+cast_ptr_alignment = "deny"
+disallowed_methods = "deny"
+
+# The tests open thousands of files (tests/hostile_files.rs). Optimised a little, they take half
+# the time and build as fast; with other people's code at full speed, a slow reader of qlite's
+# own stands out.
+[profile.dev]
+opt-level = 1
+# Enough for a backtrace. Full debug info makes each test program four times the size.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+# As in a release: their own checks aren't qlite's to pass.
+debug-assertions = false
+overflow-checks = false
+
 [profile.release]
 opt-level = "s"
 lto = true

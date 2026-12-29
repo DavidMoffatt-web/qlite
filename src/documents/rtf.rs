@@ -425,7 +425,7 @@ impl Builder {
         if self.rows.is_empty() {
             let mut prev = 0;
             self.grid = self.cellx.iter().map(|&x| {
-                let w = (x - prev).max(1);
+                let w = x.saturating_sub(prev).max(1);
                 prev = x;
                 w
             }).collect();

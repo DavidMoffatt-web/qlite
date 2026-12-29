@@ -41,9 +41,29 @@ env:
   RUST: "1.97.0"
 
 jobs:
+  # The checks every commit gets on the way in (tools/hooks/pre-commit): the tests, and clippy
+  # for Windows. A release or pre-release waits for them. What each is for: docs/guardrails.md.
+  checks:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --component clippy --target "$TARGET"
+          rustup default "$RUST"
+
+      - name: Test and lint
+        run: tools/check.sh
+
   build:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     outputs:
       name: ${{ steps.package.outputs.name }}
       pre: ${{ steps.package.outputs.pre }}
@@ -100,6 +120,13 @@ jobs:
         run: |
           x86_64-w64-mingw32-objdump -p "target/$TARGET/release/qlite.exe" | grep 'DLL Name' | tee dlls.txt
           if grep -iE 'libgcc|libwinpthread|libstdc' dlls.txt; then exit 1; fi
+          # A DLL some Windows lacks (Media Foundation on Windows N) keeps qlite from starting.
+          sed 's/.*DLL Name: //' dlls.txt | tr 'A-Z' 'a-z' | sort -u > needed.txt
+          if new="$(grep -vxFf tools/exe-imports.txt needed.txt)"; then
+            echo "qlite.exe now needs these DLLs to start. Load them when first used, or, if every"
+            echo "Windows 10 and 11 has them (N editions too), add them to tools/exe-imports.txt:"
+            echo "$new"; exit 1
+          fi
 
       # Plain download (no token): the tgz and the dll inside it must match
       # third_party/pdfium/SHA256SUMS, so a changed upstream file stops the build.
@@ -164,6 +191,7 @@ jobs:
     # The Store only gets releases.
     if: github.ref != 'refs/heads/test' && github.ref != 'refs/heads/beta'
     runs-on: windows-2025
+    timeout-minutes: 20
     outputs:
       name: ${{ steps.pack.outputs.name }}
     steps:
@@ -238,9 +266,10 @@ jobs:
           exit $LASTEXITCODE
 
   publish:
-    needs: [build, audit]
+    needs: [build, audit, checks]
     if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'DavidMoffatt-web/qlite'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -279,11 +308,12 @@ jobs:
   # A release made with this token starts no workflow run of its own, so its tag isn't built
   # twice.
   prerelease:
-    needs: [build, audit]
+    needs: [build, audit, checks]
     if: >-
       (github.ref == 'refs/heads/test' || github.ref == 'refs/heads/beta') &&
       github.repository == 'DavidMoffatt-web/qlite' && needs.build.outputs.pre != ''
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:

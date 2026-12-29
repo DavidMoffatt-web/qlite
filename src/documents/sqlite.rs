@@ -6,6 +6,7 @@
 //! Every page number and length in the file is checked before it is followed, and a b-tree
 //! walk stops at a depth and page budget, so a damaged or hostile file can't loop.
 
+use crate::cut::Cut;
 use std::path::Path;
 
 use super::grid::{self, GridCell, GridSource};
@@ -355,7 +356,7 @@ fn columns(sql: &str) -> (Vec<String>, Option<usize>) {
     if close <= open {
         return (Vec::new(), None);
     }
-    let body = &sql[open + 1..close];
+    let body = sql.cut(open + 1..close);
     let mut parts = Vec::new();
     let (mut depth, mut start, mut quote) = (0i32, 0, None::<char>);
     for (i, c) in body.char_indices() {
@@ -366,13 +367,13 @@ fn columns(sql: &str) -> (Vec<String>, Option<usize>) {
             (None, '(') => depth += 1,
             (None, ')') => depth -= 1,
             (None, ',') if depth == 0 => {
-                parts.push(&body[start..i]);
+                parts.push(body.cut(start..i));
                 start = i + 1;
             }
             _ => {}
         }
     }
-    parts.push(&body[start..]);
+    parts.push(body.cut(start..));
     let mut names = Vec::new();
     let mut rowid = None;
     for part in parts {
@@ -384,7 +385,7 @@ fn columns(sql: &str) -> (Vec<String>, Option<usize>) {
         let name = match p.chars().next() {
             Some(q @ ('"' | '`' | '[')) => {
                 let end = if q == '[' { ']' } else { q };
-                p[1..].split(end).next().unwrap_or("").trim_matches(|c| c == '"' || c == '`').to_string()
+                p.cut(1..).split(end).next().unwrap_or("").trim_matches(|c| c == '"' || c == '`').to_string()
             }
             _ => p.split(|c: char| c.is_whitespace()).next().unwrap_or("").to_string(),
         };

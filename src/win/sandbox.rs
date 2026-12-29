@@ -183,9 +183,10 @@ pub const LOW_LEVEL: u32 = 0x1000;
 pub unsafe fn integrity(process: HANDLE) -> Option<u32> {
     let mut token = HANDLE::default();
     OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
-    let mut buf = [0u8; 96];
+    // Of u64, so it is aligned for the pointer the label starts with.
+    let mut buf = [0u64; 12];
     let mut len = 0u32;
-    let got = GetTokenInformation(token, TokenIntegrityLevel, Some(buf.as_mut_ptr().cast()), buf.len() as u32, &mut len);
+    let got = GetTokenInformation(token, TokenIntegrityLevel, Some(buf.as_mut_ptr().cast()), std::mem::size_of_val(&buf) as u32, &mut len);
     let _ = CloseHandle(token);
     got.ok()?;
     let label = &*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();

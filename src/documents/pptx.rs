@@ -373,6 +373,31 @@ struct Emu {
     h: i64,
 }
 
+/// How far from the slide's corner a place in EMU may be, and the same in pixels: thousands of
+/// slides away, and low enough that places and sizes can be added up without overflow, whatever
+/// numbers a file holds.
+const FAR_EMU: i64 = 1 << 40;
+const FAR_PX: f64 = (1 << 28) as f64;
+
+/// `e` EMU in pixels.
+fn px(e: i64, scale: f64) -> i32 {
+    (e as f64 * scale).round().clamp(-FAR_PX, FAR_PX) as i32
+}
+
+impl Emu {
+    fn new(x: i64, y: i64, w: i64, h: i64) -> Emu {
+        let [x, y, w, h] = [x, y, w, h].map(|v| v.clamp(-FAR_EMU, FAR_EMU));
+        Emu { x, y, w, h }
+    }
+
+    /// Where this is on `page`, in pixels.
+    fn on(&self, page: Rect, scale: f64) -> Rect {
+        let (x0, y0) = (px(self.x, scale), px(self.y, scale));
+        let (x1, y1) = (px(self.x + self.w, scale), px(self.y + self.h, scale));
+        Rect::new(page.x.saturating_add(x0), page.y.saturating_add(y0), x1 - x0, y1 - y0)
+    }
+}
+
 /// A drawn shape: its outline at its size, how it is turned, and its fill and line.
 struct Geom {
     at: Emu,
@@ -441,7 +466,7 @@ enum Run {
 fn xfrm(n: &Node) -> Option<Emu> {
     let off = n.child("off")?;
     let ext = n.child("ext")?;
-    Some(Emu { x: off.int("x")?, y: off.int("y")?, w: ext.int("cx")?, h: ext.int("cy")? })
+    Some(Emu::new(off.int("x")?, off.int("y")?, ext.int("cx")?, ext.int("cy")?))
 }
 
 /// Run properties (`a:rPr`, `a:defRPr`, `a:endParaRPr`).
@@ -598,12 +623,12 @@ impl Transform {
     const IDENTITY: Transform = Transform { sx: 1.0, sy: 1.0, dx: 0.0, dy: 0.0 };
 
     fn apply(&self, e: Emu) -> Emu {
-        Emu {
-            x: (e.x as f64 * self.sx + self.dx).round() as i64,
-            y: (e.y as f64 * self.sy + self.dy).round() as i64,
-            w: (e.w as f64 * self.sx).round() as i64,
-            h: (e.h as f64 * self.sy).round() as i64,
-        }
+        Emu::new(
+            (e.x as f64 * self.sx + self.dx).round() as i64,
+            (e.y as f64 * self.sy + self.dy).round() as i64,
+            (e.w as f64 * self.sx).round() as i64,
+            (e.h as f64 * self.sy).round() as i64,
+        )
     }
 
     /// The transform inside a group whose `a:xfrm` is `x`, nested in `self`.
@@ -690,7 +715,7 @@ impl Reader<'_> {
                 let geom = self.geom(at, own, sppr, style);
                 let text_at = match geom.outline.text_rect {
                     Some([l, t, r, b]) if geom.rot == 0.0 && !geom.rect => {
-                        Emu { x: at.x + l as i64, y: at.y + t as i64, w: (r - l).max(0.0) as i64, h: (b - t).max(0.0) as i64 }
+                        Emu::new(at.x.saturating_add(l as i64), at.y.saturating_add(t as i64), (r - l).max(0.0) as i64, (b - t).max(0.0) as i64)
                     }
                     _ => at,
                 };
@@ -784,7 +809,7 @@ fn shows_parent_shapes(root: &Node) -> bool {
 /// Lays `body` out inside `r` (window pixels). `factor` is device pixels per 96-dpi pixel,
 /// `scale` device pixels per EMU.
 fn draw_text(f: &mut Frame, body: &TextBody, r: Rect, factor: f32, scale: f64, m: &dyn Measure) {
-    let [l, t, rt, b] = body.insets.map(|v| (v as f64 * scale).round() as i32);
+    let [l, t, rt, b] = body.insets.map(|v| px(v, scale));
     let (x, w) = (r.x + l, (r.w - l - rt).max(1));
     let inner_h = r.h - t - b;
     let laid: Vec<_> = body
@@ -919,11 +944,7 @@ impl PageSource for PptxSlides {
         let under = slide.under.as_deref().map(|t| t.shapes.as_slice()).unwrap_or_default();
         for shape in under.iter().chain(&slide.shapes) {
             if let Shape::Text { at, body } = shape {
-                let x0 = page.x + (at.x as f64 * scale).round() as i32;
-                let y0 = page.y + (at.y as f64 * scale).round() as i32;
-                let x1 = page.x + ((at.x + at.w) as f64 * scale).round() as i32;
-                let y1 = page.y + ((at.y + at.h) as f64 * scale).round() as i32;
-                draw_text(f, body, Rect::new(x0, y0, x1 - x0, y1 - y0), factor, scale, m);
+                draw_text(f, body, at.on(page, scale), factor, scale, m);
             }
         }
     }
@@ -933,13 +954,7 @@ impl PageSource for PptxSlides {
         let factor = (scale * EMU_PER_PX) as f32;
         let label = RunStyle { size_pt: Some(9.0), ..RunStyle::default() }.text_style(factor);
         let page = placed.rect;
-        let to_px = |e: Emu| {
-            let x0 = page.x + (e.x as f64 * scale).round() as i32;
-            let y0 = page.y + (e.y as f64 * scale).round() as i32;
-            let x1 = page.x + ((e.x + e.w) as f64 * scale).round() as i32;
-            let y1 = page.y + ((e.y + e.h) as f64 * scale).round() as i32;
-            Rect::new(x0, y0, x1 - x0, y1 - y0)
-        };
+        let to_px = |e: Emu| e.on(page, scale);
         self.slide(placed.index);
         let PptxSlides { pkg, slides, pictures, .. } = self;
         let slide = slides[placed.index].parsed.as_ref().expect("parsed above");
@@ -989,8 +1004,7 @@ impl PageSource for PptxSlides {
 /// Draws a shape: a plain fill when it is an unturned solid rectangle with no line, otherwise
 /// a smooth-edged outline per path, with arrowheads on open paths whose line asks for them.
 fn draw_geom(f: &mut Frame, g: &Geom, page: Rect, scale: f64) {
-    let px = |e: i64| (e as f64 * scale).round() as i32;
-    let r = Rect::new(page.x + px(g.at.x), page.y + px(g.at.y), px(g.at.x + g.at.w) - px(g.at.x), px(g.at.y + g.at.h) - px(g.at.y));
+    let r = g.at.on(page, scale);
     if let (true, Some(Paint::Solid(c)), None) = (g.rect && g.rot % 180.0 == 0.0, &g.fill, g.line) {
         f.fill(r, *c);
         return;

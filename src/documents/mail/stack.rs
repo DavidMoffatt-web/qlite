@@ -7,6 +7,7 @@
 //! Every section draws inside its own rectangle: the stack gives each document a viewport
 //! clipped to the part of its section that is on screen, and moves what it draws into place.
 
+use crate::cut::Cut;
 use std::{
     collections::HashMap,
     fs::File,
@@ -471,14 +472,27 @@ fn chip_text(a: &Attachment) -> String {
     }
 }
 
+/// The most of one header field shown, in characters: hundreds of addresses. A message can hold
+/// megabytes of them, and every one is laid out, however far down.
+const FIELD_CHARS: usize = 16_000;
+
+/// `text` trimmed, and cut to [`FIELD_CHARS`].
+fn field_text(text: &str) -> String {
+    let text = text.trim();
+    match text.char_indices().nth(FIELD_CHARS) {
+        Some((end, _)) => format!("{}\u{2026}", text.cut(..end)),
+        None => text.to_string(),
+    }
+}
+
 /// The header: subject, then one line per field with its label in a column on the left.
 fn header_blocks(fields: &Fields, pal: &Palette) -> Vec<Block> {
     let Fields { subject, from, to, cc, date, extra } = fields;
     let mut blocks = Vec::new();
-    let subject = if subject.trim().is_empty() { "(no subject)" } else { subject.trim() };
+    let subject = if subject.trim().is_empty() { "(no subject)".to_string() } else { field_text(subject) };
     let title = RunStyle { bold: Some(true), size_pt: Some(14.0), ..RunStyle::default() };
     blocks.push(Block::Para(Para {
-        inlines: vec![Inline::Text(subject.to_string(), title)],
+        inlines: vec![Inline::Text(subject, title)],
         after: 100,
         mark: title,
         ..Para::default()
@@ -490,7 +504,7 @@ fn header_blocks(fields: &Fields, pal: &Palette) -> Vec<Block> {
             return;
         }
         blocks.push(Block::Para(Para {
-            inlines: vec![Inline::Text(v.trim().to_string(), value)],
+            inlines: vec![Inline::Text(field_text(v), value)],
             indent: FIELD_INDENT,
             hanging: FIELD_INDENT,
             after: 20,
@@ -611,6 +625,7 @@ impl Document for MailDocument {
         let mut y = 0;
         let mut label = 0;
         let probe = top;
+        let mut laying_out = false;
         for i in 0..self.sections.len() {
             let h = self.height(i, vp, m);
             if y <= probe && probe < y + h {
@@ -628,6 +643,7 @@ impl Document for MailDocument {
             let sub = Viewport { height: clip.h, scroll_y: (top - y).max(0), ..*vp };
             let dy = clip.y;
             let mut measured = h;
+            let mut unfinished = false;
             // The header, notes and pictures follow the theme, as do attachments that are plain
             // content (they pick their own colours); the message body and authored attachments
             // keep their own colours, and the bars are dark already.
@@ -663,6 +679,7 @@ impl Document for MailDocument {
                     let pictures = pictures.clone();
                     let frame = flow.view(&Viewport { scroll_x: 0, ..sub }, m, &mut |k| pictures.load(k));
                     place(&mut f, frame, clip, dy, Some(Palette::LIGHT.paper));
+                    unfinished = flow.busy();
                 }
                 Kind::Bar { title, detail, sub: small } => {
                     let bar = Rect::new(0, y - top, vp.width, h);
@@ -747,6 +764,7 @@ impl Document for MailDocument {
                 self.sections[i].height = Some(((vp.width, vp.factor().to_bits()), measured));
             }
             y += measured;
+            laying_out |= unfinished;
         }
         f.extent = Size { width, height: y.max(1) };
 
@@ -763,8 +781,9 @@ impl Document for MailDocument {
         f.fill(r, LABEL_BG);
         f.text(Rect::new(r.x + ui.px(8), ui.px(4), (r.w - 2 * ui.px(8)).max(0), ui.px(18)), text, style);
 
-        self.busy = self.pending_before(vp, m, lookahead).is_some()
-            || self.sections.iter().any(|s| matches!(&s.kind, Kind::Body { flow, .. } if flow.busy()));
+        // A body out of view gets no further by painting, so asking for paints for its sake
+        // would never end.
+        self.busy = self.pending_before(vp, m, lookahead).is_some() || laying_out;
         f
     }
 

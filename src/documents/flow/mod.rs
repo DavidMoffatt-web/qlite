@@ -213,24 +213,25 @@ impl Flow<'_> {
         end
     }
 
+    /// Lays `t` out at (`x`, `y`); returns the y below it.
     fn table(&mut self, t: &Table, x: i32, y: i32, width: i32) -> i32 {
         let ncols = t.rows.iter().map(|r| r.iter().map(|c| c.span).sum::<usize>()).max().unwrap_or(0);
         if ncols == 0 {
             return y;
         }
         // Column widths: the grid's, scaled down to fit; equal shares if it has none.
-        let mut cols: Vec<i32> = (0..ncols).map(|i| t.grid.get(i).copied().unwrap_or(0).max(0)).collect();
-        let total: i32 = cols.iter().sum();
+        let mut cols: Vec<i32> = (0..ncols).map(|i| t.grid.get(i).copied().unwrap_or(0).clamp(0, WIDEST_COL)).collect();
+        let total: i64 = cols.iter().map(|&w| i64::from(w)).sum();
         if total == 0 || cols.contains(&0) {
             cols = vec![width / ncols as i32; ncols];
         } else {
-            let px_total = self.tw(total).max(1);
+            let px_total = self.tw(total.min(i64::from(WIDEST_COL)) as i32).max(1);
             let target = px_total.min(width);
             let mut acc = 0;
             let mut prev = 0;
             for w in cols.iter_mut() {
                 acc += *w as i64;
-                let edge = (acc * target as i64 / total as i64) as i32;
+                let edge = (acc * i64::from(target) / total) as i32;
                 *w = edge - prev;
                 prev = edge;
             }
@@ -275,6 +276,10 @@ impl Flow<'_> {
 
 // ---------------------------------------------------------------------------------------------
 // The view.
+
+/// The widest table column taken at its word, in twips: a file can ask for any width, and only
+/// the columns' shares of the window matter past that.
+const WIDEST_COL: i32 = 1 << 24;
 
 /// Blocks laid out and drawn in `pal`'s colours (its paper under them, and under pictures
 /// with see-through parts), with margins around the flow.

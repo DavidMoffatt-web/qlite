@@ -23,6 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use qlite::ui_cell::UiCell;
 use qlite::file_dialog::{address, item_in_any, Address};
 use qlite::debug::{Event as DebugEvent, KeyFocus};
 use qlite::documents::theme::Choice;
@@ -74,8 +75,10 @@ static PRESS_MODE: AtomicU32 = AtomicU32::new(0);
 /// `[apps] space_to_app`: plain Space also reaches the apps qlite keeps it from
 /// ([`qlite::file_managers::Spec::keeps_space`]).
 static SPACE_TO_APP: AtomicBool = AtomicBool::new(false);
-/// Posted to [`PIN_WINDOW`]: WPARAM 1 hooks the mouse, 0 unhooks it.
-const WM_WATCH_CLICKS: u32 = WM_APP + 2;
+qlite::distinct! { u32;
+    /// Posted to [`PIN_WINDOW`]: WPARAM 1 hooks the mouse, 0 unhooks it.
+    const WM_WATCH_CLICKS = WM_APP + 2;
+}
 
 const fn vk_space_packed() -> u32 {
     qlite::hotkey::vk::SPACE as u32
@@ -99,7 +102,7 @@ fn apply_hook_settings(k: &qlite::settings::HookKeys) {
 /// folder must never hold up a key press). The worker then applies what changed (see
 /// `qlite::helper`'s `SettingsLoaded`) and tells the open Previews.
 fn reload_settings() {
-    std::thread::spawn(|| {
+    let _ = qlite::threads::spawn("reload-settings", || {
         let was = qlite::lang::in_use();
         let loaded = super::load_settings();
         if qlite::lang::in_use() != was {
@@ -277,7 +280,7 @@ pub fn run() {
 
     // Worker thread owns COM (STA). The hook thread must never block on the shell.
     let inbox_event = inbox_event.0 as isize;
-    std::thread::spawn(move || unsafe {
+    let worker = qlite::threads::spawn("worker", move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let ports = Win32 {
             rx,
@@ -293,6 +296,9 @@ pub fn run() {
         }
         runtime.run();
     });
+    if worker.is_err() {
+        return; // no thread to do the work on: end rather than sit in the tray doing nothing
+    }
 
     unsafe {
         let hinst: HINSTANCE = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
@@ -1266,9 +1272,9 @@ unsafe fn shell_selection(focus: HWND) -> Selection {
 
 thread_local! {
     /// The shell's window list, kept on the worker (an STA) between lookups.
-    static SHELL_WINDOWS: std::cell::RefCell<Option<IShellWindows>> = const { std::cell::RefCell::new(None) };
+    static SHELL_WINDOWS: UiCell<IShellWindows> = const { UiCell::empty() };
     /// The browser whose view had the focus at the last lookup.
-    static LAST_BROWSER: std::cell::RefCell<Option<IDispatch>> = const { std::cell::RefCell::new(None) };
+    static LAST_BROWSER: UiCell<IDispatch> = const { UiCell::empty() };
 }
 
 fn shell_windows() -> Option<IShellWindows> {

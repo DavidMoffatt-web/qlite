@@ -19,6 +19,7 @@
 //! Symbolic links and junctions on the way are read, not followed blindly: their targets are
 //! judged by the same rule, so a link beside a file can't lead to another computer either.
 
+use crate::cut::Cut;
 use std::{
     path::{Component, Path, PathBuf},
     sync::{Mutex, OnceLock},
@@ -279,7 +280,7 @@ impl Check {
 fn place(link: &str) -> Place {
     let link = link.trim();
     // `\\?\` (and `\??\`) start a path, not a query.
-    let device = link.len() >= 4 && link.is_char_boundary(4) && matches!(&link[..4].replace('/', "\\")[..], r"\\?\" | r"\??\");
+    let device = matches!(link.cut(..4).replace('/', "\\").as_str(), r"\\?\" | r"\??\");
     let (head, tail) = if device { link.split_at(4) } else { ("", link) };
     let url = format!("{head}{}", tail.split(['?', '#']).next().unwrap_or(tail));
     let mut p = percent_decode(&url);
@@ -287,8 +288,8 @@ fn place(link: &str) -> Place {
         return Place::Never;
     }
     // file: URLs: file:///C:/x is C:\x, file://server/share/x is \\server\share\x.
-    if p.len() >= 5 && p.is_char_boundary(5) && p[..5].eq_ignore_ascii_case("file:") {
-        let rest = p[5..].replace('\\', "/");
+    if p.cut(..5).eq_ignore_ascii_case("file:") {
+        let rest = p.cut(5..).replace('\\', "/");
         let rest = rest.strip_prefix("//").unwrap_or(&rest);
         let rest = rest.strip_prefix("localhost/").map(|r| format!("/{r}")).unwrap_or_else(|| rest.to_string());
         p = match rest.strip_prefix('/') {
@@ -305,7 +306,7 @@ fn place(link: &str) -> Place {
     }
     let lower = n.to_ascii_lowercase();
     if let Some(rest) = lower.strip_prefix(r"\\?\unc\").or_else(|| lower.strip_prefix(r"\??\unc\")) {
-        return server(&n[n.len() - rest.len()..]);
+        return server(n.cut(n.len() - rest.len()..));
     }
     if let Some(rest) = n.strip_prefix(r"\\?\").or_else(|| n.strip_prefix(r"\??\")) {
         return if is_drive(rest) { drive(rest) } else { Place::Never };
@@ -333,7 +334,7 @@ fn is_drive(p: &str) -> bool {
 
 /// A drive path; any colon after the drive's is a named stream.
 fn drive(p: &str) -> Place {
-    if p[2..].contains(':') {
+    if p.cut(2..).contains(':') {
         Place::Never
     } else {
         Place::Drive(p.replace('/', "\\"))
@@ -352,7 +353,7 @@ fn server(rest: &str) -> Place {
         || !name.chars().all(word)
         || suffix.len() > 32
         || !suffix.chars().all(|c| word(c) || c == '@')
-        || rest[host.len()..].contains(':')
+        || rest.cut(host.len()..).contains(':')
     {
         return Place::Never;
     }

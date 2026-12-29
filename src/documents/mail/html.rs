@@ -4,6 +4,7 @@
 //! tables and pictures. Style sheets, CSS layout and scripts are ignored, and pictures are only
 //! ever taken from the email itself (`cid:` or `data:`): remote ones are never fetched.
 
+use crate::cut::Cut;
 use std::collections::HashSet;
 
 use crate::documents::flow::{Block, Cell, Inline, Para, Table};
@@ -39,7 +40,8 @@ pub fn cids(html: &str) -> HashSet<String> {
         &lower
     };
     for at in finder.find_iter(hay) {
-        let rest = &hay[at + 4..];
+        // A mail's lines hold at most 998 characters, so no real id is longer.
+        let rest = &hay[at + 4..hay.len().min(at + 1004)];
         let end = rest.iter().position(|c| matches!(c, b'"' | b'\'' | b' ' | b'>' | b')' | b'\r' | b'\n')).unwrap_or(rest.len());
         let id = String::from_utf8_lossy(&rest[..end]).to_ascii_lowercase();
         if !id.is_empty() {
@@ -149,18 +151,18 @@ impl Iterator for Tokens<'_> {
             }
             if let Some(raw) = self.raw.take() {
                 let close = format!("</{raw}");
-                let rest = &s[self.i..];
+                let rest = s.cut(self.i..);
                 let at = find_ci(rest, &close).unwrap_or(rest.len());
                 self.i += at;
                 continue;
             }
             if b[self.i] != b'<' {
                 let end = memchr::memchr(b'<', &b[self.i..]).map_or(b.len(), |p| self.i + p);
-                let t = decode_entities(&s[self.i..end]);
+                let t = decode_entities(s.cut(self.i..end));
                 self.i = end;
                 return Some(Token::Text(t));
             }
-            let rest = &s[self.i..];
+            let rest = s.cut(self.i..);
             if rest.starts_with("<!--") {
                 self.i += rest.find("-->").map_or(rest.len(), |p| p + 3);
                 continue;
@@ -171,7 +173,7 @@ impl Iterator for Tokens<'_> {
             }
             let closing = rest.starts_with("</");
             let name_start = if closing { 2 } else { 1 };
-            let name_len = rest[name_start..]
+            let name_len = rest.cut(name_start..)
                 .find(|c: char| !(c.is_ascii_alphanumeric() || c == ':' || c == '-'))
                 .unwrap_or(rest.len() - name_start);
             if name_len == 0 {
@@ -179,8 +181,8 @@ impl Iterator for Tokens<'_> {
                 self.i += 1;
                 return Some(Token::Text("<".to_string()));
             }
-            let name = rest[name_start..name_start + name_len].to_ascii_lowercase();
-            let (attrs, closed, len) = attributes(&rest[name_start + name_len..]);
+            let name = rest.cut(name_start..name_start + name_len).to_ascii_lowercase();
+            let (attrs, closed, len) = attributes(rest.cut(name_start + name_len..));
             self.i += name_start + name_len + len;
             if closing {
                 return Some(Token::End(name));
@@ -219,7 +221,7 @@ fn attributes(s: &str) -> (Vec<(String, String)>, bool, usize) {
                 while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'=' | b'>' | b'/') {
                     i += 1;
                 }
-                let key = s[start..i].to_ascii_lowercase();
+                let key = s.cut(start..i).to_ascii_lowercase();
                 while i < b.len() && b[i].is_ascii_whitespace() {
                     i += 1;
                 }
@@ -233,14 +235,14 @@ fn attributes(s: &str) -> (Vec<(String, String)>, bool, usize) {
                         let q = b[i];
                         let vs = i + 1;
                         let ve = memchr::memchr(q, &b[vs..]).map_or(b.len(), |p| vs + p);
-                        value = decode_entities(&s[vs..ve]);
+                        value = decode_entities(s.cut(vs..ve));
                         i = (ve + 1).min(b.len());
                     } else {
                         let vs = i;
                         while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' {
                             i += 1;
                         }
-                        value = decode_entities(&s[vs..i]);
+                        value = decode_entities(s.cut(vs..i));
                     }
                 }
                 attrs.push((key, value));
@@ -258,12 +260,12 @@ pub fn decode_entities(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        let end = rest[1..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '#')).map(|p| p + 1);
+        out.push_str(rest.cut(..at));
+        rest = rest.cut(at..);
+        let end = rest.cut(1..).find(|c: char| !(c.is_ascii_alphanumeric() || c == '#')).map(|p| p + 1);
         let (name, consumed) = match end {
-            Some(e) => (&rest[1..e], if rest[e..].starts_with(';') { e + 1 } else { e }),
-            None => (&rest[1..], rest.len()),
+            Some(e) => (rest.cut(1..e), if rest.cut(e..).starts_with(';') { e + 1 } else { e }),
+            None => (rest.cut(1..), rest.len()),
         };
         let c = if let Some(num) = name.strip_prefix('#') {
             let v = match num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
@@ -281,11 +283,11 @@ pub fn decode_entities(s: &str) -> String {
         match c {
             Some(c) => {
                 out.push(c);
-                rest = &rest[consumed..];
+                rest = rest.cut(consumed..);
             }
             None => {
                 out.push('&');
-                rest = &rest[1..];
+                rest = rest.cut(1..);
             }
         }
     }
@@ -905,7 +907,7 @@ impl<'a> Builder<'a> {
             return Some(labels::depth_bullet(depth).to_string());
         }
         let n = l.next;
-        l.next += 1;
+        l.next = l.next.saturating_add(1);
         Some(match l.kind {
             'a' => format!("{}.", labels::alpha(n).to_ascii_lowercase()),
             'A' => format!("{}.", labels::alpha(n)),
@@ -929,9 +931,9 @@ impl<'a> Builder<'a> {
         // `get`: a name in another script may not have a character boundary where a scheme would end.
         let scheme = |s: &str| src.len() > s.len() && src.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s));
         let key = if scheme("cid:") {
-            Some(format!("cid:{}", src[4..].to_ascii_lowercase()))
+            Some(format!("cid:{}", src.cut(4..).to_ascii_lowercase()))
         } else if scheme("data:") {
-            src.find(',').filter(|_| src[..src.find(',').unwrap()].contains("base64")).map(|comma| {
+            src.find(',').filter(|_| src.cut(..src.find(',').unwrap()).contains("base64")).map(|comma| {
                 let mut b = crate::documents::codec::transfer::Base64::default();
                 let mut v = Vec::new();
                 b.feed(&src.as_bytes()[comma + 1..], &mut v);
@@ -1152,7 +1154,7 @@ fn grid(widths: &[Vec<(usize, Option<i32>)>]) -> Vec<i32> {
         let mut g = Vec::new();
         for (span, w) in row {
             let w = w.expect("checked above");
-            let tw = if pct { -w * 1000 } else { w * 15 };
+            let tw = if pct { w.saturating_mul(-1000) } else { w.saturating_mul(15) };
             for _ in 0..*span {
                 g.push(tw / *span as i32);
             }

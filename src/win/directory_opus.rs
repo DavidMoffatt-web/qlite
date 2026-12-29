@@ -5,10 +5,11 @@
 //! clipboard nor another process is needed.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     time::{Duration, Instant},
 };
 
+use qlite::ui_cell::UiCell;
 use qlite::{file_managers::parse_opus, helper::Selection};
 use windows::{
     core::w,
@@ -30,7 +31,7 @@ thread_local! {
     /// This thread's message-only window for answers, made at the first question.
     static WINDOW: Cell<Option<HWND>> = const { Cell::new(None) };
     static WAITING: Cell<bool> = const { Cell::new(false) };
-    static ANSWER: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+    static ANSWER: UiCell<Vec<u8>> = const { UiCell::empty() };
 }
 
 /// What is selected in Opus's active window. Runs on the Helper's worker, never in the
@@ -39,7 +40,7 @@ pub fn selection() -> Selection {
     unsafe {
         let Some(own) = window() else { return Selection::Unknown };
         let Ok(opus) = FindWindowW(w!("DOpus.ParentWindow"), None) else { return Selection::Unknown };
-        ANSWER.take();
+        ANSWER.with(|a| a.borrow_mut().take());
         WAITING.set(true);
         let answer = ask(own, opus);
         WAITING.set(false);
@@ -47,6 +48,7 @@ pub fn selection() -> Selection {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "the answer is sent back while this waits, so messages must run; ANSWER is a UiCell")]
 unsafe fn ask(own: HWND, opus: HWND) -> Option<Vec<u8>> {
     let question: Vec<u16> = "listsel\0".encode_utf16().collect();
     let data = COPYDATASTRUCT { dwData: OPUS_INFO, cbData: (question.len() * 2) as u32, lpData: question.as_ptr() as *mut _ };
@@ -61,11 +63,11 @@ unsafe fn ask(own: HWND, opus: HWND) -> Option<Vec<u8>> {
         WAIT.as_millis() as u32,
         None,
     );
-    if sent.0 == 0 && ANSWER.with_borrow(Option::is_none) {
+    if sent.0 == 0 && ANSWER.with(|a| a.borrow().is_none()) {
         return None;
     }
     loop {
-        if let Some(answer) = ANSWER.take() {
+        if let Some(answer) = ANSWER.with(|a| a.borrow_mut().take()) {
             return Some(answer);
         }
         let left = (WAIT * 2).saturating_sub(start.elapsed());
@@ -102,7 +104,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         let data = &*(lparam.0 as *const COPYDATASTRUCT);
         let len = data.cbData as usize;
         let bytes = if data.lpData.is_null() || len > MAX_ANSWER { Vec::new() } else { std::slice::from_raw_parts(data.lpData.cast::<u8>(), len).to_vec() };
-        ANSWER.set(Some(bytes));
+        ANSWER.with(|a| *a.borrow_mut() = Some(bytes));
     }
     LRESULT(1)
 }

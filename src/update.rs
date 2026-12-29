@@ -6,6 +6,7 @@
 //! in `src/win/update.rs`, the administrator's `--admin-update` in `src/win/admin_update.rs`,
 //! and only those processes ever use the network: the Helper never does.
 
+use crate::cut::Cut;
 use crate::{lang::t, tf};
 use std::{
     io::{Cursor, Read, Write},
@@ -252,12 +253,12 @@ pub fn latest_step(latest: Version, current: Option<Version>) -> LatestStep {
 pub fn tag_from_location(location: &str) -> Option<Version> {
     let location = location.trim();
     let path = match location.get(..18) {
-        Some(h) if h.eq_ignore_ascii_case("https://github.com") => &location[18..],
+        Some(h) if h.eq_ignore_ascii_case("https://github.com") => location.cut(18..),
         _ if location.starts_with('/') => location,
         _ => return None,
     };
     let prefix = format!("{RELEASES}/tag/");
-    let rest = path.get(..prefix.len()).filter(|p| p.eq_ignore_ascii_case(&prefix)).map(|_| &path[prefix.len()..])?;
+    let rest = path.get(..prefix.len()).filter(|p| p.eq_ignore_ascii_case(&prefix)).map(|_| path.cut(prefix.len()..))?;
     let tag = rest.split(['?', '#']).next()?;
     Version::parse(tag.strip_prefix('v')?)
 }
@@ -268,9 +269,9 @@ pub fn newest_in_feed(feed: &str, channel: Channel) -> Option<Version> {
     let marker = format!("{RELEASES}/tag/v");
     let mut newest: Option<Version> = None;
     for (at, _) in feed.match_indices(&marker) {
-        let rest = &feed[at + marker.len()..];
+        let rest = feed.cut(at + marker.len()..);
         let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-')).unwrap_or(rest.len());
-        if let Some(v) = Version::parse(&rest[..end]).filter(|v| channel.takes(*v)) {
+        if let Some(v) = Version::parse(rest.cut(..end)).filter(|v| channel.takes(*v)) {
             newest = newest.max(Some(v));
         }
     }
@@ -315,7 +316,7 @@ pub fn resolve_location(current_url: &str, location: &str) -> Option<String> {
 /// `https://host/path?query` as (host, path with query). Only plain https on the default
 /// port: anything else is refused.
 pub fn split_https(url: &str) -> Option<(&str, &str)> {
-    let rest = url.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")).map(|_| &url[8..])?;
+    let rest = url.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")).map(|_| url.cut(8..))?;
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (host, path) = rest.split_at(end);
     let host_ok = !host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');

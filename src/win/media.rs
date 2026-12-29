@@ -588,7 +588,7 @@ impl MfEngine {
         let (tx, closed) = mpsc::channel();
         let events = Free((session.clone(), source.clone()));
         let thread_shared = shared.clone();
-        std::thread::spawn(move || {
+        qlite::threads::spawn("media-events", move || {
             let moved = events;
             let (session, source) = moved.0;
             pump(&session, &thread_shared, &streams);
@@ -598,7 +598,8 @@ impl MfEngine {
             let _ = session.Shutdown();
             let _ = mfplat::shutdown();
             let _ = tx.send(());
-        });
+        })
+        .map_err(|e| windows::core::Error::new(E_OUTOFMEMORY, e.to_string()))?;
 
         let info = MediaInfo { duration, ..tags(mf, source) };
         let rate: Option<IMFRateControl> = service(mf, &session, &MF_RATE_CONTROL_SERVICE).ok();

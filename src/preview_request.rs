@@ -11,6 +11,7 @@
 //! and the Helper hands a Viewer in the AppContainer the file it is to show, opened. A Viewer
 //! taken over by a file must not be able to ask, so Windows drops what low integrity sends here.
 
+use crate::cut::Cut;
 use std::path::PathBuf;
 
 use crate::handover::How;
@@ -66,5 +67,5 @@ pub(crate) fn split_host(text: &str) -> Option<(Option<&str>, &str)> {
     let (len, rest) = text.split_once('|')?;
     let len: usize = len.parse().ok()?;
     let host = rest.get(..len)?;
-    Some(((!host.is_empty()).then_some(host), &rest[len..]))
+    Some(((!host.is_empty()).then_some(host), rest.cut(len..)))
 }

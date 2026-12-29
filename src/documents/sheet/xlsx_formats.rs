@@ -97,14 +97,19 @@ pub const DEFAULT_ROW_PX: i32 = 20;
 /// Width of a digit in the default font (Calibri 11 at 96 dpi), which column widths count in.
 const DIGIT_PX: f64 = 7.0;
 
+/// The widest column (characters) and highest row (points) Excel has.
+const WIDEST: f64 = 255.0;
+const HIGHEST: f64 = 409.5;
+
 /// A `<col width>` (characters, padding included) in pixels, as Excel converts it.
 fn col_px(width: f64) -> i32 {
+    let width = width.clamp(0.0, WIDEST);
     (((256.0 * width + (128.0 / DIGIT_PX).trunc()) / 256.0) * DIGIT_PX).trunc() as i32
 }
 
-/// Points to 96-dpi pixels.
+/// A row's height, points to 96-dpi pixels.
 fn pt_px(pt: f64) -> i32 {
-    (pt * 96.0 / 72.0).round() as i32
+    (pt.clamp(0.0, HIGHEST) * 96.0 / 72.0).round() as i32
 }
 
 /// Reads the styles of sheet `name`, limited to the first `max_rows` by `max_cols` cells.
@@ -139,7 +144,7 @@ fn reader<R: Read>(part: R) -> Reader<BufReader<R>> {
     r
 }
 
-fn attr(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<String> {
+pub(super) fn attr(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<String> {
     e.attributes()
         .flatten()
         .find(|a| a.key.local_name().as_ref().as_bytes() == key)
@@ -416,7 +421,7 @@ fn styles(pkg: &mut Package, theme: &Scheme) -> (Vec<Xf>, f64) {
 /// `f` as the grid draws it, its size scaled from the default font's `default_pt`.
 fn cell_font(f: &RawFont, default_pt: f64) -> CellFont {
     CellFont {
-        size: ((GRID_FONT_PX * f.pt / default_pt.max(1.0)).round() as i32).max(1),
+        size: ((GRID_FONT_PX * f.pt / default_pt.max(1.0)).round() as i32).clamp(1, 1 << 14),
         family: f.family,
         bold: f.bold,
         italic: f.italic,
@@ -522,7 +527,7 @@ fn cell_ref(r: &str) -> Option<(u32, u32)> {
     let (letters, digits) = r.split_at(split);
     let mut col = 0u32;
     for b in letters.bytes() {
-        col = col * 26 + u32::from(b.to_ascii_uppercase().checked_sub(b'A')?) + 1;
+        col = col.checked_mul(26)?.checked_add(u32::from(b.to_ascii_uppercase().checked_sub(b'A')?) + 1)?;
     }
     Some((digits.parse::<u32>().ok()?.checked_sub(1)?, col.checked_sub(1)?))
 }
@@ -588,7 +593,7 @@ fn scan_sheet(pkg: &mut Package, part: &str, styled: bool, (max_rows, max_cols):
                         default_col = col_px(w);
                     } else if let Some(b) = num(&e, b"baseColWidth") {
                         // Characters without padding; Excel rounds the result up to 8 pixels.
-                        default_col = ((b * DIGIT_PX + 5.0) as i32 + 7) / 8 * 8;
+                        default_col = ((b.clamp(0.0, WIDEST) * DIGIT_PX + 5.0) as i32 + 7) / 8 * 8;
                     }
                     if let Some(h) = num(&e, b"defaultRowHeight") {
                         default_row = pt_px(h);
@@ -688,7 +693,7 @@ fn scan_sheet(pkg: &mut Package, part: &str, styled: bool, (max_rows, max_cols):
                 in_v = false;
             }
             Ok(Event::End(e)) if e.local_name().as_ref().as_bytes() == b"c" => (shared, in_v) = (None, false),
-            Ok(Event::End(e)) if e.local_name().as_ref().as_bytes() == b"row" => row += 1,
+            Ok(Event::End(e)) if e.local_name().as_ref().as_bytes() == b"row" => row = row.saturating_add(1),
             Ok(Event::Eof) => break true,
             Err(_) => break false,
             _ => {}

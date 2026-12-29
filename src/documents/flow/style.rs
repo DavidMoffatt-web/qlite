@@ -20,6 +20,9 @@ pub struct RunStyle {
 pub const DEFAULT_PT: f32 = 11.0;
 pub const DEFAULT_COLOR: Color = Color::hex(0x202020);
 
+/// The biggest text drawn, in pixels: several screens tall. A file can ask for any size at all.
+const BIGGEST_TEXT: i32 = 1 << 14;
+
 impl RunStyle {
     /// `self`, with anything it leaves unset taken from `base`.
     pub fn over(self, base: RunStyle) -> RunStyle {
@@ -42,7 +45,7 @@ impl RunStyle {
     pub fn text_style_in(&self, factor: f32, text: Color) -> TextStyle {
         let pt = self.size_pt.unwrap_or(DEFAULT_PT);
         TextStyle {
-            size: ((pt * 96.0 / 72.0 * factor).round() as i32).max(1),
+            size: ((pt * 96.0 / 72.0 * factor).round() as i32).clamp(1, BIGGEST_TEXT),
             family: self.family.unwrap_or_default(),
             bold: self.bold.unwrap_or(false),
             italic: self.italic.unwrap_or(false),

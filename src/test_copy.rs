@@ -16,6 +16,7 @@
 //! Helper hands over to the test copy, and a test copy's Helper whose user is no longer listed
 //! hands back. These are the decisions; the Windows side does the starting.
 
+use crate::cut::Cut;
 use std::path::{Path, PathBuf};
 
 use crate::{settings::Seen, update::Channel};
@@ -27,7 +28,7 @@ pub const SUFFIX: &str = "-test";
 fn stripped(dir: &Path) -> Option<PathBuf> {
     let name = dir.file_name()?.to_string_lossy().into_owned();
     let cut = name.len().checked_sub(SUFFIX.len())?;
-    (cut > 0 && name.is_char_boundary(cut) && name[cut..].eq_ignore_ascii_case(SUFFIX)).then(|| dir.with_file_name(&name[..cut]))
+    (cut > 0 && name.is_char_boundary(cut) && name.cut(cut..).eq_ignore_ascii_case(SUFFIX)).then(|| dir.with_file_name(name.cut(..cut)))
 }
 
 /// Whether `dir` is a test copy's folder: its name is a main copy's (one with a qlite.exe, as

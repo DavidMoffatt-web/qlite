@@ -62,7 +62,7 @@ fn quoted(s: &str) -> Option<(String, &str)> {
     let mut chars = body.char_indices();
     while let Some((i, c)) = chars.next() {
         match c {
-            '"' => return Some((out, &body[i + 1..])),
+            '"' => return Some((out, body.get(i + 1..)?)),
             '\\' => out.push(match chars.next()?.1 {
                 'n' => '\n',
                 't' => '\t',

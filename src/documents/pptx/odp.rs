@@ -8,6 +8,7 @@
 //! slide; its placeholders ("Click to add title") are not. Gradients show their first
 //! colour, tables and charts are labelled boxes, and rotated shapes are drawn level.
 
+use crate::cut::Cut;
 use std::{collections::HashMap, path::Path, rc::Rc};
 
 use super::{
@@ -84,8 +85,8 @@ impl PageSource for OdpSlides {
 fn emu(v: &str) -> Option<i64> {
     let v = v.trim();
     let split = v.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(v.len());
-    let n: f64 = v[..split].trim().parse().ok()?;
-    let per = match &v[split..] {
+    let n: f64 = v.cut(..split).trim().parse().ok()?;
+    let per = match v.cut(split..) {
         "cm" => 360_000.0,
         "mm" => 36_000.0,
         "in" | "inch" => 914_400.0,
@@ -244,7 +245,7 @@ impl Reader<'_> {
     }
 
     fn at(n: &Node) -> Option<Emu> {
-        Some(Emu { x: emu(n.attr("x")?)?, y: emu(n.attr("y")?)?, w: emu(n.attr("width")?)?.max(0), h: emu(n.attr("height")?)?.max(0) })
+        Some(Emu::new(emu(n.attr("x")?)?, emu(n.attr("y")?)?, emu(n.attr("width")?)?.max(0), emu(n.attr("height")?)?.max(0)))
     }
 
     fn names(n: &Node) -> Vec<&str> {
@@ -301,7 +302,7 @@ impl Reader<'_> {
         let line_like = matches!(n.name.as_str(), "line" | "connector");
         let at = if line_like {
             let (Some(x1), Some(y1), Some(x2), Some(y2)) = (n.attr("x1").and_then(emu), n.attr("y1").and_then(emu), n.attr("x2").and_then(emu), n.attr("y2").and_then(emu)) else { return };
-            Emu { x: x1.min(x2), y: y1.min(y2), w: (x2 - x1).abs(), h: (y2 - y1).abs() }
+            Emu::new(x1.min(x2), y1.min(y2), x2.saturating_sub(x1).saturating_abs(), y2.saturating_sub(y1).saturating_abs())
         } else {
             let Some(at) = Self::at(n) else { return };
             at
@@ -341,7 +342,7 @@ impl Reader<'_> {
         let rect = kind == "rect";
         let geom = Geom { at, rot: 0.0, flip_h, flip_v, outline, rect, fill, line };
         let text_at = match geom.outline.text_rect {
-            Some([l, t, r, b]) if !rect => Emu { x: at.x + l as i64, y: at.y + t as i64, w: (r - l).max(0.0) as i64, h: (b - t).max(0.0) as i64 },
+            Some([l, t, r, b]) if !rect => Emu::new(at.x.saturating_add(l as i64), at.y.saturating_add(t as i64), (r - l).max(0.0) as i64, (b - t).max(0.0) as i64),
             _ => at,
         };
         if geom.fill.is_some() || geom.line.is_some() {

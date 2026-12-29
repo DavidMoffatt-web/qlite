@@ -8,6 +8,7 @@
 //! Pretty-printing rewrites a minified file (one huge line) with a line per value or tag. It
 //! needs the whole file, so it is done only for files up to [`PRETTY_MAX`].
 
+use crate::cut::Cut;
 use std::ops::Range;
 
 use super::Color;
@@ -160,7 +161,7 @@ fn json_spans(line: &str) -> Vec<(Range<usize>, Color)> {
                 while i < b.len() && b[i].is_ascii_alphanumeric() {
                     i += 1;
                 }
-                if matches!(&line[start..i], "true" | "false" | "null") {
+                if matches!(line.cut(start..i), "true" | "false" | "null") {
                     out.push((start..i, LITERAL));
                 }
             }

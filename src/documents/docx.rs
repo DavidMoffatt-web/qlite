@@ -265,13 +265,13 @@ impl Numbering {
         let c = self.counters.entry(num).or_insert_with(|| {
             let mut c = [0; 9];
             for (i, v) in c.iter_mut().enumerate() {
-                *v = starts[i] - 1;
+                *v = starts[i].saturating_sub(1);
             }
             c
         });
-        c[lvl] += 1;
+        c[lvl] = c[lvl].saturating_add(1);
         for (i, v) in c.iter_mut().enumerate().skip(lvl + 1) {
-            *v = starts[i] - 1;
+            *v = starts[i].saturating_sub(1);
         }
         let label = if this.fmt == "bullet" {
             bullet(&this.text)

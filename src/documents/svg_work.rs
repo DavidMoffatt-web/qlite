@@ -7,7 +7,7 @@
 //! real drawings.
 
 use resvg::{
-    tiny_skia::Transform,
+    tiny_skia::{self, Transform},
     usvg::{filter, Group, ImageKind, Node, NonZeroRect, Paint, Path},
 };
 
@@ -36,8 +36,16 @@ const DECODE: f64 = 10.0;
 /// Per point of a path, filled or stroked. Reckoned low: a real map or plan has many.
 const POINT: f64 = 300.0;
 
+/// The biggest pattern tile, in pixels of 4 bytes. A few hundred bytes of SVG can ask for one a
+/// hundred times the size of the shape it fills.
+const MAX_TILE: f64 = (32 << 20) as f64;
+
+/// How far from the canvas a path may reach, in pixels. tiny-skia 0.12 panics on some that go
+/// past about 1e9 (its fixed-point sums wrap), and a panic ends the Viewer.
+const FARTHEST: f32 = 1e7;
+
 /// Whether drawing `root` through `t` on a canvas of `width` x `height` pixels would take
-/// longer than anyone would wait.
+/// longer than anyone would wait, or can't be drawn safely ([`MAX_TILE`], [`FARTHEST`]).
 pub fn too_much(root: &Group, t: Transform, width: f32, height: f32) -> bool {
     let mut work = Work { width, height, left: LIMIT };
     work.group(root, t).is_none()
@@ -134,8 +142,21 @@ impl Work {
         self.take(path.data().len() as f64 * POINT)?;
         // The path's own bounds are kept with it; those of its stroke would be worked out here.
         let half = path.stroke().map_or(0.0, |s| s.width().get() / 2.0);
-        let seen = path.data().bounds().outset(half, half).and_then(|r| r.to_non_zero_rect()).and_then(|r| self.seen(r, t, 0.0));
-        let Some((w, h)) = seen else { return Some(()) };
+        let bounds = path.data().bounds().outset(half, half);
+        let far = |r: tiny_skia::Rect| [r.left(), r.top(), r.right(), r.bottom()].iter().any(|v| v.abs() > FARTHEST);
+        if bounds.and_then(|r| r.transform(t)).is_none_or(far) {
+            return None;
+        }
+        let seen = bounds.and_then(|r| r.to_non_zero_rect()).and_then(|r| self.seen(r, t, 0.0));
+        let Some((w, h)) = seen else {
+            // Out of sight, but resvg draws a pattern's tile before it looks.
+            for paint in path.fill().map(|f| f.paint()).into_iter().chain(path.stroke().map(|s| s.paint())) {
+                if matches!(paint, Paint::Pattern(_)) {
+                    self.paint(paint, false, 0.0, t)?;
+                }
+            }
+            return Some(());
+        };
         if let Some(fill) = path.fill() {
             self.paint(fill.paint(), fill.opacity().get() < 1.0, w * h, t)?;
         }
@@ -153,10 +174,13 @@ impl Work {
             Paint::Color(_) => self.take(pixels * if see_through { BLENDED } else { FILL }),
             Paint::LinearGradient(_) | Paint::RadialGradient(_) => self.take(pixels * SHADED),
             Paint::Pattern(p) => {
-                // The tile is drawn anew for every path that uses it, at most canvas-sized or so.
+                // The tile is drawn anew for every path that uses it, whole, however little shows.
                 let t = t.pre_concat(p.transform());
                 let k = scale(t);
                 let tile = f64::from(p.rect().width()) * f64::from(p.rect().height()) * k * k;
+                if tile > MAX_TILE {
+                    return None;
+                }
                 self.take(pixels * SHADED + tile * LAYER)?;
                 self.group(p.root(), t)
             }

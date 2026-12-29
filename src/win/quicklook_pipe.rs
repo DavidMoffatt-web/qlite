@@ -63,13 +63,15 @@ pub fn enable(on: bool, post: fn(Event)) {
     WANTED.store(on, Ordering::SeqCst);
     if on {
         if !RUNNING.swap(true, Ordering::SeqCst) {
-            std::thread::spawn(listen);
+            if qlite::threads::spawn("quicklook-pipe", listen).is_err() {
+                RUNNING.store(false, Ordering::SeqCst);
+            }
         }
     } else if HOLDING.load(Ordering::SeqCst) {
         // The thread waits for a client: be one, so it wakes, sees the switch off and ends.
         // While someone else holds the pipe, connecting would reach them instead; the
         // thread's retry wait sees the switch go off by itself.
-        std::thread::spawn(poke);
+        let _ = qlite::threads::spawn("quicklook-poke", poke);
     }
 }
 

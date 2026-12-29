@@ -76,6 +76,9 @@ struct Worker {
 
 impl Worker {
     fn start(host: Host) -> Option<Worker> {
+        if !host.picture_thread {
+            return None;
+        }
         let (jobs, rx) = mpsc::channel::<Job>();
         let (tx, done) = mpsc::channel::<Done>();
         std::thread::Builder::new()
@@ -137,7 +140,7 @@ impl Pictures {
                 }
                 Err(e) => self.decode_here(e.0),
             },
-            // No thread to be had: decode in this paint, as before.
+            // No thread to be had: decode in this paint.
             None => self.decode_here(job),
         }
     }

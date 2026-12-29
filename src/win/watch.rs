@@ -31,8 +31,10 @@ use windows::{
     },
 };
 
-/// Posted to the window when its file may have changed.
-pub const WM_FILE_CHANGED: u32 = WM_APP + 1;
+qlite::distinct! { u32;
+    /// Posted to the window when its file may have changed.
+    pub const WM_FILE_CHANGED = WM_APP + 1;
+}
 
 pub struct Watch {
     thread: JoinHandle<()>,
@@ -119,6 +121,7 @@ fn watch(hwnd: HWND, dir: HANDLE, name: &[u16], stop: &AtomicBool) {
 }
 
 /// Whether any record in the buffer names the file (case-insensitively, as Windows does).
+#[expect(clippy::cast_ptr_alignment, reason = "Windows aligns each record to 4 bytes, and the buffer is of u32")]
 pub(super) fn names_file(buf: &[u32], len: usize, name: &[u16]) -> bool {
     let base = buf.as_ptr() as *const u8;
     let mut offset = 0usize;

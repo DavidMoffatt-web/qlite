@@ -327,7 +327,7 @@ impl Running {
         let (requests, wanted) = mpsc::channel::<Request>();
         // Off the Viewer's thread: a photo of some MB fills the pipe until the child reads it,
         // and a stuck child must cost a timeout, not a hang.
-        std::thread::spawn(move || {
+        crate::threads::spawn("photo-ask", move || {
             let mut stdin = stdin;
             if let Some(b) = bytes {
                 if write_photo(&mut stdin, &b).is_err() {
@@ -337,9 +337,10 @@ impl Running {
             if let Ok(req) = wanted.recv() {
                 let _ = write_request(&mut stdin, &req);
             }
-        });
+        })
+        .map_err(|_| FAILED.to_string())?;
         let (tx, replies) = mpsc::channel();
-        std::thread::spawn(move || {
+        crate::threads::spawn("photo-replies", move || {
             let mut r = BufReader::new(stdout);
             loop {
                 let reply = read_reply(&mut r);
@@ -348,7 +349,8 @@ impl Running {
                     break;
                 }
             }
-        });
+        })
+        .map_err(|_| FAILED.to_string())?;
         Ok(Running { process, requests: Some(requests), replies })
     }
 

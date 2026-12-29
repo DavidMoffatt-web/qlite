@@ -171,14 +171,16 @@ fn start_later_writer() {
         return;
     }
     let (tx, rx) = std::sync::mpsc::channel::<String>();
-    std::thread::spawn(move || {
+    let started = qlite::threads::spawn("debug-log", move || {
         for line in rx {
             if let Some(f) = FILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 let _ = f.write_all(line.as_bytes());
             }
         }
     });
-    let _ = LATER.set(Mutex::new(tx));
+    if started.is_ok() {
+        let _ = LATER.set(Mutex::new(tx));
+    }
 }
 
 /// Kept out of line so `emit` stays a load and a branch at every call site.
@@ -206,7 +208,7 @@ pub fn heartbeat(every: Duration) {
     if !on() {
         return;
     }
-    std::thread::spawn(move || loop {
+    let _ = qlite::threads::spawn("heartbeat", move || loop {
         std::thread::sleep(every);
         emit(|| Event::Heartbeat);
     });

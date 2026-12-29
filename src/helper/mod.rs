@@ -7,6 +7,7 @@
 //! does, how long to wait for the selection to settle and how to recover from a dead
 //! Viewer lives here.
 
+use crate::cut::Cut;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -422,7 +423,7 @@ pub fn startup_command(exe: &Path) -> String {
 pub fn startup_program(command: &str) -> Option<PathBuf> {
     let command = command.trim();
     let path = match command.strip_prefix('"') {
-        Some(rest) => &rest[..rest.find('"')?],
+        Some(rest) => rest.cut(..rest.find('"')?),
         None => command.split(" --").next().unwrap_or_default().trim_end(),
     };
     (!path.is_empty()).then(|| PathBuf::from(path))

@@ -114,7 +114,9 @@ fn post<T>(hwnd: isize, msg: u32, value: T) {
 /// a `Box<Result<Version, String>>`.
 pub fn spawn_check(hwnd: HWND, msg: u32, channel: Channel) {
     let hwnd = hwnd.0 as isize;
-    std::thread::spawn(move || post(hwnd, msg, latest_version(channel)));
+    if let Err(e) = qlite::threads::spawn("update-check", move || post(hwnd, msg, latest_version(channel))) {
+        post(hwnd, msg, Err::<Version, String>(e.to_string()));
+    }
 }
 
 /// Installs `version` on a thread of its own. `status` messages carry a `Box<String>` of what
@@ -122,10 +124,13 @@ pub fn spawn_check(hwnd: HWND, msg: u32, channel: Channel) {
 /// running with `--debug`.
 pub fn spawn_install(hwnd: HWND, version: Version, debug: bool, status: u32, done: u32) {
     let hwnd = hwnd.0 as isize;
-    std::thread::spawn(move || {
+    let started = qlite::threads::spawn("update-install", move || {
         let outcome = install(version, debug, &|text| post(hwnd, status, text.to_string()));
         post(hwnd, done, outcome);
     });
+    if let Err(e) = started {
+        post(hwnd, done, Outcome::Failed(e.to_string()));
+    }
 }
 
 // WinHTTP, loaded at run time.
@@ -151,6 +156,7 @@ unsafe fn symbol(lib: HMODULE, name: &'static str) -> Result<unsafe extern "syst
     GetProcAddress(lib, PCSTR(name.as_ptr())).ok_or_else(|| format!("winhttp.dll has no {}", name.trim_end_matches('\0')))
 }
 
+#[expect(clippy::disallowed_methods, reason = "SetDefaultDllDirectories limits it to System32 from the start")]
 fn api() -> Result<&'static Api, String> {
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
     API.get_or_init(|| unsafe {

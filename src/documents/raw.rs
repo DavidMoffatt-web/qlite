@@ -214,7 +214,8 @@ impl Tiff {
             b"MM" => false,
             _ => return None,
         };
-        let magic = if le { u16::from_le_bytes([head[2], head[3]]) } else { u16::from_be_bytes([head[2], head[3]]) };
+        let magic: [u8; 2] = head.get(2..4)?.try_into().ok()?;
+        let magic = if le { u16::from_le_bytes(magic) } else { u16::from_be_bytes(magic) };
         // 42 is TIFF; 0x55 Panasonic; 0x4F52 and 0x5352 Olympus.
         if !matches!(magic, 42 | 0x55 | 0x4F52 | 0x5352) {
             return None;
@@ -435,6 +436,9 @@ fn scan<R: Read + Seek>(r: &mut R) -> Option<(u64, u64, u32, u32)> {
     let limit = file_len.min(SCAN_BYTES);
     let mut best: Option<(u64, u64, u32, u32)> = None;
     let mut chunk = vec![0u8; 1 << 20];
+    // Each start is followed to its end, so a damaged file full of starts with no end would be
+    // read to its end from every one of them.
+    let mut left = file_len + 4 * SCAN_BYTES;
     let mut pos = 0u64;
     while pos < limit {
         let Some(n) = r.seek(SeekFrom::Start(pos)).ok().map(|_| read_up_to(r, &mut chunk)) else { break };
@@ -448,7 +452,7 @@ fn scan<R: Read + Seek>(r: &mut R) -> Option<(u64, u64, u32, u32)> {
             if at >= limit {
                 break;
             }
-            if let Some(len) = jpeg_length(r, at, file_len - at) {
+            if let Some(len) = jpeg_length(r, at, file_len - at, &mut left) {
                 if let Some((w, h)) = jpeg_frame(r, at, len) {
                     if best.is_none_or(|b| w as u64 * h as u64 > b.2 as u64 * b.3 as u64) {
                         best = Some((at, len, w, h));
@@ -464,11 +468,14 @@ fn scan<R: Read + Seek>(r: &mut R) -> Option<(u64, u64, u32, u32)> {
 }
 
 /// How long the JPEG at `offset` is: its segments, then its coded data up to the end marker.
-fn jpeg_length<R: Read + Seek>(r: &mut R, offset: u64, max: u64) -> Option<u64> {
+/// Stops once it has taken all of `left`, the bytes that may still be read (a small read counts
+/// as 1 KB, for its trouble).
+fn jpeg_length<R: Read + Seek>(r: &mut R, offset: u64, max: u64, left: &mut u64) -> Option<u64> {
     let end = offset + max;
     let mut at = offset + 2;
     // Segments up to the start of scan.
     loop {
+        *left = left.checked_sub(1024)?;
         let m = read_at(r, at, 4)?;
         if m[0] != 0xFF {
             return None;
@@ -491,6 +498,7 @@ fn jpeg_length<R: Read + Seek>(r: &mut R, offset: u64, max: u64) -> Option<u64> 
     while at < end {
         r.seek(SeekFrom::Start(at)).ok()?;
         let n = read_up_to(r, &mut buf);
+        *left = left.checked_sub(n as u64 + 1024)?;
         if n < 2 {
             return None;
         }

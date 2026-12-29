@@ -15,6 +15,7 @@
 //! the Helper itself handed that Preview ([`read_origin`], [`mark_for`]), never from a path
 //! the Preview names.
 
+use crate::cut::Cut;
 use std::{
     fs::{self, File},
     io,
@@ -375,7 +376,7 @@ pub fn numbered(name: &str, n: usize) -> String {
         return name.to_string();
     }
     match name.rfind('.').filter(|&i| i > 0) {
-        Some(i) => format!("{} ({n}){}", &name[..i], &name[i..]),
+        Some(i) => format!("{} ({n}){}", name.cut(..i), name.cut(i..)),
         None => format!("{name} ({n})"),
     }
 }
@@ -409,10 +410,10 @@ pub fn staging_shape(text: &str) -> bool {
     if b.len() < 4 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
         return false;
     }
-    if text.contains(['/', '\0']) || text[2..].contains(':') {
+    if text.contains(['/', '\0']) || text.cut(2..).contains(':') {
         return false;
     }
-    let parts: Vec<&str> = text[3..].split('\\').collect();
+    let parts: Vec<&str> = text.cut(3..).split('\\').collect();
     if parts.len() < 2 || parts.iter().any(|p| p.is_empty() || *p == "." || *p == ".." || p.ends_with([' ', '.'])) {
         return false;
     }

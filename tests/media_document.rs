@@ -2,6 +2,8 @@
 //! stand-in player (Media Foundation exists only on Windows).
 
 mod support;
+#[path = "support/build/media.rs"]
+mod build;
 
 use std::{sync::Arc, time::Duration};
 
@@ -12,6 +14,7 @@ use qlite::documents::{
     Bitmap, Document, FixedMeasure, Item, OpenContext, Viewport,
 };
 use qlite::preview::{Click, Press, Preview};
+use build::*;
 use support::{media_engine::SimEngine, TempDir};
 
 fn vp() -> Viewport {
@@ -258,37 +261,6 @@ fn clock_text() {
 const JPEG: &[u8] = b"\xFF\xD8\xFF\xE0fake-jpeg";
 const PNG: &[u8] = b"\x89PNGfake-png";
 
-fn syncsafe(n: usize) -> [u8; 4] {
-    [(n >> 21) as u8 & 0x7F, (n >> 14) as u8 & 0x7F, (n >> 7) as u8 & 0x7F, n as u8 & 0x7F]
-}
-
-fn id3v23(frames: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
-    let mut body = Vec::new();
-    for (id, data) in frames {
-        body.extend_from_slice(*id);
-        body.extend((data.len() as u32).to_be_bytes());
-        body.extend([0, 0]);
-        body.extend(data);
-    }
-    let mut tag = b"ID3\x03\x00\x00".to_vec();
-    tag.extend(syncsafe(body.len()));
-    tag.extend(body);
-    tag
-}
-
-fn apic(kind: u8, encoding: u8, picture: &[u8]) -> Vec<u8> {
-    let mut b = vec![encoding];
-    b.extend(b"image/jpeg\0");
-    b.push(kind);
-    if encoding == 1 {
-        b.extend(b"\xFF\xFEc\0\0\0"); // "c" in UTF-16 with a BOM, then the two-byte end
-    } else {
-        b.extend(b"cover\0");
-    }
-    b.extend(picture);
-    b
-}
-
 #[test]
 fn an_mp3s_front_cover_is_found_in_its_id3_tag() {
     let mut file = id3v23(&[(b"TIT2", b"\0Song".to_vec()), (b"APIC", apic(0, 0, PNG)), (b"APIC", apic(3, 1, JPEG))]);
@@ -335,13 +307,6 @@ fn a_flac_picture_block_is_found_even_behind_an_id3_tag() {
     let mut tagged = id3v23(&[(b"TIT2", b"\0Song".to_vec())]);
     tagged.extend(&flac);
     assert_eq!(cover_art(&tagged), Some(JPEG));
-}
-
-fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
-    let mut b = ((body.len() + 8) as u32).to_be_bytes().to_vec();
-    b.extend(kind);
-    b.extend(body);
-    b
 }
 
 #[test]

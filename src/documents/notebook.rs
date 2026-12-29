@@ -5,6 +5,7 @@
 //! The file is JSON, read by [`json`](super::json) straight from the map; pictures stay
 //! base64 in the file until they scroll into view.
 
+use crate::cut::Cut;
 use std::{ops::Range, path::Path, sync::Arc};
 
 
@@ -171,14 +172,14 @@ fn code_box(code: &str, syntax: Syntax, style: RunStyle, pal: &Palette) -> Block
         let mut at = 0;
         for (r, c) in syntax::spans(syntax, &line, &mut state) {
             if r.start > at {
-                inlines.push(Inline::Text(line[at..r.start].to_string(), style));
+                inlines.push(Inline::Text(line.cut(at..r.start).to_string(), style));
             }
             let c = if pal.dark { syntax::dark(syntax, c) } else { c };
-            inlines.push(Inline::Text(line[r.clone()].to_string(), RunStyle { color: Some(c), ..style }));
+            inlines.push(Inline::Text(line.cut(r.clone()).to_string(), RunStyle { color: Some(c), ..style }));
             at = r.end;
         }
         if at < line.len() {
-            inlines.push(Inline::Text(line[at..].to_string(), style));
+            inlines.push(Inline::Text(line.cut(at..).to_string(), style));
         }
     }
     let cell = Cell { span: 1, shade: Some(pal.code_bg), blocks: vec![Block::Para(Para { inlines, mark: style, ..Para::default() })] };

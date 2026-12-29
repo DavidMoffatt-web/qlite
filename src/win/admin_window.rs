@@ -17,11 +17,12 @@
 //! administrator's file, which every user's qlite follows (`admin_watch.rs`).
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use qlite::ui_cell::UiCell;
 use qlite::cli::AdminUpdate;
 use qlite::settings::AdminFileState;
 use qlite::update::{self, admin_words::Place};
@@ -53,41 +54,48 @@ const TITLE: &str = "qlite administrator";
 const CLIENT_W: i32 = 560;
 const CLIENT_H: i32 = 680;
 
-const ID_GITHUB: i32 = 101;
-const ID_ZIP: i32 = 102;
-const ID_ROLLBACK: i32 = 103;
-const ID_LOG: i32 = 104;
-const ID_NOTE: i32 = 105;
-const ID_USERS: i32 = 106;
-const ID_SETTINGS: i32 = 108;
-const ID_TESTSTATUS: i32 = 110;
-const ID_TESTCHANNEL: i32 = 111;
-const ID_TESTUPDATE: i32 = 112;
-const ID_TESTROLLBACK: i32 = 113;
-const ID_TESTUSERS: i32 = 114;
-const ID_TESTSAVE: i32 = 115;
-const ID_ADMINSTATUS: i32 = 116;
+qlite::distinct! { i32;
+    const ID_GITHUB = 101;
+    const ID_ZIP = 102;
+    const ID_ROLLBACK = 103;
+    const ID_LOG = 104;
+    const ID_NOTE = 105;
+    const ID_USERS = 106;
+    const ID_SETTINGS = 108;
+    const ID_TESTSTATUS = 110;
+    const ID_TESTCHANNEL = 111;
+    const ID_TESTUPDATE = 112;
+    const ID_TESTROLLBACK = 113;
+    const ID_TESTUSERS = 114;
+    const ID_TESTSAVE = 115;
+    const ID_ADMINSTATUS = 116;
+    const ID_EVERYONE = 107;
+    const ID_CLOSE = 2; // IDCANCEL: Esc
+}
+
 /// The test copy's channels, in the list's order.
 const TEST_CHANNELS: [(update::Channel, &str); 2] = [(update::Channel::Beta, "Beta builds"), (update::Channel::Test, "Test builds (newest)")];
-const ID_EVERYONE: i32 = 107;
-/// The timer that looks again at who runs qlite.
-const USERS_TIMER: usize = 1;
+qlite::distinct! { usize;
+    /// The timer that looks again at who runs qlite.
+    const USERS_TIMER = 1;
+}
 const USERS_EVERY_MS: u32 = 2000;
-const ID_CLOSE: i32 = 2; // IDCANCEL: Esc
 
-/// A `String`: one line the run said.
-const WM_LINE: u32 = WM_APP + 1;
-/// The run ended; wparam is its exit code.
-const WM_DONE: u32 = WM_APP + 2;
+qlite::distinct! { u32;
+    /// A `String`: one line the run said.
+    const WM_LINE = WM_APP + 1;
+    /// The run ended; wparam is its exit code.
+    const WM_DONE = WM_APP + 2;
+}
 
 /// A control and where it goes, in 96-DPI pixels.
 type Placed = (HWND, (i32, i32, i32, i32));
 
 thread_local! {
-    static PLACED: RefCell<Vec<Placed>> = const { RefCell::new(Vec::new()) };
+    static PLACED: UiCell<Vec<Placed>> = const { UiCell::empty() };
     static FONT: Cell<HFONT> = const { Cell::new(HFONT(std::ptr::null_mut())) };
     /// What the settings-for-everyone line last said, so a change is told once in the log.
-    static ADMIN_STATUS: RefCell<String> = const { RefCell::new(String::new()) };
+    static ADMIN_STATUS: UiCell<String> = const { UiCell::empty() };
 }
 /// An update or rollback is running.
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -214,7 +222,7 @@ unsafe fn add(main: HWND, class: PCWSTR, text: &str, style: u32, ex: WINDOW_EX_S
     let hinst: HINSTANCE = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
     let hwnd = CreateWindowExW(ex, class, PCWSTR(text.as_ptr()), WINDOW_STYLE(style) | WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, main, HMENU(id as isize as *mut _), hinst, None)
         .unwrap_or_default();
-    PLACED.with(|p| p.borrow_mut().push((hwnd, rect)));
+    PLACED.with(|p| p.borrow_mut().get_or_insert_default().push((hwnd, rect)));
     hwnd
 }
 
@@ -273,7 +281,7 @@ unsafe fn layout(_main: HWND, dpi: u32) {
     } else {
         HFONT::default()
     };
-    for (hwnd, (x, y, w, h)) in PLACED.with(|p| p.borrow().clone()) {
+    for (hwnd, (x, y, w, h)) in PLACED.with(|p| p.borrow().clone()).unwrap_or_default() {
         let _ = SetWindowPos(hwnd, None, scale(x, dpi), scale(y, dpi), scale(w, dpi), scale(h, dpi), SWP_NOZORDER | SWP_NOACTIVATE);
         SendMessageW(hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(0));
     }
@@ -374,7 +382,7 @@ fn open_settings(main: HWND) {
 /// why and how to fix it (in the log box, once per change).
 fn show_admin_status(main: HWND, file: &AdminFileState) {
     let status = file.status();
-    if ADMIN_STATUS.with(|s| s.replace(status.clone())) == status {
+    if ADMIN_STATUS.with(|s| s.borrow_mut().replace(status.clone())).unwrap_or_default() == status {
         return;
     }
     let text = wide(&status);
@@ -555,12 +563,17 @@ fn start(main: HWND, args: AdminUpdate) {
     refresh(main);
     say(main, "");
     let hwnd = main.0 as isize;
-    std::thread::spawn(move || {
+    let started = qlite::threads::spawn("admin-update", move || {
         let code = admin_update::act(&ToWindow(hwnd), &args);
         unsafe {
             let _ = PostMessageW(HWND(hwnd as *mut _), WM_DONE, WPARAM(code as usize), LPARAM(0));
         }
     });
+    if let Err(e) = started {
+        BUSY.store(false, Ordering::Relaxed);
+        say(main, &format!("Couldn't start: {e}"));
+        refresh(main);
+    }
 }
 
 /// Asks for a release zip; its SHA256SUMS.txt must be beside it.

@@ -18,6 +18,7 @@
 pub mod missing;
 mod transport;
 
+use crate::cut::Cut;
 use std::{
     path::Path,
     sync::Arc,
@@ -658,7 +659,7 @@ impl MediaDoc {
             let lines = super::wrap::wrap(&why, area.w - 2 * side, &style, m);
             let mut y = area.y + ((area.h - lh * lines.len() as i32) / 2).max(0);
             for line in lines {
-                f.text(Rect::new(area.x + side, y, area.w - 2 * side, lh), why[line].trim_end().to_string(), style.clone());
+                f.text(Rect::new(area.x + side, y, area.w - 2 * side, lh), why.cut(line).trim_end().to_string(), style.clone());
                 y += lh;
             }
         }

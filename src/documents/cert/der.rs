@@ -2,6 +2,7 @@
 //! untrusted: every read is bounds-checked, nesting is limited by the caller's structure, and
 //! BER's indefinite lengths are refused rather than guessed at.
 
+use crate::cut::Cut;
 use crate::documents::locale::CivilTime;
 
 pub const SEQUENCE: u8 = 0x30;
@@ -153,16 +154,16 @@ pub fn pem_blocks(text: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     let mut rest: &str = &s;
     while let Some(start) = rest.find("-----BEGIN ") {
-        let after = &rest[start + 11..];
+        let after = rest.cut(start + 11..);
         let Some(label_end) = after.find("-----") else { break };
-        let label = after[..label_end].trim().to_string();
-        let body = &after[label_end + 5..];
+        let label = after.cut(..label_end).trim().to_string();
+        let body = after.cut(label_end + 5..);
         let end_marker = format!("-----END {label}-----");
         let Some(end) = body.find(&end_marker) else { break };
         // Skip RFC 1421 headers ("Proc-Type: ...") before the base64.
-        let b64: String = body[..end].lines().filter(|l| !l.contains(':')).collect::<Vec<_>>().concat();
+        let b64: String = body.cut(..end).lines().filter(|l| !l.contains(':')).collect::<Vec<_>>().concat();
         out.push((label, base64(&b64)));
-        rest = &body[end + end_marker.len()..];
+        rest = body.cut(end + end_marker.len()..);
         if out.len() >= 1000 {
             break;
         }

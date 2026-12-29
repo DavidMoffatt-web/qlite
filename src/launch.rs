@@ -11,6 +11,7 @@
 //! reads it once, at start, with [`given`], which also clears the variable so nothing that
 //! process starts inherits it; the handles are then taken one time each with [`take_handle`].
 
+use crate::cut::Cut;
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -327,11 +328,11 @@ impl Launch {
         let mut launch = Launch::default();
         let Some(mut rest) = value.to_str().and_then(|v| v.strip_prefix("1;")) else { return launch };
         while let Some(key) = rest.chars().next() {
-            let after_key = &rest[key.len_utf8()..];
+            let after_key = rest.cut(key.len_utf8()..);
             let Some((len, after_len)) = after_key.split_once(':') else { break };
             let Ok(len) = len.parse::<usize>() else { break };
             let Some(text) = after_len.get(..len) else { break };
-            rest = &after_len[len..];
+            rest = after_len.cut(len..);
             let handle = || text.parse::<usize>().ok().filter(|&h| h != 0 && h % 4 == 0);
             match key {
                 'p' if !text.is_empty() => launch.settings_path = Some(PathBuf::from(text)),

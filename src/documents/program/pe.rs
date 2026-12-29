@@ -48,7 +48,7 @@ struct Section {
 fn rva_to_offset(sections: &[Section], rva: u32) -> Option<usize> {
     sections.iter().find(|s| rva >= s.va && rva - s.va < s.size.max(s.raw_size)).and_then(|s| {
         let off = rva - s.va;
-        (off < s.raw_size).then(|| (s.raw + off) as usize)
+        (off < s.raw_size).then(|| s.raw as usize + off as usize)
     })
 }
 

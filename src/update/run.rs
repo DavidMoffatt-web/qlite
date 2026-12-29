@@ -5,6 +5,7 @@
 //! turns the one [`Outcome`] into window text, or console lines, an exit code and a log line.
 //! Closing Previews and waiting for the new Helper stay with the settings window (Win32).
 
+use crate::cut::Cut;
 use std::path::{Path, PathBuf};
 
 use super::{exit, install_with, latest_step, open_local, rollback as roll_back, Files, InstallError, LatestStep, RollbackError, Version};
@@ -125,7 +126,7 @@ pub fn nt_folder(dir: &Path, device: impl Fn(&str) -> Option<String>) -> Option<
         return Some(format!(r"\Device\Mup\{share}"));
     }
     let drive = dir.get(..2).filter(|d| d.ends_with(':') && d.as_bytes()[0].is_ascii_alphabetic())?;
-    Some(format!("{}{}", device(drive)?.trim_end_matches('\\'), &dir[2..]))
+    Some(format!("{}{}", device(drive)?.trim_end_matches('\\'), dir.cut(2..)))
 }
 
 /// Updates the copy that `exe` (this program's path, taken before anything moves) is, from

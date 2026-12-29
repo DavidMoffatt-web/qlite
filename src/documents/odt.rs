@@ -7,6 +7,7 @@
 //! parsed once into flow blocks (capped like docx's main part), styles come from styles.xml
 //! and content.xml's automatic styles, and pictures are inflated when they scroll into view.
 
+use crate::cut::Cut;
 use std::{collections::HashMap, path::Path};
 
 use super::flow::{Block, Cell, Inline, Para, Table};
@@ -54,8 +55,8 @@ fn open(path: &Path, ctx: &OpenContext) -> Result<Box<dyn Document>, String> {
 fn twips(v: &str) -> Option<i32> {
     let v = v.trim();
     let split = v.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(v.len());
-    let n: f32 = v[..split].trim().parse().ok()?;
-    let per = match &v[split..] {
+    let n: f32 = v.cut(..split).trim().parse().ok()?;
+    let per = match v.cut(split..) {
         "cm" => 1440.0 / 2.54,
         "mm" => 144.0 / 2.54,
         "in" | "inch" => 1440.0,

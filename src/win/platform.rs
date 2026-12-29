@@ -54,7 +54,7 @@ pub static WINDOWS: Platform = Platform {
 
 /// How the Viewer's documents reach outside themselves: threads, this window, Windows.
 pub fn host() -> Host {
-    Host { spawn: later::on_a_thread, wake, platform: &WINDOWS }
+    Host { spawn: later::on_a_thread, wake, picture_thread: true, platform: &WINDOWS }
 }
 
 fn local_time(utc: CivilTime) -> CivilTime {

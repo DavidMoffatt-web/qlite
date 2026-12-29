@@ -226,6 +226,7 @@ pub fn send_answer(hwnd: HWND, tag: usize, path: Option<&Path>) -> Answer {
 }
 
 /// [`send`], with the window's whole answer; Err (No or Silent) if it gave none.
+#[expect(clippy::disallowed_methods, reason = "a message that runs meanwhile finds a UiCell empty")]
 pub fn send_value(hwnd: HWND, tag: usize, path: Option<&Path>) -> Result<usize, Answer> {
     let data: Vec<u16> = path.map(|p| p.as_os_str().encode_wide().collect()).unwrap_or_default();
     let cds = COPYDATASTRUCT {
@@ -275,6 +276,7 @@ pub unsafe fn received(lparam: LPARAM) -> Option<(usize, Option<PathBuf>)> {
 /// posted close could lose to the next file handed over (Space right after a click on empty
 /// space closed the Preview): the window took the file, then closed with it. Once this
 /// returns the window is gone, and the next file goes to a fresh Viewer.
+#[expect(clippy::disallowed_methods, reason = "a message that runs meanwhile finds a UiCell empty")]
 pub fn close(hwnd: HWND) {
     unsafe {
         let mut result = 0usize;

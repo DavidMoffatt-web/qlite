@@ -10,6 +10,7 @@
 //! Paths are Windows paths written as text (`C:\x\a.txt`, `\\server\share\a.txt`), split on
 //! `\` and `/` here, so the rule reads the same on any platform the tests run on.
 
+use crate::cut::Cut;
 use std::path::{Path, PathBuf};
 
 use crate::handover::FileKind;
@@ -238,8 +239,8 @@ fn trim(path: &str) -> &str {
 fn split(path: &str) -> Option<(&str, &str)> {
     let path = trim(path);
     let at = path.rfind(is_sep)?;
-    let (dir, name) = (&path[..at], &path[at + 1..]);
+    let (dir, name) = (path.cut(..at), path.cut(at + 1..));
     // `C:\a` splits as `C:` + `a`: the folder is the root, `C:\`.
-    let dir = if dir.len() == 2 && dir.ends_with(':') { &path[..at + 1] } else { dir };
+    let dir = if dir.len() == 2 && dir.ends_with(':') { path.cut(..at + 1) } else { dir };
     (!dir.is_empty() && !name.is_empty()).then_some((dir, name))
 }

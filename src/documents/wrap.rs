@@ -1,6 +1,7 @@
 //! Word wrapping, shared by every format that flows text into the window width
 //! (text files, docx paragraphs, pptx text boxes).
 
+use crate::cut::Cut;
 use std::ops::Range;
 
 use super::{Measure, TextStyle};
@@ -95,10 +96,10 @@ pub fn wrap_with(text: &str, max_width: i32, width: impl Fn(&str) -> i32) -> Vec
     let mut has_word = false;
     let mut at = 0;
     while at < text.len() {
-        let word_end = at + word_len(&text[at..]);
-        let tok_end = text[word_end..].find(|c: char| !c.is_whitespace()).map_or(text.len(), |i| word_end + i);
-        let word = &text[at..word_end];
-        let space_w = if tok_end > word_end { width(&text[word_end..tok_end]) } else { 0 };
+        let word_end = at + word_len(text.cut(at..));
+        let tok_end = text.cut(word_end..).find(|c: char| !c.is_whitespace()).map_or(text.len(), |i| word_end + i);
+        let word = text.cut(at..word_end);
+        let space_w = if tok_end > word_end { width(text.cut(word_end..tok_end)) } else { 0 };
         let word_w = if word.is_empty() { 0 } else { width(word) };
 
         if row_w + word_w > max_width && has_word {
@@ -112,7 +113,7 @@ pub fn wrap_with(text: &str, max_width: i32, width: impl Fn(&str) -> i32) -> Vec
         } else {
             // Alone on its row and still too wide: break between characters.
             for (i, c) in word.char_indices() {
-                let cw = width(&word[i..i + c.len_utf8()]);
+                let cw = width(word.cut(i..i + c.len_utf8()));
                 if row_w + cw > max_width && row_w > 0 {
                     rows.push(row_start..at + i);
                     row_start = at + i;

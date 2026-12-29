@@ -2,6 +2,7 @@
 //! header fields, the body part and where each attachment's encoded bytes lie, and decodes an
 //! attachment only when it is written out.
 
+use crate::cut::Cut;
 use std::{io, ops::Range, path::Path, rc::Rc};
 
 
@@ -9,6 +10,9 @@ use super::{Attachment, Body, Content, Copier, Message, MAX_DEPTH};
 
 /// Most multipart/* entities inside one another that are walked; deeper ones are skipped.
 const MAX_MULTIPART_NESTING: usize = 32;
+/// Most parts read from one email, those inside its parts too. A few KB of nothing but
+/// boundaries can hold tens of thousands.
+const MAX_PARTS: usize = 2000;
 use crate::documents::{
     codec::{
         charset,
@@ -51,7 +55,7 @@ fn message_at(buf: &Buf, range: Range<usize>, depth: usize) -> Message {
         date: ent.header("date").and_then(parse_date),
         ..Message::default()
     };
-    let mut walk = Walk { buf, depth, nesting: 0, html: None, text: None, attachments: Vec::new() };
+    let mut walk = Walk { buf, depth, nesting: 0, parts: 0, html: None, text: None, attachments: Vec::new() };
     walk.entity(&ent);
     m.body = match (walk.html, walk.text) {
         (Some(h), _) => Body::Html(h),
@@ -151,6 +155,8 @@ struct Walk<'a> {
     depth: usize,
     /// multipart/* entities open around the one being walked.
     nesting: usize,
+    /// Parts read so far.
+    parts: usize,
     html: Option<String>,
     text: Option<String>,
     attachments: Vec<Attachment>,
@@ -164,8 +170,10 @@ impl Walk<'_> {
     /// A `multipart/<sub>` entity: the parts the walk shows (see [`Walk::entity`]).
     fn multipart(&mut self, ent: &Entity, sub: &str, boundary: &[u8]) {
         let parts = split_multipart(self.bytes(&ent.body), ent.body.start, boundary);
+        let room = MAX_PARTS.saturating_sub(self.parts);
+        self.parts += parts.len().min(room);
         let parts: Vec<Entity> =
-            parts.into_iter().map(|r| Entity::parse(&slice(self.buf)[r.clone()], r.start)).collect();
+            parts.into_iter().take(room).map(|r| Entity::parse(&slice(self.buf)[r.clone()], r.start)).collect();
         if sub == "alternative" {
             // The richest version the walk understands: HTML over plain text; a related
             // part (HTML with its pictures) counts as HTML.
@@ -472,11 +480,11 @@ pub fn decode_words(s: &str) -> String {
     let mut last_encoded = false;
     while let Some(start) = rest.find("=?") {
         let (before, after) = rest.split_at(start);
-        let word = after[2..].splitn(3, '?').collect::<Vec<_>>();
+        let word = after.cut(2..).splitn(3, '?').collect::<Vec<_>>();
         let decoded = if word.len() == 3 {
             let (cs, enc, tail) = (word[0], word[1], word[2]);
             tail.find("?=").map(|end| {
-                let text = &tail[..end];
+                let text = tail.cut(..end);
                 let bytes = match enc.to_ascii_lowercase().as_str() {
                     "b" => {
                         let mut b = Base64::default();
@@ -500,13 +508,13 @@ pub fn decode_words(s: &str) -> String {
                     out.push_str(before);
                 }
                 out.push_str(&text);
-                rest = &after[consumed.min(after.len())..];
+                rest = after.cut(consumed.min(after.len())..);
                 last_encoded = true;
             }
             None => {
                 out.push_str(before);
                 out.push_str("=?");
-                rest = &after[2..];
+                rest = after.cut(2..);
                 last_encoded = false;
             }
         }
@@ -537,7 +545,7 @@ fn decode_body(data: &[u8], e: Encoding) -> Vec<u8> {
 /// "Tue, 4 Mar 2025 09:15:00 +0100" (RFC 5322, obsolete zones too) as UTC.
 pub fn parse_date(s: &str) -> Option<CivilTime> {
     let s = match s.find(',') {
-        Some(i) => &s[i + 1..],
+        Some(i) => s.cut(i + 1..),
         None => s,
     };
     // Drop comments like "(CET)".
@@ -558,21 +566,22 @@ pub fn parse_date(s: &str) -> Option<CivilTime> {
             .collect()
     };
     let mut it = s.split_whitespace();
-    let day: i64 = it.next()?.parse().ok()?;
+    let within = |s: &str, most: i64| s.parse::<i64>().ok().filter(|n| (0..=most).contains(n));
+    let day = within(it.next()?, 31)?;
     let mon = it.next()?.to_ascii_lowercase();
     const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
     let month = MONTHS.iter().position(|m| mon.starts_with(m))? as i64 + 1;
-    let mut year: i64 = it.next()?.parse().ok()?;
+    let mut year = within(it.next()?, 9999)?;
     if year < 50 {
         year += 2000;
     } else if year < 1000 {
         year += 1900;
     }
     let time = it.next()?;
-    let mut t = time.split(':').map(|p| p.parse::<i64>());
-    let hour = t.next()?.ok()?;
-    let minute = t.next()?.ok()?;
-    let second = t.next().and_then(|r| r.ok()).unwrap_or(0);
+    let mut t = time.split(':').map(|p| within(p, 60));
+    let hour = t.next()??;
+    let minute = t.next()??;
+    let second = t.next().flatten().unwrap_or(0);
     let zone = it.next().unwrap_or("+0000");
     let offset_min = match zone.as_bytes().first() {
         Some(b'+') | Some(b'-') if zone.len() >= 5 => {

@@ -8,6 +8,7 @@
 //! [`Budget::finish`] then adds the note and says the document is capped;
 //! [`Budget::finish_offering`] also works out the "Show all" offer.
 
+use crate::cut::Cut;
 use std::cell::Cell;
 
 use super::{Block, Inline, Para, RunStyle};
@@ -125,7 +126,7 @@ impl Budget {
             Some((end, _)) => {
                 self.take(left);
                 self.cut.set(true);
-                &s[..end]
+                s.cut(..end)
             }
             None => {
                 self.take(s.chars().count());
@@ -157,7 +158,7 @@ impl Budget {
             end += self.text(line).len();
             self.line();
         }
-        &s[..end]
+        s.cut(..end)
     }
 
     /// True once text was dropped: the parser can stop reading.

@@ -10,6 +10,7 @@
 //! Files over [`MAX_BYTES`], and every .md file while the `markdown` setting is off, open
 //! in the plain [`text`](super::text) view instead, whose cost doesn't grow with the file.
 
+use crate::cut::Cut;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -455,19 +456,19 @@ impl Builder {
     fn html(&mut self, h: &str) {
         let mut rest = h;
         while let Some(lt) = rest.find('<') {
-            self.html_text(&rest[..lt]);
-            let Some(gt) = rest[lt..].find('>') else {
+            self.html_text(rest.cut(..lt));
+            let Some(gt) = rest.cut(lt..).find('>') else {
                 rest = "";
                 break;
             };
-            let tag = rest[lt + 1..lt + gt].trim().to_ascii_lowercase();
+            let tag = rest.cut(lt + 1..lt + gt).trim().to_ascii_lowercase();
             if tag.starts_with("br") {
                 if self.budget.spent() {
                     return;
                 }
                 self.line_break();
             }
-            rest = &rest[lt + gt + 1..];
+            rest = rest.cut(lt + gt + 1..);
         }
         self.html_text(rest);
     }

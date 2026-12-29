@@ -1,0 +1,19 @@
+# Calls that have broken qlite, or left a way in, each with what to use instead. The lints in
+# Cargo.toml make one an error. A use that is right where it stands says why:
+#   #[expect(clippy::disallowed_methods, reason = "...")]
+# `allow-invalid` is for the Windows-only ones, unknown when the tests' host is checked.
+disallowed-methods = [
+  { path = "std::thread::spawn", reason = "panics, and so ends the process, when Windows refuses a thread: use qlite::threads::spawn" },
+  { path = "memmap2::MmapMut::map_anon", reason = "Windows makes it executable memory, which the sandbox refuses (pinned PDFs and small JSON broke): use a Vec" },
+  { path = "memmap2::MmapOptions::map_anon", reason = "executable memory on Windows, which the sandbox refuses: use a Vec" },
+  { path = "memmap2::MmapOptions::map_exec", reason = "executable memory, which the sandbox refuses" },
+  { path = "memmap2::MmapOptions::map_mut", reason = "qlite never writes to a file it shows" },
+  { path = "memmap2::MmapMut::map_mut", reason = "qlite never writes to a file it shows" },
+  { path = "cfb::open", reason = "opens by name, which a contained Viewer can't: documents::file_access::open, then CompoundFile::open" },
+  { path = "calamine::open_workbook", reason = "opens by name, which a contained Viewer can't: documents::file_access::open, then open_workbook_from_rs" },
+  { path = "calamine::open_workbook_auto", reason = "opens by name, which a contained Viewer can't: documents::file_access::open, then open_workbook_auto_from_rs" },
+  { path = "usvg::ImageHrefResolver::default_string_resolver", reason = "opens any path a drawing names, other computers' too, which signs the user in there", allow-invalid = true },
+  { path = "windows::Win32::UI::WindowsAndMessaging::SendMessageTimeoutW", reason = "without SMTO_BLOCK, messages run inside the wait: pass it, or say why that is safe", allow-invalid = true },
+  { path = "windows::Win32::System::LibraryLoader::LoadLibraryW", reason = "say where the DLL comes from: LoadLibraryExW with LOAD_LIBRARY_SEARCH_SYSTEM32", allow-invalid = true },
+  { path = "windows::Win32::System::LibraryLoader::LoadLibraryA", reason = "say where the DLL comes from: LoadLibraryExW with LOAD_LIBRARY_SEARCH_SYSTEM32", allow-invalid = true },
+]

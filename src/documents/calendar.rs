@@ -5,6 +5,7 @@
 //! written, followed by the zone's name, since converting them needs a time zone database
 //! qlite doesn't carry. All-day events show their dates only.
 
+use crate::cut::Cut;
 use std::path::Path;
 
 use super::{
@@ -210,7 +211,7 @@ impl When {
         let digits = |s: &str| s.parse::<u32>().ok();
         // ASCII only, so the slices below fall on character boundaries.
         let date = v.get(..8).filter(|d| d.is_ascii())?;
-        let (year, month, day) = (digits(&date[..4])? as i64, digits(&date[4..6])?, digits(&date[6..8])?);
+        let (year, month, day) = (digits(date.cut(..4))? as i64, digits(date.cut(4..6))?, digits(date.cut(6..8))?);
         if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
             return None;
         }
@@ -219,8 +220,8 @@ impl When {
         let mut zone = None;
         if !all_day {
             let t = v.get(9..13).filter(|t| t.is_ascii())?;
-            at.hour = digits(&t[..2])?.min(23);
-            at.minute = digits(&t[2..4])?.min(59);
+            at.hour = digits(t.cut(..2))?.min(23);
+            at.minute = digits(t.cut(2..4))?.min(59);
             if v.ends_with('Z') || v.ends_with('z') {
                 at = (locale::get().local_time)(at);
             } else {
